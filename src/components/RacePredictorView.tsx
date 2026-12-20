@@ -363,8 +363,8 @@ export function RacePredictorView({
           </span>
         </div>
 
-        {/* iOS Segmented Control for Distance */}
-        <div className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#1C1C1E] p-1 shadow-inner">
+        {/* Clean Distance Pills (proper spacing, no flush collision) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {PRIMARY_DISTANCES.map((dist) => {
             const active = dist === selectedDistance;
             return (
@@ -372,10 +372,10 @@ export function RacePredictorView({
                 key={dist}
                 type="button"
                 onClick={() => onSelectDistance(dist)}
-                className={`flex-1 min-w-[70px] rounded-xl py-2 text-xs font-semibold transition-all whitespace-nowrap text-center ${
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-[#3A3A3C] text-white border border-white/10 shadow-sm'
-                    : 'text-[#8E8E93] hover:text-white hover:bg-white/5'
+                    ? 'bg-[#F5F5F7] text-[#0A0A0B]'
+                    : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F5F5F7]'
                 }`}
               >
                 {dist}
@@ -385,10 +385,10 @@ export function RacePredictorView({
         </div>
       </section>
 
-      {/* ── Hero Prediction Card (Apple Fitness Workout Goal Style) ── */}
-      <section className="rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 shadow-md backdrop-blur-xl">
-        <div className="flex flex-wrap items-start justify-between gap-6">
-          <div>
+      {/* ── Hero Prediction Card ── */}
+      <section className="rounded-3xl border border-white/[0.07] bg-[#131316] p-6 sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-8">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
               <span>{selectedDistance} Forecast</span>
               <span>·</span>
@@ -491,7 +491,7 @@ export function RacePredictorView({
                               ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
                               : v > 0
                                 ? 'bg-rose-500/10 border-rose-500/20 text-rose-300'
-                                : 'bg-white/5 border-white/10 text-slate-400'
+                                : 'bg-white/5 border-white/[0.07] text-slate-400'
                           }`}
                         >
                           {ADJUSTMENT_LABELS[k] || k}: {v > 0 ? `+${v.toFixed(1)}%` : `${v.toFixed(1)}%`}
@@ -511,7 +511,7 @@ export function RacePredictorView({
           </div>
 
           {/* Model Ensemble Disclosure */}
-          <div className="w-full lg:w-72 rounded-2xl border border-slate-800/90 bg-[#0C121B] p-4 text-xs">
+          <div className="w-full lg:w-72 rounded-2xl border border-white/[0.07] bg-[#0D0D10] p-4 text-xs">
             <button
               type="button"
               onClick={() => setShowModels((v) => !v)}
@@ -522,17 +522,17 @@ export function RacePredictorView({
             </button>
 
             {showModels && (
-              <div className="mt-3 space-y-2 pt-2 border-t border-slate-800">
+              <div className="mt-3 space-y-2 pt-2 border-t border-white/[0.07]">
                 {Object.entries(prediction.models).map(([k, m]) => (
-                  <div key={k} className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
+                  <div key={k} className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-slate-400">
                         {MODEL_LABELS[k] ?? k}
                       </span>
-                      {k === 'critical_speed' && <MetricInfoPopover metricKey="cs" />}
-                      {k === 'daniels_vdot' && <MetricInfoPopover metricKey="vdot" />}
+                      {k === 'critical_speed' && <MetricInfoPopover metricKey="cs" iconOnly />}
+                      {k === 'daniels_vdot' && <MetricInfoPopover metricKey="vdot" iconOnly />}
                     </div>
-                    <span className="font-mono font-bold tabular-nums text-slate-200">{m.time_fmt}</span>
+                    <span className="shrink-0 font-mono font-bold tabular-nums text-slate-200">{m.time_fmt}</span>
                   </div>
                 ))}
                 {prediction.volume_penalty_pct > 0 && (
@@ -550,17 +550,17 @@ export function RacePredictorView({
       {/* ── Section 2: Course & Weather Settings (Apple Weather / Health Style) ── */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Course & Weather Widget */}
-        <div className="space-y-4 rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 lg:col-span-7 shadow-sm">
+        <div className="space-y-4 rounded-3xl border border-white/[0.07] bg-[#131316] p-6 lg:col-span-7 shadow-sm">
           <div>
             <div className="flex items-center justify-between">
-              <label htmlFor="course-preset-select" className="text-xs font-semibold text-[#8E8E93]">
+              <label htmlFor="course-preset-select" className="text-xs font-semibold text-[#71717A]">
                 Target Course &amp; Race Profile
               </label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCustomModal(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#0A84FF]/15 border border-[#0A84FF]/30 px-2.5 py-1 text-[11px] font-bold text-[#0A84FF] hover:bg-[#0A84FF]/25 transition-colors"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#FF5A36]/15 border border-[#FF5A36]/30 px-2.5 py-1 text-[11px] font-bold text-[#FF8A70] hover:bg-[#FF5A36]/25 transition-colors"
                 >
                   <Plus className="h-3 w-3" />
                   Add Custom Race
@@ -571,7 +571,7 @@ export function RacePredictorView({
                   className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
                     isCurrentTargetActive
                       ? 'bg-[#30D158]/20 border-[#30D158]/40 text-[#30D158]'
-                      : 'bg-[#2C2C2E] border-white/10 text-white hover:bg-white/10'
+                      : 'bg-[#1A1A1F] border-white/[0.07] text-white hover:bg-white/10'
                   }`}
                 >
                   {isCurrentTargetActive ? (
@@ -617,7 +617,7 @@ export function RacePredictorView({
                   });
                 }
               }}
-              className="mt-2 w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2.5 text-xs font-medium text-white focus:border-[#0A84FF] focus:outline-none"
+              className="mt-2 w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-xs font-medium text-white focus:border-[#FF5A36] focus:outline-none"
             >
               {customCourses.length > 0 && (
                 <optgroup label="Custom Races">
@@ -636,11 +636,11 @@ export function RacePredictorView({
                 ))}
               </optgroup>
             </select>
-            <p className="mt-1 text-xs text-[#8E8E93] leading-relaxed">{activeCourse.description}</p>
+            <p className="mt-1 text-xs text-[#71717A] leading-relaxed">{activeCourse.description}</p>
           </div>
 
           {/* Weather Sync Card */}
-          <div className="rounded-2xl border border-white/10 bg-[#2C2C2E]/60 p-4">
+          <div className="rounded-2xl border border-white/[0.07] bg-[#1A1A1F]/60 p-4">
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-[140px] flex-1">
                 <label
@@ -692,7 +692,7 @@ export function RacePredictorView({
             </div>
 
             {syncedWeather && (
-              <div className="mt-3 pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="mt-3 pt-3 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-sky-300">
                   {SOURCE_LABELS[syncedWeather.source]}: {syncedWeather.condition_label}
                 </span>
@@ -751,16 +751,16 @@ export function RacePredictorView({
         </div>
 
         {/* Shoe Comparison Matrix (Apple Gear Style) */}
-        <div className="space-y-4 rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 lg:col-span-5 shadow-sm">
+        <div className="space-y-4 rounded-3xl border border-white/[0.07] bg-[#131316] p-6 lg:col-span-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-white">Shoe Rotation Matrix</h2>
-              <p className="text-xs text-[#8E8E93]">Predicted finish per shoe on {activeCourse.short_name}</p>
+              <p className="text-xs text-[#71717A]">Predicted finish per shoe on {activeCourse.short_name}</p>
             </div>
             <button
               type="button"
               onClick={() => setShowAddShoeModal(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#0A84FF]/40 bg-[#0A84FF]/10 px-2.5 py-1 text-xs font-semibold text-[#0A84FF] hover:bg-[#0A84FF]/20 transition-all cursor-pointer"
+              className="whitespace-nowrap shrink-0 inline-flex items-center gap-1 rounded-full border border-[#FF5A36]/40 bg-[#FF5A36]/10 px-3 py-1 text-xs font-semibold text-[#FF8A70] hover:bg-[#FF5A36]/20 transition-all cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Add Spike</span>
@@ -768,7 +768,7 @@ export function RacePredictorView({
           </div>
 
           {/* Category Filter Pills */}
-          <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-[#2C2C2E]/60 p-1 text-[11px] font-semibold">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-[#1A1A1F]/60 p-1 text-[11px] font-semibold">
             {(
               [
                 ['all', 'All'],
@@ -784,8 +784,8 @@ export function RacePredictorView({
                 onClick={() => setShoeFilter(val)}
                 className={`rounded-lg px-2.5 py-1 whitespace-nowrap transition-colors cursor-pointer ${
                   shoeFilter === val
-                    ? 'bg-[#0A84FF] text-white shadow-sm'
-                    : 'text-[#8E8E93] hover:text-white'
+                    ? 'bg-[#FF5A36] text-[#0A0A0B] font-semibold'
+                    : 'text-[#71717A] hover:text-white'
                 }`}
               >
                 {label}
@@ -814,12 +814,12 @@ export function RacePredictorView({
                           : 'Daily Trainer';
                   const catBadgeColor =
                     cat === 'track'
-                      ? 'bg-[#0A84FF]/15 text-[#0A84FF] border-[#0A84FF]/30'
+                      ? 'bg-[#FF5A36]/15 text-[#FF8A70] border-[#FF5A36]/30'
                       : cat === 'xc'
                         ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
                         : cat === 'road'
                           ? 'bg-[#BF5AF2]/15 text-[#BF5AF2] border-[#BF5AF2]/30'
-                          : 'bg-white/10 text-[#8E8E93] border-white/10';
+                          : 'bg-white/10 text-[#71717A] border-white/[0.07]';
 
                   const tagColor =
                     s.tag === 'OPTIMAL'
@@ -828,7 +828,7 @@ export function RacePredictorView({
                         ? 'text-[#FF453A]'
                         : s.tag === 'TRAINING HEAVY'
                           ? 'text-[#FF9F0A]'
-                          : 'text-[#8E8E93]';
+                          : 'text-[#71717A]';
 
                   return (
                     <button
@@ -837,8 +837,8 @@ export function RacePredictorView({
                       onClick={() => onChangeConditions({ ...conditions, shoe_type: s.shoe_id })}
                       className={`flex w-full items-center justify-between rounded-2xl border p-3.5 text-left transition-all cursor-pointer ${
                         selected
-                          ? 'border-[#0A84FF]/70 bg-[#0A84FF]/10 shadow-sm'
-                          : 'border-white/10 bg-[#2C2C2E]/60 hover:border-white/20'
+                          ? 'border-[#FF5A36]/70 bg-[#FF5A36]/10 shadow-sm'
+                          : 'border-white/[0.07] bg-[#1A1A1F]/60 hover:border-white/20'
                       }`}
                     >
                       <div className="min-w-0 pr-2">
@@ -852,7 +852,7 @@ export function RacePredictorView({
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
                         <div className="text-sm font-bold text-white">{s.time_fmt}</div>
-                        <div className="text-[11px] text-[#8E8E93]">
+                        <div className="text-[11px] text-[#71717A]">
                           {s.delta_s === 0 ? 'Fastest' : `+${s.delta_s}s`}
                         </div>
                       </div>
@@ -866,8 +866,8 @@ export function RacePredictorView({
       </section>
 
       {/* ── Section 3: Race Pacing Splits (Apple Workout Splits Style) ── */}
-      <section className="rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/70 pb-3">
+      <section className="rounded-3xl border border-white/[0.07] bg-[#131316] p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
           <div>
             <h2 className="text-sm font-bold text-slate-100">Race Pacing Splits &amp; Strategy</h2>
             <p className="text-xs text-slate-400">Target pacing grade-adjusted to {activeCourse.short_name} elevation profile</p>
@@ -918,21 +918,21 @@ export function RacePredictorView({
             onClick={() => setShowCustomModal(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-full max-w-lg rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 text-white shadow-2xl sm:p-7">
-            <div className="flex items-center justify-between pb-4 border-b border-white/10">
+          <div className="relative z-10 w-full max-w-lg rounded-3xl border border-white/[0.07] bg-[#131316] p-6 text-white shadow-2xl sm:p-7">
+            <div className="flex items-center justify-between pb-4 border-b border-white/[0.07]">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0A84FF]/20 text-[#0A84FF]">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#FF5A36]/20 text-[#FF8A70]">
                   <Trophy className="h-5 w-5" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white tracking-tight">Add Custom Race</h3>
-                  <p className="text-xs text-[#8E8E93]">Define target race name, distance, date &amp; surface</p>
+                  <p className="text-xs text-[#71717A]">Define target race name, distance, date &amp; surface</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCustomModal(false)}
-                className="rounded-full p-1.5 text-[#8E8E93] hover:bg-white/10 hover:text-white"
+                className="rounded-full p-1.5 text-[#71717A] hover:bg-white/10 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -940,24 +940,24 @@ export function RacePredictorView({
 
             <form onSubmit={handleSaveCustomRace} className="mt-5 space-y-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#8E8E93]">Race Name</label>
+                <label className="text-xs font-semibold text-[#71717A]">Race Name</label>
                 <input
                   type="text"
                   value={newRaceName}
                   onChange={(e) => setNewRaceName(e.target.value)}
                   placeholder="e.g. Run for Pie 5K, Turkey Trot 5K, Boston Marathon"
-                  className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2 text-xs font-semibold text-white focus:border-[#0A84FF] focus:outline-none"
+                  className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
                   required
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#8E8E93]">Distance</label>
+                  <label className="text-xs font-semibold text-[#71717A]">Distance</label>
                   <select
                     value={newRaceDist}
                     onChange={(e) => setNewRaceDist(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs font-semibold text-white focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
                   >
                     <option value="5K">5K (3.1 mi)</option>
                     <option value="10K">10K (6.2 mi)</option>
@@ -970,11 +970,11 @@ export function RacePredictorView({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#8E8E93]">Surface</label>
+                  <label className="text-xs font-semibold text-[#71717A]">Surface</label>
                   <select
                     value={newRaceSurface}
                     onChange={(e) => setNewRaceSurface(e.target.value as SurfaceType)}
-                    className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs font-semibold text-white focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
                   >
                     <option value="road">Road / Paved</option>
                     <option value="track">Track (All-Weather)</option>
@@ -987,63 +987,63 @@ export function RacePredictorView({
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#8E8E93]">Race Date</label>
+                  <label className="text-xs font-semibold text-[#71717A]">Race Date</label>
                   <input
                     type="date"
                     value={newRaceDate}
                     onChange={(e) => setNewRaceDate(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs font-mono text-white focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-mono text-white focus:border-[#FF5A36] focus:outline-none"
                     required
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#8E8E93]">Start Time</label>
+                  <label className="text-xs font-semibold text-[#71717A]">Start Time</label>
                   <input
                     type="time"
                     value={newRaceTime}
                     onChange={(e) => setNewRaceTime(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs font-mono text-white focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-mono text-white focus:border-[#FF5A36] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#8E8E93]">Elevation Gain (ft)</label>
+                  <label className="text-xs font-semibold text-[#71717A]">Elevation Gain (ft)</label>
                   <input
                     type="number"
                     min="0"
                     max="5000"
                     value={newRaceElev}
                     onChange={(e) => setNewRaceElev(parseInt(e.target.value) || 0)}
-                    className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs font-mono text-white focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-mono text-white focus:border-[#FF5A36] focus:outline-none"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#8E8E93]">Location / City</label>
+                  <label className="text-xs font-semibold text-[#71717A]">Location / City</label>
                   <input
                     type="text"
                     value={newRaceCity}
                     onChange={(e) => setNewRaceCity(e.target.value)}
                     placeholder="e.g. Glasgow, DE"
-                    className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs text-white focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs text-white focus:border-[#FF5A36] focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="pt-3 flex items-center justify-end gap-3 border-t border-white/10">
+              <div className="pt-3 flex items-center justify-end gap-3 border-t border-white/[0.07]">
                 <button
                   type="button"
                   onClick={() => setShowCustomModal(false)}
-                  className="rounded-xl border border-white/10 px-4 py-2 text-xs font-semibold text-[#8E8E93] hover:text-white"
+                  className="rounded-xl border border-white/[0.07] px-4 py-2 text-xs font-semibold text-[#71717A] hover:text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-[#0A84FF] px-5 py-2 text-xs font-bold text-white hover:bg-[#0A84FF]/80 transition-all shadow-md shadow-[#0A84FF]/20"
+                  className="rounded-full bg-[#FF5A36] px-5 py-2 text-xs font-semibold text-[#0A0A0B] hover:opacity-90 transition-opacity"
                 >
                   Save &amp; Set as Target Race
                 </button>
@@ -1057,21 +1057,21 @@ export function RacePredictorView({
       {showAddShoeModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
           <div
-            className="relative w-full max-w-md rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 shadow-2xl text-white"
+            className="relative w-full max-w-md rounded-3xl border border-white/[0.07] bg-[#131316] p-6 shadow-2xl text-white"
             role="dialog"
             aria-modal="true"
           >
             <button
               type="button"
               onClick={() => setShowAddShoeModal(false)}
-              className="absolute right-5 top-5 rounded-full p-1.5 text-[#8E8E93] hover:text-white hover:bg-white/10 transition-colors"
+              className="absolute right-5 top-5 rounded-full p-1.5 text-[#71717A] hover:text-white hover:bg-white/10 transition-colors"
               aria-label="Close dialog"
             >
               <X className="h-5 w-5" />
             </button>
 
             <h3 className="text-base font-bold text-white mb-1">Add Spike / Racing Shoe</h3>
-            <p className="text-xs text-[#8E8E93] mb-4">
+            <p className="text-xs text-[#71717A] mb-4">
               Add your personal track spikes, XC spikes, or road racing shoes to the comparison rotation.
             </p>
 
@@ -1091,7 +1091,7 @@ export function RacePredictorView({
               className="space-y-4 text-xs"
             >
               <div>
-                <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
+                <label className="block text-[11px] font-semibold text-[#71717A] mb-1">
                   Shoe / Spike Model
                 </label>
                 <input
@@ -1100,19 +1100,19 @@ export function RacePredictorView({
                   placeholder="e.g. Brooks Wire 8 or Puma evoSPEED"
                   value={customShoeName}
                   onChange={(e) => setCustomShoeName(e.target.value)}
-                  className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2.5 text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none font-medium"
+                  className="w-full rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-white placeholder-[#8E8E93] focus:border-[#FF5A36] focus:outline-none font-medium"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
+                  <label className="block text-[11px] font-semibold text-[#71717A] mb-1">
                     Category
                   </label>
                   <select
                     value={customShoeCategory}
                     onChange={(e) => setCustomShoeCategory(e.target.value as any)}
-                    className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2.5 text-white focus:border-[#0A84FF] focus:outline-none font-semibold"
+                    className="w-full rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-white focus:border-[#FF5A36] focus:outline-none font-semibold"
                   >
                     <option value="track">Track Spike</option>
                     <option value="xc">Cross Country Spike</option>
@@ -1122,7 +1122,7 @@ export function RacePredictorView({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
+                  <label className="block text-[11px] font-semibold text-[#71717A] mb-1">
                     Weight (grams)
                   </label>
                   <input
@@ -1131,7 +1131,7 @@ export function RacePredictorView({
                     max="450"
                     value={customShoeWeight}
                     onChange={(e) => setCustomShoeWeight(Number(e.target.value))}
-                    className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2.5 text-white focus:border-[#0A84FF] focus:outline-none font-mono font-medium"
+                    className="w-full rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-white focus:border-[#FF5A36] focus:outline-none font-mono font-medium"
                   />
                 </div>
               </div>
@@ -1140,13 +1140,13 @@ export function RacePredictorView({
                 <button
                   type="button"
                   onClick={() => setShowAddShoeModal(false)}
-                  className="flex-1 rounded-2xl border border-white/10 bg-[#2C2C2E] py-2.5 text-xs font-semibold text-[#8E8E93] hover:text-white cursor-pointer"
+                  className="flex-1 rounded-2xl border border-white/[0.07] bg-[#1A1A1F] py-2.5 text-xs font-semibold text-[#71717A] hover:text-white cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 rounded-2xl bg-[#0A84FF] py-2.5 text-xs font-semibold text-white hover:bg-[#0071E3] transition-all shadow-md shadow-[#0A84FF]/20 cursor-pointer"
+                  className="flex-1 rounded-full bg-[#FF5A36] py-2.5 text-xs font-semibold text-[#0A0A0B] hover:opacity-90 transition-opacity cursor-pointer"
                 >
                   Add to Rotation
                 </button>

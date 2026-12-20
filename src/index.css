@@ -2,16 +2,33 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
-  --font-mono: "SF Mono", Monaco, Menlo, Consolas, "Courier New", monospace;
+  --font-display: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, monospace;
+
+  --color-canvas: #0A0A0B;
+  --color-surface: #131316;
+  --color-surface-raised: #1A1A1F;
+  --color-ink: #F5F5F7;
+  --color-ink-secondary: #A1A1AA;
+  --color-ink-muted: #71717A;
+  --color-accent: #FF5A36;
+  --color-sage: #34C77B;
+  --color-amber: #F0A535;
+  --color-sleep: #7C93C3;
 }
 
 @layer base {
+  html {
+    background-color: #0A0A0B;
+    color-scheme: dark;
+  }
+
   body {
     font-family: var(--font-sans);
-    background-color: #000000;
-    color: #F2F2F7;
+    background-color: #0A0A0B;
+    color: #F5F5F7;
     letter-spacing: -0.01em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -19,11 +36,16 @@
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
     text-wrap: balance;
   }
 
-  /* Authentic Apple Dark subtle scrollbar */
+  button:not(:disabled),
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  /* Subtle warm-dark scrollbars */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -32,11 +54,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #3A3A3C;
+    background: rgba(255, 255, 255, 0.14);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #48484A;
+    background: rgba(255, 255, 255, 0.24);
   }
 }
 
@@ -44,12 +66,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Range slider styling for condition controls in Apple iOS Dark style */
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+/* Editorial range slider */
 input[type="range"].racekit-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
-  background: #3A3A3C;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
   outline: none;
 }
@@ -57,20 +83,42 @@ input[type="range"].racekit-slider {
 input[type="range"].racekit-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  background: #FFFFFF;
+  background: #F5F5F7;
   cursor: pointer;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  border: 2px solid #0A0A0B;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
   transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 input[type="range"].racekit-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.1);
+  transform: scale(1.12);
 }
 
 input[type="range"].racekit-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.4);
+  box-shadow: 0 0 0 3px rgba(255, 90, 54, 0.4);
+}
+
+/* Smooth slide-over drawer */
+@keyframes rk-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes rk-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.rk-drawer-in {
+  animation: rk-drawer-in 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.rk-fade-in {
+  animation: rk-fade-in 200ms ease-out forwards;
 }

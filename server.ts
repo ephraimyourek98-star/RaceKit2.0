@@ -173,8 +173,14 @@ export function discoverLocalMcpTools(): McpToolDefinition[] {
 }
 
 export function getLocalGarminBridgeData(cmd: string = 'sync'): any {
+  // Only invoke local Python bridge when the local SQLite database exists (avoids noisy startup stacktraces on Render).
+  const localDbPath = process.env.RACEKIT_LOCAL_DB_PATH || '/home/ephraimyourek98/racekit/data/racekit.db';
+  if (!fs.existsSync(localDbPath)) {
+    return null;
+  }
   try {
     const bridgeScript = path.resolve(__dirname, 'garmin_db_bridge.py');
+    if (!fs.existsSync(bridgeScript)) return null;
     const out = execFileSync('python3', [bridgeScript, cmd], {
       encoding: 'utf-8',
       maxBuffer: 20 * 1024 * 1024,

@@ -58,8 +58,8 @@ export function ElevationProfileChart({
   const area = `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${padTop + plotH} L ${pts[0].x.toFixed(1)} ${padTop + plotH} Z`;
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-[#1C1C1E] p-4 shadow-sm">
-      <div className="mb-2 flex items-center justify-between text-xs">
+    <div className="rounded-2xl border border-white/[0.07] bg-[#131316] p-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-bold text-slate-200">Elevation Profile</span>
           <span className="text-slate-400">· {courseName}</span>
@@ -69,12 +69,12 @@ export function ElevationProfileChart({
             </span>
           )}
         </div>
-        <span className="font-mono text-[11px] text-[#0A84FF] font-semibold">
+        <span className="font-mono text-[11px] text-[#FF8A70] font-medium">
           {Math.round(minE)} ft min → {Math.round(maxE)} ft peak (+{Math.round(maxE - minE)} ft climb)
         </span>
       </div>
 
-      <div className="relative overflow-hidden rounded-xl bg-[#2C2C2E]/60 p-2 border border-white/5">
+      <div className="relative overflow-hidden rounded-xl bg-[#0D0D10] p-2 border border-white/[0.05]">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="h-[88px] w-full select-none"
@@ -83,9 +83,9 @@ export function ElevationProfileChart({
         >
           <defs>
             <linearGradient id="appleElevGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#0A84FF" stopOpacity="0.4" />
-              <stop offset="60%" stopColor="#0A84FF" stopOpacity="0.12" />
-              <stop offset="100%" stopColor="#0A84FF" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="#FF5A36" stopOpacity="0.32" />
+              <stop offset="60%" stopColor="#FF5A36" stopOpacity="0.08" />
+              <stop offset="100%" stopColor="#FF5A36" stopOpacity="0.0" />
             </linearGradient>
           </defs>
 
@@ -130,7 +130,7 @@ export function ElevationProfileChart({
 
           {/* Elevation Area & Line */}
           <path d={area} fill="url(#appleElevGrad)" />
-          <path d={line} fill="none" stroke="#0A84FF" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={line} fill="none" stroke="#FF5A36" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
 
           {/* Peak Callout Dot & Label (Only when course is not completely flat) */}
           {peakPt && !isFlat && (

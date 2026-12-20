@@ -226,8 +226,8 @@ export function TrainingPlanView({
           )}
         </div>
 
-        {/* Focus Capsule Segmented Control (Apple iOS Dark Style) */}
-        <div className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#1C1C1E] p-1 shadow-inner">
+        {/* Focus Capsule Segmented Control (zero overlap across all widths) */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.08] pb-3">
           {(Object.keys(TRAINING_FOCUS_LABELS) as TrainingFocusId[]).map((id) => {
             const active = focus === id;
             return (
@@ -238,10 +238,10 @@ export function TrainingPlanView({
                   onChangeFocus(id);
                   onGenerateAiPlan(customGoal, id);
                 }}
-                className={`flex-1 min-w-[100px] rounded-xl py-2 px-3 text-xs font-semibold transition-all whitespace-nowrap text-center ${
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-[#3A3A3C] text-white border border-white/10 shadow-sm'
-                    : 'text-[#8E8E93] hover:text-white hover:bg-white/5'
+                    ? 'bg-[#F5F5F7] text-[#0A0A0B]'
+                    : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F5F5F7]'
                 }`}
               >
                 {TRAINING_FOCUS_LABELS[id]}
@@ -252,7 +252,7 @@ export function TrainingPlanView({
       </section>
 
       {/* ── Apple Intelligence AI Workout Assistant Pill ── */}
-      <section className="rounded-3xl border border-white/10 bg-[#1C1C1E] p-5 shadow-sm backdrop-blur-xl space-y-3">
+      <section className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5 shadow-sm backdrop-blur-xl space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[#30D158]" />
@@ -260,7 +260,7 @@ export function TrainingPlanView({
               AI Coach Workout Builder
             </h2>
           </div>
-          <span className="text-[11px] font-mono text-[#8E8E93]">{watchContextSummary}</span>
+          <span className="text-[11px] font-mono text-[#71717A]">{watchContextSummary}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -270,13 +270,13 @@ export function TrainingPlanView({
             value={customGoal}
             onChange={(e) => setCustomGoal(e.target.value)}
             placeholder="Ask AI Coach (e.g. 5 runs/wk, Tuesday track intervals, build low-aerobic Zone 2 base)…"
-            className="min-w-[240px] flex-1 rounded-2xl border border-white/10 bg-[#2C2C2E] px-4 py-2.5 text-xs text-white placeholder:text-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+            className="min-w-[240px] flex-1 rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-4 py-2.5 text-xs text-white placeholder:text-[#71717A] focus:border-[#FF5A36] focus:outline-none"
           />
           <button
             type="button"
             onClick={() => onGenerateAiPlan(customGoal)}
             disabled={aiPlanLoading || aiWorkoutLoading}
-            className="inline-flex items-center gap-2 rounded-2xl bg-[#0A84FF] px-4 py-2.5 text-xs font-bold text-white transition-all hover:brightness-110 disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm"
+            className="inline-flex items-center gap-2 rounded-full bg-[#FF5A36] px-4 py-2.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {aiPlanLoading ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -290,14 +290,14 @@ export function TrainingPlanView({
         {/* Quick Workout Modifier Bar */}
         <form
           onSubmit={handleSubmitSingleWorkout}
-          className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10"
+          className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.07]"
         >
-          <span className="text-xs text-[#8E8E93] font-medium">Modify Day:</span>
+          <span className="text-xs text-[#71717A] font-medium">Modify Day:</span>
           <select
             aria-label="Day for AI workout"
             value={workoutDay}
             onChange={(e) => setWorkoutDay(e.target.value)}
-            className="rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-1.5 text-xs font-semibold text-white focus:border-[#0A84FF] focus:outline-none"
+            className="rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-1.5 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
           >
             {remainingDays.map((d) => (
               <option key={d} value={d}>
@@ -314,7 +314,7 @@ export function TrainingPlanView({
               if (workoutFormError) setWorkoutFormError(null);
             }}
             placeholder="e.g., harder workout today, 5 mile tempo, rest day, or 45 min cycling"
-            className="min-w-[200px] flex-1 rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-1.5 text-xs text-white placeholder:text-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+            className="min-w-[200px] flex-1 rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-1.5 text-xs text-white placeholder:text-[#71717A] focus:border-[#FF5A36] focus:outline-none"
           />
           <button
             type="submit"
@@ -372,19 +372,19 @@ export function TrainingPlanView({
               data-testid={`workout-card-${normDay.toLowerCase()}`}
               className={`relative rounded-3xl border p-5 flex flex-col justify-between transition-all ${
                 isToday
-                  ? 'border-[#0A84FF]/60 bg-[#1C1C1E] shadow-lg shadow-[#0A84FF]/10'
+                  ? 'border-[#FF5A36]/60 bg-[#131316] shadow-lg shadow-[#0A84FF]/10'
                   : isPinned
-                    ? 'border-amber-400/45 bg-[#1C1C1E]'
+                    ? 'border-amber-400/45 bg-[#131316]'
                     : w.workout_type === 'race'
-                      ? 'border-[#FF9F0A]/50 bg-[#1C1C1E]'
+                      ? 'border-[#FF9F0A]/50 bg-[#131316]'
                       : w.ai_generated
-                        ? 'border-[#30D158]/40 bg-[#1C1C1E]'
-                        : 'border-white/10 bg-[#1C1C1E]'
+                        ? 'border-[#30D158]/40 bg-[#131316]'
+                        : 'border-white/[0.07] bg-[#131316]'
               }`}
             >
               {aiWorkoutLoading && (aiWorkoutDay ? normalizeDayName(aiWorkoutDay, '') === normDay : workoutDay === normDay) && (
-                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-3xl bg-[#1C1C1E]/90 backdrop-blur-sm p-4 text-center">
-                  <RefreshCw className="h-6 w-6 animate-spin text-[#0A84FF] mb-2" />
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-3xl bg-[#131316]/90 backdrop-blur-sm p-4 text-center">
+                  <RefreshCw className="h-6 w-6 animate-spin text-[#FF8A70] mb-2" />
                   <span className="text-xs font-bold text-white">Updating {normDay}…</span>
                   <span className="text-[10px] text-slate-400 mt-1">Applying VDOT pacing &amp; custom targets</span>
                 </div>
@@ -397,7 +397,7 @@ export function TrainingPlanView({
                       {normDay}
                     </span>
                     {isToday && (
-                      <span className="rounded-full bg-[#0A84FF] px-2 py-0.5 text-[10px] font-extrabold text-white uppercase">
+                      <span className="rounded-full bg-[#FF5A36] px-2 py-0.5 text-[10px] font-bold text-[#0A0A0B] uppercase">
                         Today
                       </span>
                     )}
@@ -408,17 +408,17 @@ export function TrainingPlanView({
                       </span>
                     )}
                   </div>
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                  <span className={`whitespace-nowrap shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
                     w.workout_type === 'race'
                       ? 'bg-[#FF9F0A]/20 text-[#FF9F0A]'
                       : w.workout_type === 'workout'
-                        ? 'bg-[#0A84FF]/20 text-[#0A84FF]'
+                        ? 'bg-[#FF5A36]/20 text-[#FF8A70]'
                         : w.workout_type === 'long_run'
                           ? 'bg-[#BF5AF2]/20 text-[#BF5AF2]'
                           : w.workout_type === 'cross_train'
                             ? 'bg-teal-500/20 text-teal-300'
                             : w.workout_type === 'rest'
-                              ? 'bg-[#2C2C2E] text-[#8E8E93]'
+                              ? 'bg-[#1A1A1F] text-[#71717A]'
                               : 'bg-[#30D158]/20 text-[#30D158]'
                   }`}>
                     {typeMeta.label}
@@ -435,7 +435,7 @@ export function TrainingPlanView({
                         : `${w.distance_miles} mi`}
                   </div>
                   {w.warmup_miles != null && w.main_miles != null && w.cooldown_miles != null && (w.warmup_miles > 0 || w.cooldown_miles > 0) && (
-                    <div className="mt-0.5 text-[11px] font-mono text-[#8E8E93]">
+                    <div className="mt-0.5 text-[11px] font-mono text-[#71717A]">
                       {w.warmup_miles} WU · {w.main_miles} Main · {w.cooldown_miles} CD
                     </div>
                   )}
@@ -455,13 +455,13 @@ export function TrainingPlanView({
                 )}
 
                 <p className="mt-3 text-xs text-slate-300 leading-relaxed whitespace-pre-line">{w.description}</p>
-                <div className="mt-2 pt-2 border-t border-slate-800/60 text-[10px] text-slate-400">
+                <div className="mt-2 pt-2 border-t border-white/[0.06] text-[10px] text-slate-400">
                   {w.injury_prevention_note}
                 </div>
               </div>
 
               {/* Action Buttons */}
-              <div className="mt-4 pt-3 border-t border-slate-800/60 flex flex-wrap items-center justify-between gap-2">
+              <div className="mt-4 pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {w.distance_miles > 0 && (
                     <button
@@ -522,7 +522,7 @@ export function TrainingPlanView({
         })}
 
         {/* Remaining-Week Summary Card */}
-        <div className="rounded-3xl border border-white/10 bg-[#1C1C1E] p-5 shadow-sm flex flex-col justify-between">
+        <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-slate-300 uppercase tracking-wide">Remaining Week</span>
@@ -550,7 +550,7 @@ export function TrainingPlanView({
               </div>
               <div className="flex justify-between text-slate-300">
                 <span>Quality Days:</span>
-                <strong className="font-mono text-[#0A84FF]">{qualityCount}</strong>
+                <strong className="font-mono text-[#FF8A70]">{qualityCount}</strong>
               </div>
               <div className="flex justify-between text-slate-300">
                 <span>Race Days:</span>
@@ -573,7 +573,7 @@ export function TrainingPlanView({
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-white/10 text-[11px] text-slate-400">
+          <div className="mt-4 pt-3 border-t border-white/[0.07] text-[11px] text-slate-400">
             {plan.aerobic_deficit_focus}
           </div>
         </div>

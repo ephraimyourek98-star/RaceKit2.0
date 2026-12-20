@@ -138,6 +138,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Multi-user & Owner Passcode State (passcode "1126" unlocks personal Garmin MCP data)
+  const [demoMode, setDemoMode] = useState(false);
   const [ownerPasscode, setOwnerPasscode] = useState<string>(() => {
     try {
       return localStorage.getItem('racekit_owner_passcode') || '';
@@ -381,7 +382,11 @@ export default function App() {
     },
   ]);
   const [coachSending, setCoachSending] = useState(false);
-  const [coachPrefill, setCoachPrefill] = useState<string | null>(null);
+  const [coachDraft, setCoachDraft] = useState('');
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeTab]);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -395,6 +400,7 @@ export default function App() {
     (code: string): boolean => {
       if (code === '1126') {
         setOwnerPasscode('1126');
+        setDemoMode(false);
         try {
           localStorage.setItem('racekit_owner_passcode', '1126');
         } catch {}
@@ -414,6 +420,7 @@ export default function App() {
 
   const handleLockGuestMode = useCallback(() => {
     setOwnerPasscode('');
+    setDemoMode(false);
     try {
       localStorage.removeItem('racekit_owner_passcode');
       localStorage.removeItem('racekit_runner_profile');
@@ -430,12 +437,73 @@ export default function App() {
     notify('Returned to Guest Mode. Personal Garmin data locked.', 'info');
   }, [currentUser, notify]);
 
-  const isAthleteActive = Boolean(isOwnerUnlocked || currentUser);
+  const isAthleteActive = Boolean(isOwnerUnlocked || currentUser || demoMode);
   const resolvedBodyBattery =
     health?.body_battery ??
     health?.bb_highest ??
     health?.bb_at_wake ??
-    55;
+    null;
+
+  const handleExploreDemo = useCallback(() => {
+    setDemoMode(true);
+    setHealth(DEFAULT_GARMLINK_HEALTH);
+    setActivities(DEFAULT_GARMLINK_ACTIVITIES);
+    setEfforts(VERIFIED_PR_EFFORTS);
+    // Generate realistic 30-day nightly sample history (with intentional unworn nights) for charts
+    const end = new Date(`${DEFAULT_GARMLINK_HEALTH.date}T12:00:00Z`);
+    const sampleHist: GarmlinkHistoryDay[] = [];
+    for (let i = 0; i < 30; i++) {
+      const d = new Date(end);
+      d.setUTCDate(end.getUTCDate() - i);
+      const dateStr = d.toISOString().slice(0, 10);
+      if (i === 4 || i === 11 || i === 19) continue; // unworn watch gap
+      const sleepHrs = i === 0 ? 5.1 : Number((6.4 + ((i * 7) % 19) / 10).toFixed(1));
+      const sleepS = Math.round(sleepHrs * 3600);
+      const deepS = Math.round(sleepS * (0.18 + ((i * 3) % 7) / 100));
+      const remS = Math.round(sleepS * (0.20 + ((i * 5) % 6) / 100));
+      const lightS = Math.max(0, sleepS - deepS - remS);
+      const awakeS = Math.round((22 + ((i * 11) % 35)) * 60);
+      const hrv = i === 0 ? 32 : Math.round(49 + ((i * 13) % 22));
+      sampleHist.push({
+        date: dateStr,
+        sleep_score: i === 0 ? 54 : Math.min(92, Math.round(62 + (sleepHrs - 6.0) * 14)),
+        sleep_seconds: sleepS,
+        sleep_hours: sleepHrs,
+        sleep_time_fmt: `${Math.floor(sleepS / 3600)}h ${Math.floor((sleepS % 3600) / 60).toString().padStart(2, '0')}m`,
+        deep_sleep_s: deepS,
+        light_sleep_s: lightS,
+        rem_sleep_s: remS,
+        awake_sleep_s: awakeS,
+        deep_min: Math.round(deepS / 60),
+        light_min: Math.round(lightS / 60),
+        rem_min: Math.round(remS / 60),
+        awake_min: Math.round(awakeS / 60),
+        spo2_avg: 96 + (i % 3),
+        respiration_avg: 12 + (i % 3),
+        sleep_stress_avg: 14 + (i % 9),
+        hrv_last_night: hrv,
+        hrv_weekly_avg: 56,
+        hrv_status: hrv < 48 ? 'LOW' : 'BALANCED',
+        hrv_baseline_low: 48,
+        hrv_baseline_high: 73,
+        resting_hr: i === 0 ? 62 : 55 + (i % 6),
+        source: 'garmlink_mcp',
+      });
+    }
+    setHealthHistory(sampleHist);
+    notify('Sample athlete loaded. Click any run to open its coaching debrief.', 'info');
+  }, [notify]);
+
+  const handleExitDemo = useCallback(() => {
+    setDemoMode(false);
+    if (!isOwnerUnlocked && !currentUser) {
+      setHealth(null);
+      setActivities([]);
+      setEfforts([]);
+      setHealthHistory([]);
+    }
+    notify('Exited sample preview.', 'info');
+  }, [isOwnerUnlocked, currentUser, notify]);
 
   const runnerEfforts = useMemo(() => {
     if (isAthleteActive) return efforts;
@@ -771,7 +839,14 @@ export default function App() {
 
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin;
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost') && !origin.includes('127.0.0.1')) {
+      const isSameOrigin = typeof window !== 'undefined' && origin === window.location.origin;
+      if (
+        !isSameOrigin &&
+        !origin.endsWith('.onrender.com') &&
+        !origin.endsWith('.run.app') &&
+        !origin.includes('localhost') &&
+        !origin.includes('127.0.0.1')
+      ) {
         return;
       }
       handlePayload(event.data);
@@ -1451,18 +1526,18 @@ export default function App() {
   };
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Watch }> = [
-    { id: 'watch', label: 'Overview', icon: Watch },
-    { id: 'plan', label: 'Workouts', icon: CalendarDays },
-    { id: 'predictor', label: 'Race Predictor', icon: Gauge },
-    { id: 'coach', label: 'AI Coach', icon: MessageSquareText },
+    { id: 'watch', label: 'Today', icon: Watch },
+    { id: 'plan', label: 'Plan', icon: CalendarDays },
+    { id: 'predictor', label: 'Predict', icon: Gauge },
+    { id: 'coach', label: 'Coach', icon: MessageSquareText },
   ];
 
   const activeBreadcrumb =
-    navItems.find((n) => n.id === activeTab)?.label ?? 'Overview';
+    navItems.find((n) => n.id === activeTab)?.label ?? 'Today';
 
   return (
-    <div className="min-h-screen bg-[#000000] text-[#F2F2F7]">
-      {/* Toast Notifications (anchored below top bar so bottom CTAs stay unobstructed) */}
+    <div className="min-h-screen bg-[#0A0A0B] text-[#F5F5F7]">
+      {/* Toast Notifications */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
@@ -1471,12 +1546,12 @@ export default function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto flex items-start justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium shadow-xl backdrop-blur-xl ${
+              className={`pointer-events-auto flex items-start justify-between gap-2.5 rounded-2xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-xl ${
                 t.tone === 'success'
-                  ? 'border-[#30D158]/40 bg-[#1C1C1E]/95 text-[#30D158]'
+                  ? 'border-[#34C77B]/30 bg-[#131316]/95 text-[#34C77B]'
                   : t.tone === 'error'
-                    ? 'border-[#FF453A]/40 bg-[#1C1C1E]/95 text-[#FF453A]'
-                    : 'border-[#0A84FF]/40 bg-[#1C1C1E]/95 text-[#0A84FF]'
+                    ? 'border-[#FF5A36]/35 bg-[#131316]/95 text-[#FF8A70]'
+                    : 'border-white/[0.12] bg-[#131316]/95 text-[#F5F5F7]'
               }`}
             >
               <span>{t.message}</span>
@@ -1484,7 +1559,7 @@ export default function App() {
                 type="button"
                 onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
                 aria-label="Dismiss notification"
-                className="shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                className="shrink-0 rounded p-0.5 opacity-60 transition-opacity hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -1494,15 +1569,16 @@ export default function App() {
       )}
 
       <div className="flex min-h-screen">
-        {/* Desktop Sidebar (240px) */}
-        <aside className="hidden w-60 shrink-0 flex-col border-r border-white/10 bg-[#000000] lg:flex">
-          <div className="flex h-14 items-center border-b border-white/10 px-5">
-            <span className="font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap">
-              Race<span className="text-[#0A84FF]">Kit</span>
+        {/* Desktop Sidebar */}
+        <aside className="hidden w-56 shrink-0 flex-col border-r border-white/[0.06] bg-[#0C0C0E] lg:flex">
+          <div className="flex h-14 items-center gap-2 px-5">
+            <span className="h-2 w-2 rounded-full bg-[#FF5A36]" aria-hidden="true" />
+            <span className="font-display text-[17px] font-bold tracking-tight text-[#F5F5F7] whitespace-nowrap">
+              RaceKit
             </span>
           </div>
 
-          <nav className="flex-1 space-y-1.5 p-3" aria-label="Primary navigation">
+          <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Primary navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -1511,77 +1587,70 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-all whitespace-nowrap ${
+                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-[#1C1C1E] text-white border border-white/10 shadow-sm'
-                      : 'text-[#8E8E93] hover:bg-[#1C1C1E]/50 hover:text-white'
+                      ? 'bg-white/[0.08] text-[#F5F5F7]'
+                      : 'text-[#71717A] hover:bg-white/[0.04] hover:text-[#D4D4D8]'
                   }`}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#0A84FF]' : 'text-[#8E8E93]'}`} />
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#FF5A36]' : 'text-[#52525B]'}`} />
                   <span>{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          {/* Athlete Summary Footer */}
-          <div
+          {/* Quiet Athlete Footer */}
+          <button
+            type="button"
             onClick={() => setProfileModalOpen(true)}
-            className="cursor-pointer border-t border-white/10 p-4 text-xs hover:bg-[#1C1C1E]/50 transition-colors"
+            className="w-full border-t border-white/[0.06] px-5 py-4 text-left text-xs transition-colors hover:bg-white/[0.03]"
           >
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-white">
-                {currentUser ? currentUser.name : isOwnerUnlocked ? 'Ephraim' : 'Not Signed In'}
+              <span className="font-medium text-[#F5F5F7] truncate">
+                {currentUser ? currentUser.name : isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample Athlete' : 'Guest'}
               </span>
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  currentUser
-                    ? 'bg-[#0A84FF]/20 text-[#0A84FF]'
-                    : isOwnerUnlocked
-                      ? 'bg-[#30D158]/20 text-[#30D158]'
-                      : 'bg-white/10 text-[#8E8E93]'
-                }`}
-              >
-                {currentUser ? (currentUser.is_demo ? 'Demo' : 'Athlete') : isOwnerUnlocked ? 'Owner' : 'Guest'}
+              <span className="text-[10px] font-medium uppercase tracking-wider text-[#71717A]">
+                {currentUser ? (currentUser.is_demo ? 'Demo' : 'Athlete') : isOwnerUnlocked ? 'Owner' : demoMode ? 'Sample' : 'Guest'}
               </span>
             </div>
-            <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[#8E8E93]">
-              <span className="flex items-center gap-1 text-[#0A84FF] font-semibold">
-                <BatteryCharging className="h-3 w-3" />
-                <span>{resolvedBodyBattery}%</span>
-              </span>
-              <span>·</span>
-              <span>VDOT {fitness.vo2max ?? runnerProfile.vdot} · CS {fitness.critical_speed_pace}</span>
+            <div className="mt-1.5 font-mono text-[11px] tabular-nums text-[#71717A]">
+              {isAthleteActive ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}` : 'Profile & Zones'}
             </div>
-            <div className="mt-2 font-mono text-[11px] tabular-nums text-[#8E8E93]">
-              {selectedDistance} Forecast: <span className="text-[#30D158] font-bold">{activePrediction.time_fmt}</span>
-            </div>
-          </div>
+            {isAthleteActive && (
+              <div className="mt-1 font-mono text-[11px] tabular-nums text-[#52525B]">
+                {selectedDistance} · <span className="text-[#A1A1AA]">{activePrediction.time_fmt}</span>
+              </div>
+            )}
+          </button>
         </aside>
 
         {/* Mobile Slide-Over Navigation Drawer */}
         {mobileNavOpen && (
           <div className="fixed inset-0 z-40 flex lg:hidden">
             <div
-              className="fixed inset-0 bg-black/80 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/75 backdrop-blur-sm"
               onClick={() => setMobileNavOpen(false)}
               aria-hidden="true"
             />
-            <aside className="relative z-10 flex w-64 flex-col border-r border-white/10 bg-[#000000]">
-              <div className="flex h-14 items-center justify-between border-b border-white/10 px-5">
-                <span className="font-display text-lg font-extrabold tracking-tight text-white">
-                  Race<span className="text-[#0A84FF]">Kit</span>
-                </span>
+            <aside className="relative z-10 flex w-60 flex-col border-r border-white/[0.08] bg-[#0C0C0E]">
+              <div className="flex h-14 items-center justify-between px-5">
+                <div className="flex items-center gap-2">
+                  <span className="h-2 w-2 rounded-full bg-[#FF5A36]" aria-hidden="true" />
+                  <span className="font-display text-[17px] font-bold tracking-tight text-[#F5F5F7]">
+                    RaceKit
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileNavOpen(false)}
                   aria-label="Close navigation menu"
-                  className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-[#1C1C1E] hover:text-white"
+                  className="rounded-lg p-1.5 text-[#71717A] hover:bg-white/[0.06] hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <nav className="flex-1 space-y-1.5 p-3" aria-label="Mobile navigation">
+              <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Mobile navigation">
                 {navItems.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
@@ -1593,123 +1662,80 @@ export default function App() {
                         setActiveTab(item.id);
                         setMobileNavOpen(false);
                       }}
-                      className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-all whitespace-nowrap ${
+                      className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
                         active
-                          ? 'bg-[#1C1C1E] text-white border border-white/10 shadow-sm'
-                          : 'text-[#8E8E93] hover:bg-[#1C1C1E]/50 hover:text-white'
+                          ? 'bg-white/[0.08] text-[#F5F5F7]'
+                          : 'text-[#71717A] hover:bg-white/[0.04] hover:text-[#D4D4D8]'
                       }`}
                     >
-                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#0A84FF]' : 'text-[#8E8E93]'}`} />
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#FF5A36]' : 'text-[#52525B]'}`} />
                       <span>{item.label}</span>
                     </button>
                   );
                 })}
               </nav>
-              <div
+              <button
+                type="button"
                 onClick={() => {
                   setMobileNavOpen(false);
                   setProfileModalOpen(true);
                 }}
-                className="cursor-pointer border-t border-white/10 p-4 text-xs hover:bg-[#1C1C1E]/50 transition-colors"
+                className="w-full border-t border-white/[0.06] px-5 py-4 text-left text-xs hover:bg-white/[0.03]"
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-white">
-                    {currentUser ? currentUser.name : isOwnerUnlocked ? 'Ephraim' : 'Not Signed In'}
+                  <span className="font-medium text-[#F5F5F7]">
+                    {currentUser ? currentUser.name : isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample Athlete' : 'Guest'}
                   </span>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      currentUser
-                        ? 'bg-[#0A84FF]/20 text-[#0A84FF]'
-                        : isOwnerUnlocked
-                          ? 'bg-[#30D158]/20 text-[#30D158]'
-                          : 'bg-white/10 text-[#8E8E93]'
-                    }`}
-                  >
-                    {currentUser ? (currentUser.is_demo ? 'Demo' : 'Athlete') : isOwnerUnlocked ? 'Owner' : 'Guest'}
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-[#71717A]">
+                    {currentUser ? (currentUser.is_demo ? 'Demo' : 'Athlete') : isOwnerUnlocked ? 'Owner' : demoMode ? 'Sample' : 'Guest'}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-[#8E8E93]">
-                  <span className="flex items-center gap-1 text-[#0A84FF] font-semibold">
-                    <BatteryCharging className="h-3 w-3" />
-                    <span>{resolvedBodyBattery}%</span>
-                  </span>
-                  <span>·</span>
-                  <span>VDOT {fitness.vo2max ?? runnerProfile.vdot} · CS {fitness.critical_speed_pace}</span>
+                <div className="mt-1 font-mono text-[11px] tabular-nums text-[#71717A]">
+                  {isAthleteActive ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}` : 'Profile & Zones'}
                 </div>
-              </div>
+              </button>
             </aside>
           </div>
         )}
 
         {/* Main Workspace Column */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#000000]">
-          {/* Top Bar: Breadcrumb + Athlete Telemetry Quick Glance + Garmlink Sync */}
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/10 bg-[#000000]/85 px-4 backdrop-blur-xl lg:px-8">
+        <div className="flex min-w-0 flex-1 flex-col bg-[#0A0A0B]">
+          {/* Single Slim Top Bar — zero redundant telemetry pill clutter */}
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.06] bg-[#0A0A0B]/85 px-4 backdrop-blur-xl lg:px-10">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
                 aria-label="Open navigation menu"
-                className="rounded-lg p-2 text-[#8E8E93] hover:bg-[#1C1C1E] lg:hidden"
+                className="rounded-lg p-1.5 text-[#A1A1AA] hover:bg-white/[0.06] lg:hidden"
               >
                 <Menu className="h-4 w-4" />
               </button>
-              <div className="flex items-center gap-2 text-sm truncate">
-                <span className="hidden font-bold tracking-tight text-[#8E8E93] whitespace-nowrap sm:inline">
-                  Race<span className="text-[#0A84FF]">Kit</span>
+              <div className="flex items-center gap-2 text-[13px] truncate">
+                <span className="font-medium text-[#71717A] whitespace-nowrap sm:inline hidden">
+                  RaceKit
                 </span>
-                <span className="hidden text-white/20 sm:inline" aria-hidden="true">/</span>
-                <span className="font-semibold text-white truncate">{activeBreadcrumb}</span>
-              </div>
-            </div>
-
-            {/* Quick Live Telemetry Chips in Header (Verified Metrics Only - Honest nulls) */}
-            <div className="hidden md:flex items-center gap-2">
-              <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[#1C1C1E] px-3 py-1 text-[11px]">
-                <BatteryCharging className="h-3 w-3 text-[#0A84FF]" />
-                <span className="text-[#8E8E93]">Battery</span>
-                <span className="font-mono font-bold text-[#0A84FF]">
-                  {resolvedBodyBattery != null ? `${resolvedBodyBattery}%` : '55%'}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[#1C1C1E] px-3 py-1 text-[11px]">
-                <span className="text-[#8E8E93]">Sleep</span>
-                <span className="font-mono font-semibold text-white">
-                  {health?.sleep_time_fmt ?? (health?.sleep_hours != null
-                    ? `${health.sleep_hours}h`
-                    : health?.sleep_score != null
-                      ? `Score ${health.sleep_score}`
-                      : '—')}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[#1C1C1E] px-3 py-1 text-[11px]">
-                <span className="text-[#8E8E93]">HRV</span>
-                {health?.hrv_last_night != null ? (
-                  health.hrv_last_night < (health.hrv_baseline_low ?? 48) ? (
-                    <span className="flex items-center gap-1">
-                      <span className="font-mono font-bold text-[#FF9F0A]">{health.hrv_last_night}ms</span>
-                      <span className="rounded bg-[#FF9F0A]/20 px-1 text-[9px] font-bold text-[#FF9F0A]">LOW</span>
-                    </span>
-                  ) : (
-                    <span className="font-mono font-bold text-[#30D158]">{health.hrv_last_night}ms</span>
-                  )
-                ) : (
-                  <span className="font-mono text-[#8E8E93]">—</span>
+                <span className="hidden text-white/15 sm:inline" aria-hidden="true">/</span>
+                <span className="font-semibold text-[#F5F5F7] truncate">{activeBreadcrumb}</span>
+                {demoMode && (
+                  <button
+                    type="button"
+                    onClick={handleExitDemo}
+                    className="ml-2 hidden sm:inline-flex items-center gap-1 rounded-full bg-[#F0A535]/15 px-2.5 py-0.5 text-[10px] font-semibold text-[#F0A535] hover:bg-[#F0A535]/25"
+                  >
+                    Sample · Exit
+                  </button>
                 )}
-              </div>
-              <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[#1C1C1E] px-3 py-1 text-[11px]">
-                <span className="text-[#8E8E93]">VO2 Max</span>
-                <span className="font-mono font-bold text-[#30D158]">{health?.vo2max ?? fitness.vo2max ?? runnerProfile.vdot}</span>
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {/* Honest Watch Connection Status */}
+              {/* Single Watch Status Control */}
               {garmlink.syncing ? (
-                <div className="inline-flex items-center gap-2 rounded-xl border border-[#0A84FF]/40 bg-[#0A84FF]/15 px-3 py-1.5 text-xs font-semibold text-[#0A84FF] whitespace-nowrap shadow-sm">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#0A84FF]" />
-                  <span>Syncing Watch…</span>
-                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-[#F5F5F7] whitespace-nowrap">
+                  <RefreshCw className="h-3 w-3 animate-spin text-[#FF5A36]" />
+                  <span>Syncing…</span>
+                </span>
               ) : garmlink.connected && garmlink.tools_discovered.length > 0 ? (
                 <button
                   type="button"
@@ -1717,11 +1743,10 @@ export default function App() {
                     setActiveTab('watch');
                     void syncFromGarmlink();
                   }}
-                  className="inline-flex items-center gap-2 rounded-xl border border-[#30D158]/40 bg-[#30D158]/15 px-3 py-1.5 text-xs font-semibold text-[#30D158] transition-all hover:bg-[#30D158]/25 whitespace-nowrap shadow-sm shadow-[#30D158]/10"
-                  title={`${garmlink.tools_discovered.length} Garmlink MCP tools connected`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#131316] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] transition-colors hover:border-white/20 hover:text-white whitespace-nowrap"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[#30D158]" />
-                  <span>Garmlink Connected ({garmlink.tools_discovered.length} Tools)</span>
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#34C77B]" />
+                  <span>Sync Watch</span>
                 </button>
               ) : garmlink.error ? (
                 <button
@@ -1730,32 +1755,34 @@ export default function App() {
                     setActiveTab('watch');
                     void syncFromGarmlink();
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF9F0A]/40 bg-[#FF9F0A]/15 px-3 py-1.5 text-xs font-semibold text-[#FF9F0A] hover:bg-[#FF9F0A]/25 whitespace-nowrap shadow-sm"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#F0A535]/30 bg-[#F0A535]/10 px-3 py-1.5 text-xs font-medium text-[#F0A535] hover:bg-[#F0A535]/20 whitespace-nowrap"
                 >
-                  <AlertCircle className="h-3.5 w-3.5 text-[#FF9F0A]" />
-                  <span>Sync Error · Retry</span>
+                  <AlertCircle className="h-3 w-3" />
+                  <span>Retry Sync</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setActiveTab('watch')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1C1C1E] px-3 py-1.5 text-xs font-semibold text-[#8E8E93] hover:text-white hover:border-white/20 transition-all whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#131316] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:border-white/20 hover:text-[#F5F5F7] whitespace-nowrap"
                 >
-                  <Watch className="h-3.5 w-3.5 text-[#8E8E93]" />
-                  <span>Not Connected</span>
+                  <Watch className="h-3 w-3" />
+                  <span>Connect Watch</span>
                 </button>
               )}
 
-              {/* Athlete Account / Profile Button */}
+              {/* Account Button */}
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#1C1C1E] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:text-white hover:border-white/20 transition-all whitespace-nowrap shadow-sm"
+                className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#131316] py-1 pr-3 pl-1 text-xs font-medium text-[#D4D4D8] transition-colors hover:border-white/20 hover:text-white whitespace-nowrap"
               >
-                <div className="flex h-5 w-5 items-center justify-center rounded-full bg-[#0A84FF]/20 text-[#0A84FF] text-[10px] font-bold">
-                  {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : (isOwnerUnlocked ? 'E' : 'G')}
-                </div>
-                <span>{currentUser?.name || (isOwnerUnlocked ? 'Ephraim (Owner)' : 'Sign In / Guest')}</span>
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/[0.1] text-[10px] font-semibold text-[#F5F5F7]">
+                  {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : isOwnerUnlocked ? 'E' : demoMode ? 'S' : 'G'}
+                </span>
+                <span className="hidden sm:inline">
+                  {currentUser?.name || (isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample' : 'Sign In')}
+                </span>
               </button>
 
               {isOwnerUnlocked && (
@@ -1763,7 +1790,7 @@ export default function App() {
                   type="button"
                   onClick={handleLockGuestMode}
                   title="Lock Owner Mode and return to Guest Mode"
-                  className="rounded-xl border border-white/10 bg-[#1C1C1E] px-2.5 py-1.5 text-xs font-semibold text-[#8E8E93] hover:text-white transition-colors"
+                  className="rounded-full border border-white/[0.08] bg-[#131316] px-3 py-1.5 text-xs font-medium text-[#71717A] transition-colors hover:text-[#F5F5F7]"
                 >
                   Lock
                 </button>
@@ -1772,32 +1799,38 @@ export default function App() {
           </header>
 
           {/* Main Content Viewport */}
-          <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 lg:px-8">
+          <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-8 lg:px-10 lg:py-10">
             {activeTab === 'watch' && (
-              <div className="space-y-6">
-                <WatchSyncView
-                  garmlink={garmlink}
-                  health={health}
-                  liveHealthHistory={healthHistory}
-                  activities={displayActivities}
-                  efforts={runnerEfforts}
-                  onConnectGarmlink={() => void handleConnectGarmlink()}
-                  onSyncGarmlink={() => void syncFromGarmlink()}
-                  onDisconnectGarmlink={() => void handleDisconnectGarmlink()}
-                  onImportActivity={(act) =>
-                    setActivities((prev) =>
-                      [act, ...prev].sort((a, b) => b.date.localeCompare(a.date))
-                    )
-                  }
-                  onClearActivities={() => {
-                    setActivities([]);
-                    notify('Cleared synced watch activities.', 'info');
-                  }}
-                  onUpdateHealth={setHealth}
-                  onGoToAiPlan={() => setActiveTab('plan')}
-                  onNotify={notify}
-                />
-              </div>
+              <WatchSyncView
+                garmlink={garmlink}
+                health={health}
+                liveHealthHistory={healthHistory}
+                activities={displayActivities}
+                efforts={runnerEfforts}
+                zones={zones}
+                isDemoMode={demoMode}
+                onExploreDemo={handleExploreDemo}
+                onConnectGarmlink={() => void handleConnectGarmlink()}
+                onSyncGarmlink={() => void syncFromGarmlink()}
+                onDisconnectGarmlink={() => void handleDisconnectGarmlink()}
+                onImportActivity={(act) =>
+                  setActivities((prev) =>
+                    [act, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+                  )
+                }
+                onClearActivities={() => {
+                  setActivities([]);
+                  notify('Cleared synced watch activities.', 'info');
+                }}
+                onUpdateHealth={setHealth}
+                onGoToAiPlan={() => setActiveTab('plan')}
+                onGoToPredict={() => setActiveTab('predictor')}
+                onAskCoach={(prompt) => {
+                  setCoachDraft(prompt);
+                  setActiveTab('coach');
+                }}
+                onNotify={notify}
+              />
             )}
 
             {activeTab === 'plan' && (
@@ -1851,7 +1884,7 @@ export default function App() {
                   notify('Restored base weekly template.', 'info');
                 }}
                 onOpenCoachForWorkout={(prompt) => {
-                  setCoachPrefill(prompt);
+                  setCoachDraft(prompt);
                   setActiveTab('coach');
                 }}
                 onNotify={notify}
@@ -1894,8 +1927,8 @@ export default function App() {
                 fitness={fitness}
                 zones={zones}
                 efforts={runnerEfforts}
-                prefillPrompt={coachPrefill}
-                onConsumePrefill={() => setCoachPrefill(null)}
+                draft={coachDraft}
+                onChangeDraft={setCoachDraft}
                 onSendMessage={handleSendCoachMessage}
               />
             )}
@@ -1927,6 +1960,7 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         currentUser={currentUser}
         onUserAuthenticated={(user) => {
+          setDemoMode(false);
           setCurrentUser(user);
           const userWorkouts = loadUserWorkouts(user.id, planFocus);
           if (Object.keys(userWorkouts).length > 0) {
@@ -1944,8 +1978,10 @@ export default function App() {
         }}
         onSignOut={async () => {
           await signOutUser();
+          setDemoMode(false);
           setCurrentUser(null);
           setOwnerPasscode('');
+    setDemoMode(false);
           try {
             localStorage.removeItem('racekit_owner_passcode');
             localStorage.removeItem('racekit_active_session');

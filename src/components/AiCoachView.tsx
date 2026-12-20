@@ -34,8 +34,8 @@ interface AiCoachViewProps {
   fitness?: FitnessMetrics;
   zones?: TrainingZones;
   efforts?: Effort[];
-  prefillPrompt: string | null;
-  onConsumePrefill: () => void;
+  draft: string;
+  onChangeDraft: (text: string) => void;
   onSendMessage: (text: string) => void;
 }
 
@@ -55,11 +55,10 @@ export function AiCoachView({
   fitness,
   zones,
   efforts = [],
-  prefillPrompt,
-  onConsumePrefill,
+  draft,
+  onChangeDraft,
   onSendMessage,
 }: AiCoachViewProps) {
-  const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const baselineLow = health?.hrv_baseline_low ?? 48;
@@ -74,13 +73,6 @@ export function AiCoachView({
     : 0;
 
   useEffect(() => {
-    if (prefillPrompt) {
-      setDraft(prefillPrompt);
-      onConsumePrefill();
-    }
-  }, [prefillPrompt, onConsumePrefill]);
-
-  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
 
@@ -88,35 +80,35 @@ export function AiCoachView({
     e.preventDefault();
     const cleaned = draft.trim();
     if (!cleaned || sending) return;
-    setDraft('');
+    onChangeDraft('');
     onSendMessage(cleaned);
   };
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 h-[calc(100vh-130px)] min-h-[580px]">
       {/* Main Chat Column (8 cols on lg/xl) */}
-      <div className="flex flex-col rounded-3xl border border-white/10 bg-[#1C1C1E] shadow-sm lg:col-span-8 overflow-hidden">
+      <div className="flex flex-col rounded-3xl border border-white/[0.07] bg-[#131316] lg:col-span-8 overflow-hidden">
         {/* Header + Synced Watch Context Strip */}
-        <div className="border-b border-white/10 bg-[#1C1C1E] px-5 py-3.5">
+        <div className="border-b border-white/[0.07] px-5 py-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0A84FF]/15 border border-[#0A84FF]/30 text-[#0A84FF]">
-                <Sparkles className="h-4 w-4" />
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FF5A36]/15 text-[#FF5A36]">
+                <Sparkles className="h-3.5 w-3.5" />
               </div>
               <div>
-                <h1 className="text-sm font-bold text-white">
+                <h1 className="text-sm font-semibold text-[#F5F5F7]">
                   AI Running Coach
                 </h1>
-                <p className="text-[11px] text-[#8E8E93]">
-                  Grounded in your verified Garmin PRs, Critical Speed, and VDOT zones
+                <p className="text-[11px] text-[#71717A]">
+                  Grounded in your PRs, Critical Speed, and synced watch metrics
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 font-mono text-[11px] text-[#8E8E93]">
-              <span className="inline-flex items-center gap-1 text-[#30D158] font-medium">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#30D158] animate-pulse" />
-                Garmlink MCP Synced
+            <div className="flex items-center gap-2 font-mono text-[11px] text-[#71717A]">
+              <span className={`inline-flex items-center gap-1.5 ${garmlink.connected ? 'text-[#34C77B]' : 'text-[#71717A]'}`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${garmlink.connected ? 'bg-[#34C77B]' : 'bg-[#52525B]'}`} />
+                {garmlink.connected ? 'Garmlink Live' : 'Not Synced'}
               </span>
               <span>·</span>
               <span>{activities.length} runs</span>
@@ -131,7 +123,7 @@ export function AiCoachView({
                 type="button"
                 disabled={sending}
                 onClick={() => onSendMessage(q)}
-                className="rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-1 text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50"
+                className="rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-1 text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50"
               >
                 {q}
               </button>
@@ -149,10 +141,10 @@ export function AiCoachView({
               <div
                 className={`max-w-[85%] rounded-2xl px-4 py-3 text-xs leading-relaxed shadow-sm ${
                   m.role === 'user'
-                    ? 'bg-[#0A84FF] text-white font-medium shadow-sm'
+                    ? 'bg-[#FF5A36] text-[#0A0A0B] font-medium'
                     : m.error
                       ? 'border border-[#FF453A]/40 bg-[#FF453A]/10 text-[#FF453A]'
-                      : 'border border-white/10 bg-[#2C2C2E] text-slate-100'
+                      : 'border border-white/[0.07] bg-[#1A1A1F] text-slate-100'
                 }`}
               >
                 {m.error && (
@@ -168,13 +160,13 @@ export function AiCoachView({
                     components={{
                       h1: ({ children }) => <h3 className="text-sm font-bold text-white mt-2 mb-1">{children}</h3>,
                       h2: ({ children }) => <h4 className="text-xs font-bold text-slate-100 mt-2 mb-1 uppercase tracking-wide">{children}</h4>,
-                      h3: ({ children }) => <h5 className="text-xs font-bold text-[#0A84FF] mt-1.5 mb-0.5">{children}</h5>,
+                      h3: ({ children }) => <h5 className="text-xs font-bold text-[#FF8A70] mt-1.5 mb-0.5">{children}</h5>,
                       p: ({ children }) => <p className="mt-1 leading-relaxed text-slate-200">{children}</p>,
                       ul: ({ children }) => <ul className="my-1.5 ml-4 list-disc space-y-1 text-slate-200">{children}</ul>,
                       ol: ({ children }) => <ol className="my-1.5 ml-4 list-decimal space-y-1 text-slate-200">{children}</ol>,
                       li: ({ children }) => <li className="leading-relaxed">{children}</li>,
                       code: ({ children }) => (
-                        <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-[#0A84FF]">
+                        <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-[#FF8A70]">
                           {children}
                         </code>
                       ),
@@ -200,7 +192,7 @@ export function AiCoachView({
                 )}
 
                 {m.tool_actions && m.tool_actions.length > 0 && (
-                  <div className="mt-3 space-y-1 border-t border-slate-800 pt-2.5">
+                  <div className="mt-3 space-y-1 border-t border-white/[0.07] pt-2.5">
                     {m.tool_actions.map((act, idx) => (
                       <div
                         key={idx}
@@ -219,7 +211,7 @@ export function AiCoachView({
 
           {sending && (
             <div className="flex items-start">
-              <div className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-[#0C121B] px-4 py-3 text-xs text-slate-300">
+              <div className="inline-flex items-center gap-2 rounded-xl border border-white/[0.07] bg-[#0D0D10] px-4 py-3 text-xs text-slate-300">
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
                 Analyzing Garmin watch telemetry and formulating response…
               </div>
@@ -231,20 +223,29 @@ export function AiCoachView({
         {/* Input Composer */}
         <form
           onSubmit={handleSubmit}
-          className="flex items-center gap-2 border-t border-white/10 bg-[#1C1C1E] px-4 py-3"
+          className="flex items-end gap-2.5 border-t border-white/[0.07] bg-[#131316] px-4 py-3"
         >
-          <input
-            type="text"
+          <textarea
+            rows={draft.length > 90 ? 3 : 1}
             aria-label="Ask AI Running Coach"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="Ask Coach to build a workout, adjust pace zones, prepare race taper, or analyze fatigue…"
-            className="flex-1 rounded-2xl border border-white/10 bg-[#2C2C2E] px-4 py-2.5 text-xs text-white placeholder:text-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+            onChange={(e) => onChangeDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                const cleaned = draft.trim();
+                if (!cleaned || sending) return;
+                onChangeDraft('');
+                onSendMessage(cleaned);
+              }
+            }}
+            placeholder="Ask Coach to break down a run, adjust pace zones, or plan tomorrow…"
+            className="flex-1 resize-none rounded-2xl border border-white/[0.08] bg-[#1A1A1F] px-4 py-2.5 text-xs leading-relaxed text-[#F5F5F7] placeholder:text-[#52525B] focus:border-white/25 focus:outline-none max-h-36"
           />
           <button
             type="submit"
             disabled={sending || !draft.trim()}
-            className="inline-flex items-center gap-1.5 rounded-2xl bg-[#0A84FF] px-4 py-2.5 text-xs font-semibold text-white transition-all hover:brightness-110 disabled:opacity-50 whitespace-nowrap shrink-0 shadow-sm"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#FF5A36] px-4 py-2.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90 disabled:opacity-40 whitespace-nowrap shrink-0"
           >
             <Send className="h-3.5 w-3.5" />
             Send
@@ -252,165 +253,98 @@ export function AiCoachView({
         </form>
       </div>
 
-      {/* Right Column (4 cols): Athlete Telemetry Context Sidebar */}
-      <div className="hidden lg:flex lg:col-span-4 flex-col gap-4 overflow-y-auto">
-        {/* Recovery & Readiness Snapshot */}
-        <div className="rounded-3xl border border-white/10 bg-[#1C1C1E] p-4 shadow-sm">
-          <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-            <h3 className="text-xs font-bold text-white">Garmin Recovery Context</h3>
-            <span className="font-mono text-[10px] text-[#30D158] font-semibold uppercase">
-              Garmlink MCP
+      {/* Right Column (4 cols): Honest Athlete Context Sidebar */}
+      <div className="hidden lg:flex lg:col-span-4 flex-col gap-5 overflow-y-auto">
+        <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5">
+          <div className="mb-4 flex items-center justify-between border-b border-white/[0.07] pb-3">
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">Athlete Context</h3>
+            <span className="font-mono text-[10px] text-[#71717A]">
+              {health?.source === 'garmlink_mcp' ? 'Garmlink' : 'Not Synced'}
             </span>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-2.5">
-            {/* VO2 Max */}
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E] p-2.5 col-span-2 flex items-center justify-between">
+          <div className="grid grid-cols-2 gap-x-5 gap-y-5 text-xs">
+            <div className="col-span-2 flex items-baseline justify-between border-b border-white/[0.06] pb-4">
               <div>
-                <div className="text-[11px] text-[#8E8E93]">Garmin Running VO2 Max</div>
-                <div className="mt-0.5 font-mono text-xl font-bold text-[#30D158]">
-                  {health?.vo2max ?? fitness?.vo2max ?? 51.7}
-                  <span className="text-[10px] text-[#8E8E93] font-normal ml-1">ml/kg/min</span>
+                <div className="text-[11px] text-[#71717A]">VO2 Max</div>
+                <div className="mt-1 font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
+                  {health?.vo2max ?? fitness?.vo2max ?? '—'}
                 </div>
               </div>
-              <div className="text-right">
-                <span className="rounded-full bg-[#30D158]/20 px-2 py-0.5 text-[9px] font-bold text-[#30D158] uppercase">
-                  Superior
-                </span>
-                <div className="text-[10px] text-[#8E8E93] mt-1 font-mono">
-                  {health?.training_status_phrase ?? 'Maintaining'}
-                </div>
+              <div className="text-right text-[11px] text-[#71717A]">
+                {health?.training_status_phrase
+                  ? health.training_status_phrase.replace(/_\d+$/, '').replace(/_/g, ' ')
+                  : '—'}
               </div>
             </div>
 
-            {/* Body Battery */}
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E] p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-[#8E8E93]">
-                <span>Body Battery</span>
-                <BatteryCharging className="h-3.5 w-3.5 text-[#0A84FF]" />
-              </div>
-              <div className="mt-1 font-mono text-xl font-bold text-[#0A84FF]">
-                {health?.body_battery != null ? health.body_battery : 55}
-                <span className="text-[10px] text-[#8E8E93] font-normal"> / 100</span>
-              </div>
-              <div className="text-[10px] text-[#8E8E93] mt-0.5">
-                Highest: {health?.bb_highest ?? 55}
+            <div>
+              <div className="text-[11px] text-[#71717A]">Body Battery</div>
+              <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F5F5F7]">
+                {health?.body_battery != null ? `${health.body_battery}%` : '—'}
               </div>
             </div>
 
-            {/* Sleep */}
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E] p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-[#8E8E93]">
-                <span>Sleep Time</span>
-                <Moon className="h-3.5 w-3.5 text-[#BF5AF2]" />
-              </div>
-              <div className="mt-1 font-mono text-base font-bold text-white">
-                {health?.sleep_time_fmt ?? (() => {
-                  if (health?.sleep_hours != null) {
-                    const totalMin = Math.round(health.sleep_hours * 60);
-                    const h = Math.floor(totalMin / 60);
-                    const m = totalMin % 60;
-                    return `${h}h ${m.toString().padStart(2, '0')}m`;
-                  }
-                  if (health?.sleep_score != null) return `Score ${health.sleep_score}`;
-                  return '5h 06m';
-                })()}
-              </div>
-              <div className="text-[10px] text-[#8E8E93] mt-0.5">
-                Score: {health?.sleep_score ?? 54}/100
+            <div>
+              <div className="text-[11px] text-[#71717A]">Sleep</div>
+              <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F5F5F7]">
+                {health?.sleep_time_fmt ?? (health?.sleep_hours != null ? `${health.sleep_hours}h` : '—')}
               </div>
             </div>
 
-            {/* Overnight HRV */}
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E] p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-[#8E8E93]">
-                <span>Overnight HRV</span>
-                <Activity className={`h-3 w-3 ${isHrvLow ? 'text-[#FF9F0A]' : 'text-[#30D158]'}`} />
+            <div>
+              <div className="text-[11px] text-[#71717A]">Overnight HRV</div>
+              <div className={`mt-1 font-mono text-xl font-semibold tabular-nums ${isHrvLow ? 'text-[#F0A535]' : 'text-[#F5F5F7]'}`}>
+                {health?.hrv_last_night != null ? `${health.hrv_last_night} ms` : '—'}
               </div>
-              <div className="mt-1 flex items-baseline gap-1">
-                <span className={`font-mono text-base font-bold ${isHrvLow ? 'text-[#FF9F0A]' : 'text-[#30D158]'}`}>
-                  {health?.hrv_last_night != null ? `${health.hrv_last_night} ms` : '32 ms'}
-                </span>
-                {isHrvLow && (
-                  <span className="rounded bg-[#FF9F0A]/20 px-1 text-[9px] font-bold text-[#FF9F0A]">
-                    LOW
-                  </span>
-                )}
-              </div>
-              <div className="text-[10px] text-[#8E8E93] mt-0.5">
-                Baseline: {baselineLow}–{baselineHigh}ms
-              </div>
+              <div className="text-[10px] text-[#52525B]">Base {baselineLow}–{baselineHigh} ms</div>
             </div>
 
-            {/* Resting HR */}
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E] p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-[#8E8E93]">
-                <span>Resting HR</span>
-                <Heart className="h-3 w-3 text-[#FF453A]" />
-              </div>
-              <div className="mt-1 font-mono text-xl font-bold text-white">
-                {health?.resting_hr ?? 62} <span className="text-[10px] text-[#8E8E93] font-normal">bpm</span>
-              </div>
-              <div className="text-[10px] text-[#8E8E93] mt-0.5">
-                7-day avg: {health?.resting_hr_avg_7d ?? 59} bpm
+            <div>
+              <div className="text-[11px] text-[#71717A]">Resting HR</div>
+              <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F5F5F7]">
+                {health?.resting_hr != null ? `${health.resting_hr} bpm` : '—'}
               </div>
             </div>
           </div>
 
-          {/* Recovery Warning Banner if HRV is Low */}
           {isHrvLow && (
-            <div className="mt-2.5 rounded-xl border border-amber-500/40 bg-amber-500/15 p-2.5 text-xs text-amber-200">
-              <div className="flex items-start gap-2">
-                <Activity className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="text-[11px] leading-tight">
-                  <strong className="text-amber-300">Recovery Advisory:</strong> Overnight HRV ({health?.hrv_last_night} ms) is {hrvDropMs} ms below baseline. You can still run today—keep it easy and aerobic (Zone 1/2, HR &lt; 140 bpm) for active recovery.
-                </div>
-              </div>
+            <div className="mt-4 border-l-2 border-[#F0A535] pl-3 text-[11.5px] leading-relaxed text-[#D4D4D8]">
+              Overnight HRV ({health?.hrv_last_night} ms) is {hrvDropMs} ms below baseline. Favor easy Zone 2 aerobic running today.
             </div>
           )}
-
-          {/* Training Load Focus Banner */}
-          <div className="mt-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-amber-300">Training Load Focus</span>
-              <span className="font-mono text-[10px] font-bold text-amber-400 uppercase">Shortage</span>
-            </div>
-            <p className="mt-1 text-[11px] leading-tight text-amber-200/90">
-              Low Aerobic: <strong>{health?.load_aerobic_low ?? 613}</strong> (target 790+) · Anaerobic: <strong>{health?.load_anaerobic ?? 1360}</strong>. Prioritize easy base mileage.
-            </p>
-          </div>
         </div>
 
         {/* VDOT Pace Zones Quick Reference */}
         {zones && (
-          <div className="rounded-2xl border border-slate-800 bg-[#111720] p-4 shadow-md">
-            <div className="flex items-center justify-between border-b border-slate-800/80 pb-2.5">
-              <h3 className="text-xs font-bold text-slate-200">VDOT Pace Zones</h3>
-              <span className="font-mono text-[11px] text-amber-400 font-bold">
-                VDOT {fitness?.vo2max ?? 54.6}
+          <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5">
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">Pace Zones</h3>
+              <span className="font-mono text-[11px] text-[#A1A1AA]">
+                VDOT {fitness?.vo2max ?? '—'}
               </span>
             </div>
 
-            <div className="mt-3 space-y-2 text-xs">
-              <div className="flex justify-between items-center rounded-lg bg-[#0C121B] px-2.5 py-1.5 border border-slate-800/70">
-                <span className="text-emerald-400 font-medium">Easy Z2</span>
-                <span className="font-mono text-slate-200">{zones.easy.label}</span>
+            <div className="divide-y divide-white/[0.06] text-xs">
+              <div className="flex justify-between py-2.5">
+                <span className="text-[#34C77B]">Easy Z2</span>
+                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.easy.label}</span>
               </div>
-              <div className="flex justify-between items-center rounded-lg bg-[#0C121B] px-2.5 py-1.5 border border-slate-800/70">
-                <span className="text-slate-300 font-medium">Marathon</span>
-                <span className="font-mono text-slate-200">{zones.marathon.label}</span>
+              <div className="flex justify-between py-2.5">
+                <span className="text-[#A1A1AA]">Marathon</span>
+                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.marathon.label}</span>
               </div>
-              <div className="flex justify-between items-center rounded-lg bg-[#0C121B] px-2.5 py-1.5 border border-slate-800/70">
-                <span className="text-sky-400 font-medium">Threshold</span>
-                <span className="font-mono text-slate-200">{zones.threshold.label}</span>
+              <div className="flex justify-between py-2.5">
+                <span className="text-[#7C93C3]">Threshold</span>
+                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.threshold.label}</span>
               </div>
-              <div className="flex justify-between items-center rounded-lg bg-[#0C121B] px-2.5 py-1.5 border border-slate-800/70">
-                <span className="text-amber-400 font-medium">Interval</span>
-                <span className="font-mono text-slate-200">{zones.interval.label}</span>
+              <div className="flex justify-between py-2.5">
+                <span className="text-[#F0A535]">Interval</span>
+                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.interval.label}</span>
               </div>
-              <div className="flex justify-between items-center rounded-lg bg-[#0C121B] px-2.5 py-1.5 border border-slate-800/70">
-                <span className="text-rose-400 font-medium">Rep 400m</span>
-                <span className="font-mono text-slate-200">{zones.rep_400m}</span>
+              <div className="flex justify-between py-2.5">
+                <span className="text-[#FF5A36]">Rep 400m</span>
+                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.rep_400m}</span>
               </div>
             </div>
           </div>
@@ -418,16 +352,18 @@ export function AiCoachView({
 
         {/* Verified PR Targets */}
         {efforts.length > 0 && (
-          <div className="rounded-2xl border border-slate-800 bg-[#111720] p-4 shadow-md">
-            <div className="flex items-center gap-1.5 border-b border-slate-800/80 pb-2.5">
-              <Trophy className="h-3.5 w-3.5 text-amber-400" />
-              <h3 className="text-xs font-bold text-slate-200">Verified PR Efforts</h3>
+          <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5">
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">Personal Records</h3>
+              <Trophy className="h-3.5 w-3.5 text-[#F0A535]" />
             </div>
-            <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
+            <div className="divide-y divide-white/[0.06] text-xs">
               {efforts.map((e) => (
-                <div key={e.id} className="rounded-lg bg-[#0C121B] p-2 border border-slate-800/70">
-                  <div className="text-[10px] font-semibold text-slate-400">{e.label}</div>
-                  <div className="font-mono font-bold text-slate-100">{Math.floor(e.time_s / 60)}:{(e.time_s % 60).toFixed(1).padStart(4, '0')}</div>
+                <div key={e.id} className="flex items-center justify-between py-2">
+                  <span className="text-[#A1A1AA]">{e.label}</span>
+                  <span className="font-mono font-semibold tabular-nums text-[#F5F5F7]">
+                    {Math.floor(e.time_s / 60)}:{(e.time_s % 60).toFixed(1).padStart(4, '0')}
+                  </span>
                 </div>
               ))}
             </div>

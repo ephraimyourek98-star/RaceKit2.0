@@ -169,10 +169,7 @@ export function parseWatchActivityFile(
  * Compute real 6-week average weekly miles and longest run from synced watch activities.
  */
 export function computeVolumeFromActivities(activities: WatchActivity[]): VolumeProfile | null {
-  const runActivities = activities.filter((a) => {
-    const t = a.activity_type.toLowerCase();
-    return !t || t.includes('run') || t.includes('track') || t.includes('trail') || t.includes('treadmill');
-  });
+  const runActivities = activities.filter((a) => isRunningActivityType(a.activity_type));
 
   if (runActivities.length === 0) return null;
 
@@ -213,15 +210,23 @@ export function unwrapMcpToolResult(result: unknown): unknown {
     const texts = content
       .map((item) =>
         item && typeof item === 'object' && typeof (item as Record<string, unknown>).text === 'string'
-          ? String((item as Record<string, unknown>).text)
+          ? String((item as Record<string, unknown>).text).trim()
           : ''
       )
       .filter(Boolean);
+    if (texts.length === 0) return null;
     const combined = texts.join('\n').trim();
-    if (!combined) return null;
     try {
       return JSON.parse(combined);
     } catch {
+      // Garmlink appends separate text note blocks (e.g. "refresh is still running") after the JSON block.
+      for (const block of texts) {
+        try {
+          return JSON.parse(block);
+        } catch {
+          // Try next block
+        }
+      }
       return combined;
     }
   }
@@ -232,6 +237,83 @@ function toFiniteNumber(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
+}
+
+/** Strict running-activity classifier that excludes cycling, walking, hiking, swimming, skiing, and strength. */
+export function isRunningActivityType(activityType: string | null | undefined): boolean {
+  const t = String(activityType ?? '').toLowerCase().trim();
+  if (!t) return false;
+  if (/(cycl|bik|walk|hik|swim|ski|row|strength|yoga|pilates|elliptical|stair|golf|kayak|sup|surf|tennis|soccer|basketball)/.test(t)) {
+    return false;
+  }
+  return /\b(running|run|trail_running|treadmill_running|track_running|street_running|virtual_run|ultra_run|jog|jogging|track|trail|treadmill)\b/.test(t) || t.includes('run');
+}
+
+function formatDurationHm(totalSeconds: number): string {
+  const roundedMin = Math.round(totalSeconds / 60);
+  return `${Math.floor(roundedMin / 60)}h ${String(roundedMin % 60).padStart(2, '0')}m`;
+}
+
+function sortRowsDesc(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  if (rows.length <= 1) return rows;
+  return [...rows].sort((a, b) => {
+    const da = rowDate(a) ?? (typeof a.captured_on === 'string' ? a.captured_on.slice(0, 10) : '');
+    const db = rowDate(b) ?? (typeof b.captured_on === 'string' ? b.captured_on.slice(0, 10) : '');
+    if (!da && !db) return 0;
+    if (!da) return 1;
+    if (!db) return -1;
+    return db.localeCompare(da);
+  });
+}
+
+function extractRunningVo2Max(obj: unknown): number | null {
+  if (!obj || typeof obj !== 'object') return null;
+  if (Array.isArray(obj)) {
+    const sorted = sortRowsDesc(
+      obj.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
+    );
+    for (const row of sorted) {
+      const found = extractRunningVo2Max(row);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  const rec = obj as Record<string, unknown>;
+  if (rec.data !== undefined) {
+    const inner = extractRunningVo2Max(rec.data);
+    if (inner !== null) return inner;
+  }
+  if (rec.mostRecentVO2Max !== undefined) {
+    const inner = extractRunningVo2Max(rec.mostRecentVO2Max);
+    if (inner !== null) return inner;
+  }
+  // Prefer `generic` (RUNNING) explicitly and NEVER read `cycling`.
+  if (rec.generic && typeof rec.generic === 'object') {
+    const gen = rec.generic as Record<string, unknown>;
+    const sport = String(gen.sport ?? 'RUNNING').toUpperCase();
+    if (!/CYCL|BIK/.test(sport)) {
+      const val = toFiniteNumber(gen.vo2MaxPreciseValue ?? gen.vo2MaxValue ?? gen.vo2_max ?? gen.vo2max);
+      if (val !== null) return val;
+    }
+  }
+  // Legacy flat objects (without cycling/generic wrappers)
+  if (!('cycling' in rec) && !('generic' in rec)) {
+    const sport = String(rec.sport ?? '').toUpperCase();
+    if (!/CYCL|BIK/.test(sport)) {
+      const val = toFiniteNumber(
+        rec.vo2MaxPreciseValue ??
+          rec.vo2max_running ??
+          rec.vo2_max_running ??
+          rec.running_vo2max ??
+          rec.vo2max_precise ??
+          rec.vo2MaxValue ??
+          rec.vo2_max ??
+          rec.vo2max
+      );
+      if (val !== null) return val;
+    }
+  }
+  return null;
 }
 
 /**
@@ -322,16 +404,49 @@ export function normalizeGarmlinkActivities(raw: unknown): WatchActivity[] {
     );
 
     const dateRaw = String(
-      r.startTimeLocal ?? summary.startTimeLocal ?? r.start_time_local ?? r.startTimeGMT ?? summary.startTimeGMT ?? r.start_time ?? r.date ?? ''
+      [
+        r.local_date,
+        r.startTimeLocal,
+        summary.startTimeLocal,
+        r.start_time_local,
+        r.startTimeGMT,
+        summary.startTimeGMT,
+        r.start_time,
+        r.date,
+      ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? ''
     );
 
-    const idVal = r.activityId ?? summary.activityId ?? r.activity_id ?? r.garmin_id ?? r.id ?? `gm-${i}-${dateRaw}`;
+    const idVal =
+      r.garmin_activity_id ??
+      r.activityId ??
+      summary.activityId ??
+      r.activity_id ??
+      r.garmin_id ??
+      r.id ??
+      `gm-${i}-${dateRaw}`;
 
     const computedElevFt = elevFt != null
       ? Math.round(elevFt)
       : elevM != null
         ? Math.round(elevM * 3.28084)
         : null;
+
+    const avgHr = toFiniteNumber(
+      r.averageHR ?? summary.averageHR ?? r.average_hr ?? r.avg_hr ?? r.avgHr ?? brief.avg_hr
+    );
+    const maxHr = toFiniteNumber(
+      r.maxHR ?? summary.maxHR ?? r.max_hr ?? r.maxHr ?? brief.max_hr ?? brief.maxHR
+    );
+    const avgCadence = toFiniteNumber(
+      r.averageRunningCadenceInStepsPerMinute ??
+        summary.averageRunningCadenceInStepsPerMinute ??
+        r.avg_cadence ??
+        r.averageCadence ??
+        r.cadence ??
+        brief.avg_run_cadence_spm ??
+        brief.avg_cadence ??
+        brief.cadence
+    );
 
     out.push({
       id: `garmin-${String(idVal).replace(/^garmin-/, '')}`,
@@ -340,12 +455,10 @@ export function normalizeGarmlinkActivities(raw: unknown): WatchActivity[] {
       activity_type: typeKey,
       distance_m: Math.round(distanceM),
       duration_s: Math.round(durationS),
-      avg_hr: toFiniteNumber(r.averageHR ?? summary.averageHR ?? r.average_hr ?? r.avg_hr ?? r.avgHr),
-      max_hr: toFiniteNumber(r.maxHR ?? summary.maxHR ?? r.max_hr ?? r.maxHr),
+      avg_hr: avgHr != null ? Math.round(avgHr) : null,
+      max_hr: maxHr != null ? Math.round(maxHr) : null,
       elevation_gain_ft: computedElevFt ?? 0,
-      avg_cadence: toFiniteNumber(
-        r.averageRunningCadenceInStepsPerMinute ?? summary.averageRunningCadenceInStepsPerMinute ?? r.avg_cadence ?? r.averageCadence ?? r.cadence
-      ),
+      avg_cadence: avgCadence != null ? Math.round(avgCadence) : null,
       source: 'garmlink_mcp',
       source_label: 'Garmlink MCP',
     });
@@ -365,7 +478,7 @@ function normalizeHrvStatus(raw: unknown): HrvStatus {
 }
 
 function findFirstNumberDeep(obj: unknown, keys: string[], depth = 0): number | null {
-  if (!obj || typeof obj !== 'object' || depth > 4) return null;
+  if (!obj || typeof obj !== 'object' || depth > 7) return null;
   if (Array.isArray(obj)) {
     for (const item of obj) {
       const found = findFirstNumberDeep(item, keys, depth + 1);
@@ -390,7 +503,7 @@ function findFirstNumberDeep(obj: unknown, keys: string[], depth = 0): number | 
 }
 
 function findFirstStringDeep(obj: unknown, keys: string[], depth = 0): string | null {
-  if (!obj || typeof obj !== 'object' || depth > 4) return null;
+  if (!obj || typeof obj !== 'object' || depth > 7) return null;
   if (Array.isArray(obj)) {
     for (const item of obj) {
       const found = findFirstStringDeep(item, keys, depth + 1);
@@ -413,11 +526,14 @@ function findFirstStringDeep(obj: unknown, keys: string[], depth = 0): string | 
 
 /**
  * Combine multiple Garmlink MCP health/physiology tool results into one clean HealthSnapshot.
- * Returns null if no real watch metrics were found.
+ * Sorts every dated array newest-first, scopes current-day fields strictly to `snapshotDate`
+ * (never stealing yesterday's HRV/sleep/resting HR onto today), keeps unknown baselines null,
+ * and falls back to the legacy pool only for undated single-object payloads.
  */
 export function normalizeGarmlinkHealth(
   payloads: Record<string, unknown>,
-  activities: WatchActivity[] = []
+  activities: WatchActivity[] = [],
+  anchorDate?: string
 ): HealthSnapshot | null {
   const unwrapped = Object.values(payloads)
     .map((p) => unwrapMcpToolResult(p))
@@ -425,16 +541,81 @@ export function normalizeGarmlinkHealth(
 
   if (unwrapped.length === 0) return null;
 
-  const vo2max = findFirstNumberDeep(unwrapped, ['vo2MaxPreciseValue', 'vo2MaxValue', 'vo2_max', 'vo2max']);
-  const hrvLastNight = findFirstNumberDeep(unwrapped, ['lastNightAvg', 'last_night_avg', 'hrv_last_night', 'lastNight', 'overnightAvg']);
-  const hrvWeekly = findFirstNumberDeep(unwrapped, ['weeklyAvg', 'weekly_avg', 'hrv_weekly_avg']);
-  const hrvLow = findFirstNumberDeep(unwrapped, ['balancedLow', 'baseline_low', 'hrv_baseline_low']) ?? 48;
-  const hrvHigh = findFirstNumberDeep(unwrapped, ['balancedUpper', 'baseline_high', 'hrv_baseline_high']) ?? 74;
-  const hrvStatusStr = findFirstStringDeep(unwrapped, ['hrvStatus', 'hrv_status', 'status']);
+  const hrvRows = sortRowsDesc(rowsOf(payloads.hrvRaw ?? payloads.hrv));
+  const sleepRows = sortRowsDesc(rowsOf(payloads.sleepRaw ?? payloads.sleep));
+  const summaryRows = sortRowsDesc(rowsOf(payloads.summaryRaw ?? payloads.daily));
+  const batteryRows = sortRowsDesc(rowsOf(payloads.batteryRaw ?? payloads.battery));
+  const trainingRawUnwrapped = unwrapMcpToolResult(payloads.trainingRaw ?? payloads.training);
+  const trainingRows = Array.isArray(trainingRawUnwrapped)
+    ? sortRowsDesc(
+        trainingRawUnwrapped.filter(
+          (r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object' && !Array.isArray(r)
+        )
+      )
+    : [];
+  const trainingObj = trainingRows.length > 0 ? trainingRows[0] : trainingRawUnwrapped;
 
-  const sleepScore = findFirstNumberDeep(unwrapped, ['sleepScore', 'sleep_score', 'overallScore', 'score']);
-  const sleepSeconds = findFirstNumberDeep(unwrapped, ['sleepTimeSeconds', 'sleep_seconds', 'totalSleepSeconds', 'durationInSeconds']);
-  const sleepHoursRaw = findFirstNumberDeep(unwrapped, ['sleep_hours', 'sleepHours']);
+  const candidateDates = [
+    summaryRows[0] ? rowDate(summaryRows[0]) : null,
+    sleepRows[0] ? rowDate(sleepRows[0]) : null,
+    hrvRows[0] ? rowDate(hrvRows[0]) : null,
+    batteryRows[0] ? rowDate(batteryRows[0]) : null,
+  ].filter((d): d is string => Boolean(d));
+  candidateDates.sort((a, b) => b.localeCompare(a));
+
+  const snapshotDate =
+    candidateDates[0] ?? anchorDate ?? new Date().toISOString().slice(0, 10);
+
+  const pickForDate = (rows: Record<string, unknown>[]): Record<string, unknown> | null => {
+    if (rows.length === 0) return null;
+    const dated = rows.some((r) => rowDate(r) !== null);
+    if (!dated) return rows[0];
+    return rows.find((r) => rowDate(r) === snapshotDate) ?? null;
+  };
+
+  const summaryToday = pickForDate(summaryRows);
+  const sleepToday = pickForDate(sleepRows);
+  const hrvToday = pickForDate(hrvRows);
+  const batteryToday = pickForDate(batteryRows);
+
+  const vo2max =
+    extractRunningVo2Max(trainingObj) ??
+    extractRunningVo2Max(summaryToday) ??
+    extractRunningVo2Max(unwrapped);
+
+  // Never steal yesterday's HRV when today's row omits `last_night_avg` or today wasn't worn.
+  const hrvLastNight = hrvToday
+    ? rowNum(hrvToday, ['lastNightAvg', 'last_night_avg', 'hrv_last_night', 'lastNight', 'overnightAvg']) ??
+      (sleepToday ? rowNum(sleepToday, ['overnight_hrv']) : null)
+    : sleepToday
+      ? rowNum(sleepToday, ['overnight_hrv'])
+      : null;
+
+  const hrvWeekly =
+    (hrvToday ? rowNum(hrvToday, ['weeklyAvg', 'weekly_avg', 'hrv_weekly_avg']) : null) ??
+    (!hrvRows.some((r) => rowDate(r) !== null)
+      ? findFirstNumberDeep(hrvRows, ['weeklyAvg', 'weekly_avg', 'hrv_weekly_avg'])
+      : null);
+  const hrvLow =
+    (hrvToday ? rowNum(hrvToday, ['balancedLow', 'baseline_low', 'hrv_baseline_low']) : null) ??
+    (hrvRows[0] ? rowNum(hrvRows[0], ['balancedLow', 'baseline_low', 'hrv_baseline_low']) : null);
+  const hrvHigh =
+    (hrvToday ? rowNum(hrvToday, ['balancedUpper', 'baseline_high', 'hrv_baseline_high']) : null) ??
+    (hrvRows[0] ? rowNum(hrvRows[0], ['balancedUpper', 'baseline_high', 'hrv_baseline_high']) : null);
+  const hrvStatusStr =
+    (hrvToday ? findFirstStringDeep(hrvToday, ['hrvStatus', 'hrv_status', 'status']) : null) ??
+    (sleepToday ? findFirstStringDeep(sleepToday, ['hrvStatus', 'hrv_status']) : null);
+
+  const sleepScore = sleepToday
+    ? rowNum(sleepToday, ['sleepScore', 'sleep_score', 'overallScore', 'score'])
+    : null;
+
+  const totalSleepMinRaw = sleepToday ? rowNum(sleepToday, ['total_min', 'total_sleep_min']) : null;
+  const sleepSeconds = sleepToday
+    ? rowNum(sleepToday, ['sleepTimeSeconds', 'sleep_seconds', 'totalSleepSeconds', 'durationInSeconds']) ??
+      (totalSleepMinRaw !== null && totalSleepMinRaw > 0 ? Math.round(totalSleepMinRaw * 60) : null)
+    : null;
+  const sleepHoursRaw = sleepToday ? rowNum(sleepToday, ['sleep_hours', 'sleepHours']) : null;
   const sleepHours =
     sleepHoursRaw !== null
       ? Number(sleepHoursRaw.toFixed(1))
@@ -442,53 +623,86 @@ export function normalizeGarmlinkHealth(
         ? Number((sleepSeconds / 3600).toFixed(1))
         : null;
 
-  const bodyBattery = findFirstNumberDeep(unwrapped, [
-    'bodyBatteryMostRecentValue',
-    'bodyBatteryHighestValue',
-    'body_battery',
-    'bodyBattery',
-    'chargedValue',
-  ]);
-  const restingHr = findFirstNumberDeep(unwrapped, ['restingHeartRate', 'resting_hr', 'restingHr', 'minAvgHeartRate']);
-  const restingHr7d = findFirstNumberDeep(unwrapped, ['lastSevenDaysAvgRestingHeartRate', 'resting_hr_avg_7d', 'avgRestingHeartRate']);
-  const stressAvg = findFirstNumberDeep(unwrapped, ['averageStressLevel', 'stress_avg', 'avgStressLevel']);
-  const loadLow = findFirstNumberDeep(unwrapped, ['monthlyLoadAerobicLow', 'load_aerobic_low', 'aerobicLow']);
-  const loadHigh = findFirstNumberDeep(unwrapped, ['monthlyLoadAerobicHigh', 'load_aerobic_high', 'aerobicHigh']);
-  const loadAnaerobic = findFirstNumberDeep(unwrapped, ['monthlyLoadAnaerobic', 'load_anaerobic', 'anaerobic']);
-  const acuteLoad = findFirstNumberDeep(unwrapped, ['dailyTrainingLoadAcute', 'acute_load', 'acuteTrainingLoad']);
-  const chronicLoad = findFirstNumberDeep(unwrapped, ['dailyTrainingLoadChronic', 'chronic_load', 'chronicTrainingLoad']);
-  const acwrRatio = findFirstNumberDeep(unwrapped, ['dailyAcuteChronicWorkloadRatio', 'acwr_ratio', 'acwr']);
+  const bbHighest = summaryToday ? rowNum(summaryToday, ['bodyBatteryHighestValue', 'bb_highest']) : null;
+  const bbWake = summaryToday ? rowNum(summaryToday, ['bodyBatteryAtWakeTime', 'bb_at_wake']) : null;
+  const bbCharged =
+    (summaryToday ? rowNum(summaryToday, ['bodyBatteryChargedValue', 'bb_charged']) : null) ??
+    (batteryToday ? rowNum(batteryToday, ['charged']) : null);
+  const bbDrained =
+    (summaryToday ? rowNum(summaryToday, ['bodyBatteryDrainedValue', 'bb_drained']) : null) ??
+    (batteryToday ? rowNum(batteryToday, ['drained']) : null);
+  const bodyBattery =
+    (summaryToday
+      ? rowNum(summaryToday, ['bodyBatteryMostRecentValue', 'body_battery', 'bodyBattery', 'chargedValue'])
+      : null) ??
+    bbHighest ??
+    bbWake;
 
-  const bbHighest = findFirstNumberDeep(unwrapped, ['bodyBatteryHighestValue', 'bb_highest']) ?? bodyBattery;
-  const bbWake = findFirstNumberDeep(unwrapped, ['bodyBatteryAtWakeTime', 'bb_at_wake']);
-  const bbCharged = findFirstNumberDeep(unwrapped, ['bodyBatteryChargedValue', 'bb_charged']);
-  const bbDrained = findFirstNumberDeep(unwrapped, ['bodyBatteryDrainedValue', 'bb_drained']);
+  const restingHr =
+    (summaryToday ? rowNum(summaryToday, ['restingHeartRate', 'resting_hr', 'restingHr', 'minAvgHeartRate']) : null) ??
+    (sleepToday ? rowNum(sleepToday, ['restingHeartRate', 'resting_hr', 'restingHr']) : null);
+  const restingHr7d = summaryToday
+    ? rowNum(summaryToday, ['lastSevenDaysAvgRestingHeartRate', 'resting_hr_avg_7d', 'avgRestingHeartRate'])
+    : null;
+  // Guard Garmin stress sentinel values (-1 / -2 = not measured)
+  const stressAvg = inRange(
+    summaryToday ? rowNum(summaryToday, ['averageStressLevel', 'stress_avg', 'avgStressLevel']) : null,
+    0,
+    100
+  );
 
-  const deepS = findFirstNumberDeep(unwrapped, ['deepSleepSeconds', 'deep_sleep_s']);
-  const lightS = findFirstNumberDeep(unwrapped, ['lightSleepSeconds', 'light_sleep_s']);
-  const remS = findFirstNumberDeep(unwrapped, ['remSleepSeconds', 'rem_sleep_s']);
-  const awakeS = findFirstNumberDeep(unwrapped, ['awakeSleepSeconds', 'awake_sleep_s']);
+  const loadLow = findFirstNumberDeep(trainingObj, ['monthlyLoadAerobicLow', 'load_aerobic_low', 'aerobicLow']);
+  const loadHigh = findFirstNumberDeep(trainingObj, ['monthlyLoadAerobicHigh', 'load_aerobic_high', 'aerobicHigh']);
+  const loadAnaerobic = findFirstNumberDeep(trainingObj, ['monthlyLoadAnaerobic', 'load_anaerobic', 'anaerobic']);
+  const loadLowMin = findFirstNumberDeep(trainingObj, ['monthlyLoadAerobicLowTargetMin', 'load_aerobic_low_min']);
+  const loadLowMax = findFirstNumberDeep(trainingObj, ['monthlyLoadAerobicLowTargetMax', 'load_aerobic_low_max']);
+  const loadHighMin = findFirstNumberDeep(trainingObj, ['monthlyLoadAerobicHighTargetMin', 'load_aerobic_high_min']);
+  const loadHighMax = findFirstNumberDeep(trainingObj, ['monthlyLoadAerobicHighTargetMax', 'load_aerobic_high_max']);
+  const loadAnaMin = findFirstNumberDeep(trainingObj, ['monthlyLoadAnaerobicTargetMin', 'load_anaerobic_min']);
+  const loadAnaMax = findFirstNumberDeep(trainingObj, ['monthlyLoadAnaerobicTargetMax', 'load_anaerobic_max']);
+  const trainingStatusPhrase = findFirstStringDeep(trainingObj, ['trainingStatusFeedbackPhrase', 'training_status_phrase']);
+  const trainingBalanceFeedback = findFirstStringDeep(trainingObj, ['trainingBalanceFeedbackPhrase', 'training_balance_feedback']);
+  const acwrStatus = findFirstStringDeep(trainingObj, ['acwrStatus', 'acwr_status']);
+  const acuteLoad = findFirstNumberDeep(trainingObj, ['dailyTrainingLoadAcute', 'acute_load', 'acuteTrainingLoad']);
+  const chronicLoad = findFirstNumberDeep(trainingObj, ['dailyTrainingLoadChronic', 'chronic_load', 'chronicTrainingLoad']);
+  const acwrRatio = findFirstNumberDeep(trainingObj, ['dailyAcuteChronicWorkloadRatio', 'acwr_ratio', 'acwr']);
+
+  const deepMinRaw = sleepToday ? rowNum(sleepToday, ['deep_min']) : null;
+  const lightMinRaw = sleepToday ? rowNum(sleepToday, ['light_min']) : null;
+  const remMinRaw = sleepToday ? rowNum(sleepToday, ['rem_min']) : null;
+  const awakeMinRaw = sleepToday ? rowNum(sleepToday, ['awake_min']) : null;
+  const deepS = sleepToday
+    ? rowNum(sleepToday, ['deepSleepSeconds', 'deep_sleep_s']) ?? (deepMinRaw !== null ? Math.round(deepMinRaw * 60) : null)
+    : null;
+  const lightS = sleepToday
+    ? rowNum(sleepToday, ['lightSleepSeconds', 'light_sleep_s']) ?? (lightMinRaw !== null ? Math.round(lightMinRaw * 60) : null)
+    : null;
+  const remS = sleepToday
+    ? rowNum(sleepToday, ['remSleepSeconds', 'rem_sleep_s']) ?? (remMinRaw !== null ? Math.round(remMinRaw * 60) : null)
+    : null;
+  const awakeS = sleepToday
+    ? rowNum(sleepToday, ['awakeSleepSeconds', 'awake_sleep_s']) ?? (awakeMinRaw !== null ? Math.round(awakeMinRaw * 60) : null)
+    : null;
 
   const totSleepSec = sleepSeconds ?? (sleepHours ? Math.round(sleepHours * 3600) : null);
-  const totMin = totSleepSec ? Math.round(totSleepSec / 60) : null;
-  const sleepTimeFmt = totMin ? `${Math.floor(totMin / 60)}h ${String(totMin % 60).padStart(2, '0')}m` : undefined;
+  const sleepTimeFmt = totSleepSec ? formatDurationHm(totSleepSec) : undefined;
 
-  // Compute consecutive run days from real synced activities
+  // Compute consecutive run days anchored to snapshotDate (never drifting with UTC clock).
   const runDates = new Set(
     activities
-      .filter((a) => a.distance_m >= 500)
+      .filter((a) => isRunningActivityType(a.activity_type) && a.distance_m >= 500)
       .map((a) => a.date)
   );
   let consecutiveRunDays = 0;
-  const cursor = new Date();
+  const [y, m, d] = snapshotDate.split('-').map(Number);
+  const cursor = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1));
   for (let i = 0; i < 14; i++) {
     const key = cursor.toISOString().slice(0, 10);
     if (runDates.has(key)) {
       consecutiveRunDays += 1;
-      cursor.setDate(cursor.getDate() - 1);
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
     } else if (i === 0) {
-      // Allow checking starting yesterday if user hasn't run yet today
-      cursor.setDate(cursor.getDate() - 1);
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
     } else {
       break;
     }
@@ -497,7 +711,9 @@ export function normalizeGarmlinkHealth(
   const hasAnyMetric =
     vo2max !== null ||
     hrvLastNight !== null ||
+    hrvWeekly !== null ||
     sleepScore !== null ||
+    totSleepSec !== null ||
     bodyBattery !== null ||
     restingHr !== null ||
     loadLow !== null;
@@ -505,13 +721,13 @@ export function normalizeGarmlinkHealth(
   if (!hasAnyMetric) return null;
 
   return {
-    date: new Date().toISOString().slice(0, 10),
+    date: snapshotDate,
     vo2max: vo2max !== null ? Number(vo2max.toFixed(1)) : null,
     hrv_last_night: hrvLastNight !== null ? Math.round(hrvLastNight) : null,
     hrv_weekly_avg: hrvWeekly !== null ? Math.round(hrvWeekly) : null,
     hrv_status: normalizeHrvStatus(hrvStatusStr),
-    hrv_baseline_low: Math.round(hrvLow),
-    hrv_baseline_high: Math.round(hrvHigh),
+    hrv_baseline_low: hrvLow !== null ? Math.round(hrvLow) : null,
+    hrv_baseline_high: hrvHigh !== null ? Math.round(hrvHigh) : null,
     sleep_score: sleepScore !== null ? Math.round(sleepScore) : null,
     sleep_hours: sleepHours,
     sleep_seconds: totSleepSec,
@@ -520,10 +736,10 @@ export function normalizeGarmlinkHealth(
     light_sleep_s: lightS,
     rem_sleep_s: remS,
     awake_sleep_s: awakeS,
-    deep_min: deepS ? Math.round(deepS / 60) : undefined,
-    light_min: lightS ? Math.round(lightS / 60) : undefined,
-    rem_min: remS ? Math.round(remS / 60) : undefined,
-    awake_min: awakeS ? Math.round(awakeS / 60) : undefined,
+    deep_min: deepS !== null ? Math.round(deepS / 60) : undefined,
+    light_min: lightS !== null ? Math.round(lightS / 60) : undefined,
+    rem_min: remS !== null ? Math.round(remS / 60) : undefined,
+    awake_min: awakeS !== null ? Math.round(awakeS / 60) : undefined,
     body_battery: bodyBattery !== null ? Math.round(bodyBattery) : null,
     bb_highest: bbHighest !== null ? Math.round(bbHighest) : null,
     bb_at_wake: bbWake !== null ? Math.round(bbWake) : null,
@@ -535,6 +751,15 @@ export function normalizeGarmlinkHealth(
     load_anaerobic: loadAnaerobic !== null ? Math.round(loadAnaerobic) : null,
     load_aerobic_low: loadLow !== null ? Math.round(loadLow) : null,
     load_aerobic_high: loadHigh !== null ? Math.round(loadHigh) : null,
+    load_aerobic_low_min: loadLowMin !== null ? Math.round(loadLowMin) : undefined,
+    load_aerobic_low_max: loadLowMax !== null ? Math.round(loadLowMax) : undefined,
+    load_aerobic_high_min: loadHighMin !== null ? Math.round(loadHighMin) : undefined,
+    load_aerobic_high_max: loadHighMax !== null ? Math.round(loadHighMax) : undefined,
+    load_anaerobic_min: loadAnaMin !== null ? Math.round(loadAnaMin) : undefined,
+    load_anaerobic_max: loadAnaMax !== null ? Math.round(loadAnaMax) : undefined,
+    training_status_phrase: trainingStatusPhrase ?? undefined,
+    training_balance_feedback: trainingBalanceFeedback ?? undefined,
+    acwr_status: acwrStatus ?? undefined,
     acute_load: acuteLoad !== null ? Math.round(acuteLoad) : null,
     chronic_load: chronicLoad !== null ? Math.round(chronicLoad) : null,
     acwr_ratio: acwrRatio !== null ? Number(acwrRatio.toFixed(2)) : null,
@@ -565,7 +790,12 @@ function findPrRows(obj: unknown, depth = 0): unknown[] | null {
           (it as Record<string, unknown>).type_id !== undefined)
     );
     if (isPrArray) return obj;
-    for (const item of obj) {
+    // Sort dated snapshot arrays descending so the newest snapshot wins
+    const sorted = sortRowsDesc(
+      obj.filter((it): it is Record<string, unknown> => Boolean(it) && typeof it === 'object' && !Array.isArray(it))
+    );
+    const list = sorted.length === obj.length ? sorted : obj;
+    for (const item of list) {
       const found = findPrRows(item, depth + 1);
       if (found) return found;
     }
@@ -631,23 +861,23 @@ export function normalizeGarmlinkPrs(raw: unknown): Effort[] {
       distM = GARMIN_PR_DIST_MAP[typeId].distance_m;
       label = GARMIN_PR_DIST_MAP[typeId].label;
     } else {
-      const nameStr = String(r.pr_name ?? r.typeKey ?? r.personalRecordType ?? r.label ?? '').toLowerCase();
-      if (nameStr.includes('1k') || nameStr.includes('1_km')) {
+      const nameStr = String(r.pr_name ?? r.typeKey ?? r.personalRecordType ?? r.label ?? '').toLowerCase().trim();
+      if (/\b1\s?_?k(m)?\b/.test(nameStr)) {
         distM = 1000;
         label = '1K';
-      } else if (nameStr.includes('mile') && !nameStr.includes('5')) {
+      } else if (/^(?:fastest[\s_-]*)?(?:1[\s_-]*)?mile$/.test(nameStr) || /\b1[\s_-]*mile\b/.test(nameStr)) {
         distM = 1609.344;
         label = '1 Mile';
-      } else if (nameStr.includes('5k') || nameStr.includes('5_km')) {
+      } else if (/\b5\s?_?k(m)?\b/.test(nameStr)) {
         distM = 5000;
         label = '5K';
-      } else if (nameStr.includes('10k') || nameStr.includes('10_km')) {
+      } else if (/\b10\s?_?k(m)?\b/.test(nameStr)) {
         distM = 10000;
         label = '10K';
-      } else if (nameStr.includes('half')) {
+      } else if (/\bhalf[\s_-]*marathon\b/.test(nameStr)) {
         distM = 21097.5;
         label = 'Half Marathon';
-      } else if (nameStr.includes('marathon')) {
+      } else if (/\bmarathon\b/.test(nameStr) && !/half|ultra|quarter|mini/.test(nameStr)) {
         distM = 42195;
         label = 'Marathon';
       }
@@ -790,21 +1020,22 @@ const inRange = (n: number | null, lo: number, hi: number): number | null =>
  * Every field stays null/absent when the watch did not report it (no invented values).
  */
 export function normalizeGarminExtras(
-  payloads: Record<string, unknown>
+  payloads: Record<string, unknown>,
+  snapshotDate?: string
 ): GarminExtras & Partial<HealthSnapshot> & { vo2max_running?: number | null } {
   const out: GarminExtras & Partial<HealthSnapshot> & { vo2max_running?: number | null } = {};
   const r1 = (n: number | null) => (n !== null ? Number(n.toFixed(1)) : null);
   const r0 = (n: number | null) => (n !== null ? Math.round(n) : null);
 
-  // Training Readiness (today = newest row)
-  const readinessRows = rowsOf(payloads.readinessRaw);
+  // Training Readiness (today = newest row, sorted descending)
+  const readinessRows = sortRowsDesc(rowsOf(payloads.readinessRaw));
   if (readinessRows.length > 0) {
     const today = readinessRows.slice(0, 1);
     const score = pickNum(today, ['score', 'readiness_score', 'trainingReadinessScore'], 1);
     const recoveryMin = pickNum(today, ['recovery_min', 'recoveryTime', 'recovery_time_min'], 1);
     if (score !== null) {
       out.readiness = {
-        date: pickStr(today, ['date', 'calendarDate', 'calendar_date']),
+        date: pickStr(today, ['day', 'date', 'calendarDate', 'calendar_date']),
         score: r0(score),
         level: pickStr(today, ['level', 'readiness_level']),
         feedback: pickStr(today, ['feedback', 'feedback_short', 'feedbackShort', 'feedbackLong']),
@@ -821,8 +1052,9 @@ export function normalizeGarminExtras(
     }
   }
 
-  // Garmin race predictions (seconds)
-  const rp = unwrapMcpToolResult(payloads.racePredRaw);
+  // Garmin race predictions (seconds, newest snapshot first)
+  const rpRows = sortRowsDesc(rowsOf(payloads.racePredRaw));
+  const rp = rpRows[0] ?? unwrapMcpToolResult(payloads.racePredRaw);
   if (rp) {
     const t5 = inRange(findFirstNumberDeep(rp, ['time5K', 'time_5k', 'time_5k_s', 'time5k']), 600, 7200);
     const t10 = inRange(findFirstNumberDeep(rp, ['time10K', 'time_10k', 'time_10k_s', 'time10k']), 1200, 14400);
@@ -837,79 +1069,92 @@ export function normalizeGarminExtras(
     }
   }
 
-  // Running VO2max from the dedicated history endpoint (never the cycling value)
+  // Running VO2max from the dedicated history endpoint (strictly excludes cycling)
   const vo2 = unwrapMcpToolResult(payloads.vo2maxRaw);
   if (vo2) {
-    out.vo2max_running = r1(
-      inRange(
-        findFirstNumberDeep(vo2, [
-          'vo2MaxPreciseValue',
-          'vo2max_running',
-          'vo2_max_running',
-          'running_vo2max',
-          'vo2max_precise',
-          'vo2MaxValue',
-          'vo2_max',
-          'vo2max',
-        ]),
-        20,
-        90
-      )
-    );
+    out.vo2max_running = r1(inRange(extractRunningVo2Max(vo2), 20, 90));
   }
 
-  // SpO2
-  const spo2Rows = rowsOf(payloads.spo2Raw);
-  const sleepRows = rowsOf(payloads.sleepRaw);
+  // SpO2 (explicitly track date when pulled from a prior night's row)
+  const spo2Rows = sortRowsDesc(rowsOf(payloads.spo2Raw));
+  const sleepRows = sortRowsDesc(rowsOf(payloads.sleepRaw));
+  const spo2SleepRow = spo2Rows.slice(0, 3).find((r) =>
+    inRange(rowNum(r, ['avg_sleep', 'avgSleepSpo2', 'averageSpO2Value']), 50, 100) !== null
+  );
+  const sleepSpo2Row = !spo2SleepRow
+    ? sleepRows.slice(0, 1).find((r) =>
+        inRange(rowNum(r, ['avg_sleep_spo2', 'avg_spo2', 'averageSpO2Value']), 50, 100) !== null
+      )
+    : undefined;
   const spo2Sleep = inRange(
-    pickNum(spo2Rows, ['avg_sleep', 'avgSleepSpo2', 'averageSpO2Value']) ??
-      pickNum(sleepRows, ['avg_sleep_spo2', 'avg_spo2', 'averageSpO2Value'], 1),
+    (spo2SleepRow ? rowNum(spo2SleepRow, ['avg_sleep', 'avgSleepSpo2', 'averageSpO2Value']) : null) ??
+      (sleepSpo2Row ? rowNum(sleepSpo2Row, ['avg_sleep_spo2', 'avg_spo2', 'averageSpO2Value']) : null),
     50,
     100
   );
-  const spo2Avg = inRange(pickNum(spo2Rows, ['avg', 'averageSpo2', 'average_spo2']), 50, 100);
-  const spo2Latest = inRange(pickNum(spo2Rows, ['latest', 'latestSpo2', 'latest_spo2']), 50, 100);
+  const spo2AvgRow = spo2Rows.slice(0, 3).find((r) =>
+    inRange(rowNum(r, ['avg', 'averageSpo2', 'average_spo2']), 50, 100) !== null
+  );
+  const spo2LatestRow = spo2Rows.slice(0, 3).find((r) =>
+    inRange(rowNum(r, ['latest', 'latestSpo2', 'latest_spo2']), 50, 100) !== null
+  );
+  const spo2Avg = spo2AvgRow ? inRange(rowNum(spo2AvgRow, ['avg', 'averageSpo2', 'average_spo2']), 50, 100) : null;
+  const spo2Latest = spo2LatestRow ? inRange(rowNum(spo2LatestRow, ['latest', 'latestSpo2', 'latest_spo2']), 50, 100) : null;
   if (spo2Sleep !== null) out.spo2_avg_sleep = r0(spo2Sleep);
   if (spo2Latest !== null) out.spo2_latest = r0(spo2Latest);
   if (spo2Avg !== null || spo2Sleep !== null) out.spo2_avg = r0(spo2Avg ?? spo2Sleep);
+  const chosenSpo2Row = spo2SleepRow ?? spo2AvgRow ?? spo2LatestRow ?? sleepSpo2Row;
+  const chosenSpo2Date = chosenSpo2Row ? rowDate(chosenSpo2Row) : null;
+  if (chosenSpo2Date) out.spo2_date = chosenSpo2Date;
 
-  // Daily rollup + dedicated getters
-  const dayRows = rowsOf(payloads.summaryRaw);
-  const stressRows = rowsOf(payloads.stressRaw);
-  const respRows = rowsOf(payloads.respirationRaw);
-  const stepRows = rowsOf(payloads.stepsRaw);
-  const floorRows = rowsOf(payloads.floorsRaw);
-  const imRows = rowsOf(payloads.intensityRaw);
+  // Daily rollup + dedicated getters (sorted descending, scoped to snapshotDate when dated)
+  const dayRows = sortRowsDesc(rowsOf(payloads.summaryRaw));
+  const stressRows = sortRowsDesc(rowsOf(payloads.stressRaw));
+  const respRows = sortRowsDesc(rowsOf(payloads.respirationRaw));
+  const stepRows = sortRowsDesc(rowsOf(payloads.stepsRaw));
+  const floorRows = sortRowsDesc(rowsOf(payloads.floorsRaw));
+  const imRows = sortRowsDesc(rowsOf(payloads.intensityRaw));
+  const matchDate = (rows: Record<string, unknown>[]) => {
+    if (!snapshotDate || rows.length === 0) return rows;
+    if (!rows.some((r) => rowDate(r) !== null)) return rows;
+    const hit = rows.filter((r) => rowDate(r) === snapshotDate);
+    return hit;
+  };
+  const dayNow = matchDate(dayRows);
+  const stressNow = matchDate(stressRows);
+  const respNow = matchDate(respRows);
+  const stepNow = matchDate(stepRows);
+  const floorNow = matchDate(floorRows);
 
   const stressAvg = inRange(
-    pickNum(stressRows, ['avg', 'stress_avg', 'averageStressLevel']) ?? pickNum(dayRows, ['stress_avg', 'averageStressLevel']),
+    pickNum(stressNow, ['avg', 'stress_avg', 'averageStressLevel'], 1) ?? pickNum(dayNow, ['stress_avg', 'averageStressLevel'], 1),
     0,
     100
   );
   const stressMax = inRange(
-    pickNum(stressRows, ['max', 'stress_max', 'maxStressLevel']) ?? pickNum(dayRows, ['stress_max', 'maxStressLevel']),
+    pickNum(stressNow, ['max', 'stress_max', 'maxStressLevel'], 1) ?? pickNum(dayNow, ['stress_max', 'maxStressLevel'], 1),
     0,
     100
   );
   if (stressAvg !== null) out.stress_avg = r0(stressAvg);
   if (stressMax !== null) out.stress_max = r0(stressMax);
 
-  const respSleep = inRange(pickNum(respRows, ['avg_sleep', 'avgSleepRespirationValue']), 4, 40);
-  const respWake = inRange(pickNum(respRows, ['avg_waking', 'avgWakingRespirationValue']), 4, 40);
+  const respSleep = inRange(pickNum(respNow, ['avg_sleep', 'avgSleepRespirationValue'], 1), 4, 40);
+  const respWake = inRange(pickNum(respNow, ['avg_waking', 'avgWakingRespirationValue'], 1), 4, 40);
   if (respSleep !== null) {
     out.respiration_avg_sleep = r1(respSleep);
     out.respiration_avg = r1(respSleep);
   }
   if (respWake !== null) out.respiration_avg_waking = r1(respWake);
 
-  const steps = pickNum(dayRows, ['steps', 'totalSteps'], 1) ?? pickNum(stepRows, ['steps', 'total', 'totalSteps'], 1);
-  const stepGoal = pickNum(dayRows, ['step_goal', 'dailyStepGoal']);
+  const steps = pickNum(dayNow, ['steps', 'totalSteps'], 1) ?? pickNum(stepNow, ['steps', 'total', 'totalSteps'], 1);
+  const stepGoal = pickNum(dayNow, ['step_goal', 'dailyStepGoal'], 1);
   if (steps !== null) out.steps = r0(steps);
   if (stepGoal !== null) out.step_goal = r0(stepGoal);
 
-  const bmr = pickNum(dayRows, ['bmr_calories', 'bmrKilocalories'], 1);
-  const active = pickNum(dayRows, ['active_calories', 'activeKilocalories'], 1);
-  const totalCal = pickNum(dayRows, ['calories', 'total_calories', 'totalKilocalories'], 1);
+  const bmr = pickNum(dayNow, ['bmr_calories', 'bmrKilocalories'], 1);
+  const active = pickNum(dayNow, ['active_calories', 'activeKilocalories'], 1);
+  const totalCal = pickNum(dayNow, ['calories', 'total_calories', 'totalKilocalories'], 1);
   if (bmr !== null) out.bmr_calories = r0(bmr);
   if (active !== null) out.active_calories = r0(active);
   if (totalCal !== null || (bmr !== null && active !== null)) {
@@ -917,56 +1162,80 @@ export function normalizeGarminExtras(
   }
 
   const floors =
-    pickNum(dayRows, ['floors', 'floors_ascended', 'floorsAscended'], 1) ??
-    pickNum(floorRows, ['ascended', 'floors_ascended', 'floors', 'floorsAscended'], 1);
+    pickNum(dayNow, ['floors', 'floors_ascended', 'floorsAscended'], 1) ??
+    pickNum(floorNow, ['ascended', 'floors_ascended', 'floors', 'floorsAscended'], 1);
   if (floors !== null) out.floors = r0(floors);
 
-  const imTotal = pickNum(imRows, ['weekly_total', 'weeklyTotal']);
-  const imGoal = pickNum(imRows, ['week_goal', 'weekGoal']) ?? pickNum(dayRows, ['intensity_minutes_goal']);
+  const imTotal = pickNum(imRows, ['weekly_total', 'weeklyTotal'], 1);
+  const imGoal = pickNum(imRows, ['week_goal', 'weekGoal'], 1) ?? pickNum(dayNow, ['intensity_minutes_goal'], 1);
   if (imTotal !== null) out.intensity_weekly_total = r0(imTotal);
   if (imGoal !== null) out.intensity_week_goal = r0(imGoal);
 
-  // Sleep stage minutes (Garmlink compact nightly object) — only fills real measured nights
-  if (sleepRows.length > 0) {
-    const night = sleepRows.slice(0, 1);
+  // Sleep stage minutes (Garmlink compact nightly object) — only fills real measured nights for snapshotDate
+  const sleepNow = matchDate(sleepRows);
+  if (sleepNow.length > 0) {
+    const night = sleepNow.slice(0, 1);
     const totalMin = pickNum(night, ['total_min', 'total_sleep_min'], 1);
     if (totalMin !== null && totalMin > 0) {
       out.sleep_seconds = Math.round(totalMin * 60);
       out.sleep_hours = Number((totalMin / 60).toFixed(1));
-      out.sleep_time_fmt = `${Math.floor(totalMin / 60)}h ${String(Math.round(totalMin % 60)).padStart(2, '0')}m`;
+      out.sleep_time_fmt = formatDurationHm(totalMin * 60);
       for (const k of ['deep_min', 'light_min', 'rem_min', 'awake_min'] as const) {
         const v = pickNum(night, [k], 1);
-        if (v !== null) out[k] = Math.round(v);
+        if (v !== null) {
+          out[k] = Math.round(v);
+          if (k === 'deep_min') out.deep_sleep_s = Math.round(v * 60);
+          if (k === 'light_min') out.light_sleep_s = Math.round(v * 60);
+          if (k === 'rem_min') out.rem_sleep_s = Math.round(v * 60);
+          if (k === 'awake_min') out.awake_sleep_s = Math.round(v * 60);
+        }
       }
     }
   }
 
-  // Lactate threshold + running power
+  // Lactate threshold + running power (scoped to speed_and_heart_rate / power, never generic `hr`)
   const lt = unwrapMcpToolResult(payloads.lactateRaw);
   if (lt) {
+    const ltRows = sortRowsDesc(rowsOf(lt));
+    const ltLatest = ltRows[0] ?? (typeof lt === 'object' ? (lt as Record<string, unknown>) : null);
+    const ltData = (ltLatest?.data && typeof ltLatest.data === 'object'
+      ? (ltLatest.data as Record<string, unknown>)
+      : ltLatest) ?? {};
+    const shr = (ltData.speed_and_heart_rate && typeof ltData.speed_and_heart_rate === 'object'
+      ? (ltData.speed_and_heart_rate as Record<string, unknown>)
+      : ltData) as Record<string, unknown>;
+    const pwr = (ltData.power && typeof ltData.power === 'object'
+      ? (ltData.power as Record<string, unknown>)
+      : ltData) as Record<string, unknown>;
+
     const lthr = inRange(
-      findFirstNumberDeep(lt, [
-        'lthr_bpm',
-        'lactate_threshold_hr',
-        'lactateThresholdHeartRate',
-        'heart_rate',
-        'heartRate',
-        'hr_bpm',
-        'hr',
-      ]),
+      toFiniteNumber(
+        shr.lthr_bpm ??
+          shr.lactate_threshold_hr ??
+          shr.lactateThresholdHeartRate ??
+          shr.heartRate ??
+          shr.heart_rate ??
+          shr.hr_bpm
+      ),
       90,
       230
     );
-    const ftp = inRange(
-      findFirstNumberDeep(lt, ['functionalThresholdPower', 'running_ftp_w', 'ftp_w', 'ftp_watts', 'ftp', 'power_w']),
-      50,
-      800
-    );
-    const wkg = inRange(
-      findFirstNumberDeep(lt, ['powerToWeight', 'power_to_weight', 'w_per_kg', 'ftp_w_per_kg', 'ftp_wkg', 'wkg']),
-      0.5,
-      10
-    );
+    const pwrSport = String(pwr.sport ?? 'RUNNING').toUpperCase();
+    const isRunningPower = !/CYCL|BIK/.test(pwrSport);
+    const ftp = isRunningPower
+      ? inRange(
+          toFiniteNumber(pwr.functionalThresholdPower ?? pwr.running_ftp_w ?? pwr.ftp_w ?? pwr.ftp_watts ?? pwr.ftp ?? pwr.power_w),
+          50,
+          800
+        )
+      : null;
+    const wkg = isRunningPower
+      ? inRange(
+          toFiniteNumber(pwr.powerToWeight ?? pwr.power_to_weight ?? pwr.w_per_kg ?? pwr.ftp_w_per_kg ?? pwr.ftp_wkg ?? pwr.wkg),
+          0.5,
+          10
+        )
+      : null;
     if (lthr !== null) out.lthr_bpm = r0(lthr);
     if (ftp !== null) out.running_ftp_w = r0(ftp);
     if (wkg !== null) out.running_ftp_wkg = Number(wkg.toFixed(2));
@@ -985,8 +1254,9 @@ export function normalizeGarminExtras(
     if (heart) out.hr_zones = heart.zones;
   }
 
-  // Fitness age
-  const fa = unwrapMcpToolResult(payloads.fitnessAgeRaw);
+  // Fitness age (newest snapshot first)
+  const faRows = sortRowsDesc(rowsOf(payloads.fitnessAgeRaw));
+  const fa = faRows[0] ?? unwrapMcpToolResult(payloads.fitnessAgeRaw);
   if (fa) {
     const age = inRange(findFirstNumberDeep(fa, ['fitnessAge', 'fitness_age']), 10, 100);
     const vig = findFirstNumberDeep(fa, ['vigorousMinutesAvg', 'vigorous_minutes_avg']);
@@ -1063,7 +1333,7 @@ export function buildGarmlinkHealthHistory(payloads: {
   const index = (raw: unknown) => {
     const map = new Map<string, Record<string, unknown>>();
     if (raw == null) return map;
-    for (const row of rowsOf(raw)) {
+    for (const row of sortRowsDesc(rowsOf(raw))) {
       const d = rowDate(row);
       if (d && !map.has(d)) map.set(d, row);
     }
@@ -1106,10 +1376,7 @@ export function buildGarmlinkHealthHistory(payloads: {
       sleep_score: totalMin !== null ? round(rowNum(s, ['score', 'sleep_score', 'overall_score', 'sleepScore'])) : null,
       sleep_seconds: totalMin !== null ? Math.round(totalMin * 60) : null,
       sleep_hours: totalMin !== null ? Number((totalMin / 60).toFixed(2)) : null,
-      sleep_time_fmt:
-        totalMin !== null
-          ? `${Math.floor(totalMin / 60)}h ${String(Math.floor(totalMin % 60)).padStart(2, '0')}m`
-          : null,
+      sleep_time_fmt: totalMin !== null ? formatDurationHm(totalMin * 60) : null,
       deep_sleep_s: deep !== null ? deep * 60 : null,
       light_sleep_s: light !== null ? light * 60 : null,
       rem_sleep_s: rem !== null ? rem * 60 : null,
@@ -1134,6 +1401,71 @@ export function buildGarmlinkHealthHistory(payloads: {
   }
 
   return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+export interface GarmlinkGearItem {
+  gear_id: string;
+  name: string;
+  brand: string;
+  model: string;
+  type: string;
+  category: string;
+  distance_m: number;
+  distance_miles: number;
+  max_distance_miles: number;
+  percent_worn: number;
+  status: string;
+  date_added: string;
+  activities_count?: number;
+}
+
+/**
+ * Normalize gear returned from `garmlink_gear_list` into RaceKit's Shoe Rotation format.
+ */
+export function normalizeGarmlinkGear(raw: unknown): GarmlinkGearItem[] {
+  const payload = unwrapMcpToolResult(raw);
+  if (!payload || typeof payload !== 'object') return [];
+  const rows = Array.isArray(payload)
+    ? payload
+    : Array.isArray((payload as Record<string, unknown>).gear)
+      ? ((payload as Record<string, unknown>).gear as unknown[])
+      : [];
+
+  const out: GarmlinkGearItem[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const item = rows[i];
+    if (!item || typeof item !== 'object') continue;
+    const g = item as Record<string, unknown>;
+    const uuid = String(g.uuid ?? g.gearPk ?? g.gear_id ?? `gear-${i}`);
+    const name = String(g.name ?? g.displayName ?? g.model ?? 'Garmin Gear').trim();
+    const type = String(g.type ?? g.gearTypeName ?? 'Shoes').trim();
+    const distKm =
+      toFiniteNumber(g.distance_km) ??
+      toFiniteNumber(g.garmin_total_distance_km) ??
+      (toFiniteNumber(g.distance_m) != null ? toFiniteNumber(g.distance_m)! / 1000 : 0);
+    const limitKm = toFiniteNumber(g.garmin_limit_km);
+    const distM = Math.max(0, Math.round(distKm * 1000));
+    const distMi = Number((distKm / 1.609344).toFixed(1));
+    const maxMi = limitKm && limitKm > 0 ? Number((limitKm / 1.609344).toFixed(0)) : 400;
+    const pct = Math.min(100, Math.max(0, Math.round((distMi / Math.max(1, maxMi)) * 100)));
+    const firstAct = typeof g.first_activity === 'string' ? g.first_activity.slice(0, 10) : '';
+    out.push({
+      gear_id: uuid,
+      name,
+      brand: String(g.make ?? g.brand ?? 'Garmin').trim() || 'Garmin',
+      model: String(g.model ?? '').trim(),
+      type,
+      category: type.toLowerCase().includes('shoe') ? 'Running Shoes' : type,
+      distance_m: distM,
+      distance_miles: distMi,
+      max_distance_miles: maxMi,
+      percent_worn: pct,
+      status: typeof g.status === 'string' && g.status.trim() ? g.status.trim() : 'Unknown',
+      date_added: firstAct,
+      activities_count: toFiniteNumber(g.activities) ?? undefined,
+    });
+  }
+  return out.sort((a, b) => b.distance_m - a.distance_m);
 }
 
 /**

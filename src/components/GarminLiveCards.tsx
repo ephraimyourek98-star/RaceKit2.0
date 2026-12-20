@@ -112,10 +112,18 @@ export function DailyHealthRollupCard({ health }: { health: HealthSnapshot | nul
     });
   }
   if (h.spo2_avg != null || h.spo2_avg_sleep != null) {
+    const spo2Sub =
+      h.spo2_date && h.spo2_date !== h.date
+        ? `From ${h.spo2_date}`
+        : h.spo2_latest != null
+          ? `Latest ${h.spo2_latest}%`
+          : h.spo2_avg_sleep != null
+            ? 'Sleep avg'
+            : 'Daily avg';
     tiles.push({
       label: 'SpO2',
       value: `${h.spo2_avg_sleep ?? h.spo2_avg}%`,
-      sub: h.spo2_latest != null ? `Latest ${h.spo2_latest}%` : h.spo2_avg_sleep != null ? 'Sleep avg' : 'Daily avg',
+      sub: spo2Sub,
     });
   }
   if (h.steps != null) {
@@ -153,7 +161,14 @@ export function DailyHealthRollupCard({ health }: { health: HealthSnapshot | nul
       tiles.push({ label: '7-Day RHR Avg', value: `${h.resting_hr_avg_7d} bpm`, sub: 'Baseline resting HR' });
     }
     if (h.hrv_weekly_avg != null) {
-      tiles.push({ label: '7-Day HRV Avg', value: `${h.hrv_weekly_avg} ms`, sub: `Band ${h.hrv_baseline_low}–${h.hrv_baseline_high}` });
+      tiles.push({
+        label: '7-Day HRV Avg',
+        value: `${h.hrv_weekly_avg} ms`,
+        sub:
+          h.hrv_baseline_low != null && h.hrv_baseline_high != null
+            ? `Band ${h.hrv_baseline_low}–${h.hrv_baseline_high}`
+            : '7-day average',
+      });
     }
     if (h.bb_charged != null && h.bb_drained != null) {
       tiles.push({ label: 'Energy Balance', value: `+${h.bb_charged} / −${h.bb_drained}`, sub: 'Battery charged · drained' });

@@ -68,7 +68,7 @@ import type {
   WatchActivity,
   WorkoutType,
 } from './lib/types';
-import type { GarmlinkHistoryDay } from './lib/watchData';
+import type { GarmlinkGearItem, GarmlinkHistoryDay } from './lib/watchData';
 
 type ActiveTab = 'watch' | 'plan' | 'predictor' | 'coach';
 
@@ -137,7 +137,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Multi-user & Owner Passcode State (passcode "1126" unlocks personal Garmin MCP data)
+  // Multi-user & Owner Mode State (passcode verified server-side, never hardcoded in client bundle)
   const [demoMode, setDemoMode] = useState(false);
   const [ownerPasscode, setOwnerPasscode] = useState<string>(() => {
     try {
@@ -146,7 +146,7 @@ export default function App() {
       return '';
     }
   });
-  const isOwnerUnlocked = ownerPasscode === '1126';
+  const [isOwnerUnlocked, setIsOwnerUnlocked] = useState<boolean>(false);
 
   const [runnerProfile, setRunnerProfile] = useState<RunnerProfile>(() => {
     try {
@@ -226,6 +226,9 @@ export default function App() {
   });
   // Live per-night Garmlink history (sleep + HRV) returned by Sync Watch for the 30-day charts
   const [healthHistory, setHealthHistory] = useState<GarmlinkHistoryDay[]>(() => {
+    if (!localStorage.getItem('racekit_owner_passcode') && !localStorage.getItem('racekit_active_session')) {
+      return [];
+    }
     try {
       const raw = localStorage.getItem(HEALTH_HISTORY_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -279,6 +282,17 @@ export default function App() {
   const [garmlinkSessionToken, setGarmlinkSessionToken] = useState<string | null>(null);
   const garmlinkSessionRef = useRef<string | null>(null);
   garmlinkSessionRef.current = garmlinkSessionToken;
+  const [liveGear, setLiveGear] = useState<GarmlinkGearItem[] | null>(null);
+  const syncSeqRef = useRef(0);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const ownerPasscodeRef = useRef(ownerPasscode);
+  ownerPasscodeRef.current = ownerPasscode;
+  const isOwnerUnlockedRef = useRef(isOwnerUnlocked);
+  isOwnerUnlockedRef.current = isOwnerUnlocked;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const activitiesRef = useRef(activities);
+  activitiesRef.current = activities;
 
   const [garmlink, setGarmlink] = useState<GarmlinkSyncMeta>({
     connected: false,
@@ -286,6 +300,8 @@ export default function App() {
     last_synced_at: null,
     tools_discovered: [],
     tools_called: [],
+    sync_source: null,
+    warnings: [],
     error: null,
   });
 
@@ -396,35 +412,105 @@ export default function App() {
     }, 3600);
   }, []);
 
+  // Re-verify any previously saved owner passcode against the server on mount
+  useEffect(() => {
+    if (!ownerPasscode) return;
+    let active = true;
+    fetch('/api/owner/verify-passcode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: ownerPasscode }),
+    })
+      .then((r) => {
+        if (!active) return;
+        if (r.ok) {
+          setIsOwnerUnlocked(true);
+        } else {
+          setIsOwnerUnlocked(false);
+          setOwnerPasscode('');
+          try { localStorage.removeItem('racekit_owner_passcode'); } catch {}
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   const handleToggleOwnerLock = useCallback(
-    (code: string): boolean => {
-      if (code === '1126') {
-        setOwnerPasscode('1126');
+    async (code: string): Promise<boolean> => {
+      const trimmed = code.trim();
+      if (!trimmed) return false;
+      try {
+        const res = await fetch('/api/owner/verify-passcode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode: trimmed }),
+        });
+        if (!res.ok) return false;
+        setOwnerPasscode(trimmed);
+        setIsOwnerUnlocked(true);
         setDemoMode(false);
         try {
-          localStorage.setItem('racekit_owner_passcode', '1126');
+          localStorage.setItem('racekit_owner_passcode', trimmed);
         } catch {}
         setRunnerProfile((prev) => ({
           ...prev,
           is_owner: true,
           onboarded: true,
-          name: prev.name === 'Runner' ? 'Ephraim' : prev.name,
+          name: prev.name === 'Runner' || prev.name === 'Guest Runner' ? 'Ephraim' : prev.name,
         }));
-        notify('Owner Mode Unlocked! Connected to Garmin watch telemetry.', 'success');
+        notify('Owner Mode Unlocked!', 'success');
         return true;
+      } catch {
+        return false;
       }
-      return false;
     },
     [notify]
   );
 
+  const clearGarmlinkClientState = useCallback(async (callServerDisconnect = true) => {
+    syncSeqRef.current += 1;
+    if (syncAbortRef.current) {
+      syncAbortRef.current.abort();
+      syncAbortRef.current = null;
+    }
+    const token = garmlinkSessionRef.current;
+    if (callServerDisconnect) {
+      try {
+        await fetch('/api/garmlink/disconnect', {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+      } catch {
+        // Best-effort server disconnect
+      }
+    }
+    setGarmlinkSessionToken(null);
+    garmlinkSessionRef.current = null;
+    setLiveGear(null);
+    setHealthHistory([]);
+    try {
+      localStorage.removeItem(HEALTH_HISTORY_KEY);
+    } catch {}
+    setGarmlink({
+      connected: false,
+      syncing: false,
+      last_synced_at: null,
+      tools_discovered: [],
+      tools_called: [],
+      sync_source: null,
+      warnings: [],
+      error: null,
+    });
+  }, []);
+
   const handleLockGuestMode = useCallback(() => {
     setOwnerPasscode('');
+    setIsOwnerUnlocked(false);
     setDemoMode(false);
     try {
       localStorage.removeItem('racekit_owner_passcode');
       localStorage.removeItem('racekit_runner_profile');
-      localStorage.removeItem('racekit_app_state');
+      localStorage.removeItem(STORAGE_KEY);
     } catch {}
     setRunnerProfile((prev) => ({
       ...prev,
@@ -434,8 +520,9 @@ export default function App() {
     setHealth(null);
     setActivities([]);
     setEfforts([]);
+    void clearGarmlinkClientState(true);
     notify('Returned to Guest Mode. Personal Garmin data locked.', 'info');
-  }, [currentUser, notify]);
+  }, [clearGarmlinkClientState, currentUser, notify]);
 
   const isAthleteActive = Boolean(isOwnerUnlocked || currentUser || demoMode);
   const resolvedBodyBattery =
@@ -562,7 +649,9 @@ export default function App() {
     setConditions((prev) => ({
       ...prev,
       hrv_status:
-        health.hrv_last_night != null && health.hrv_last_night < (health.hrv_baseline_low ?? 48)
+        health.hrv_last_night != null &&
+        health.hrv_baseline_low != null &&
+        health.hrv_last_night < health.hrv_baseline_low
           ? 'LOW'
           : health.hrv_status,
       sleep_score: sleepVal,
@@ -594,14 +683,11 @@ export default function App() {
     }
   }, [selectedCourseId, selectedDistance, raceDate]);
 
-  // Check if server already has a configured Garmlink token on load
+  // Check if server already has a configured Garmlink session on load
   useEffect(() => {
     let active = true;
     const headers: Record<string, string> = {};
-    if (currentUser?.email) headers['x-user-email'] = currentUser.email;
-    if (currentUser?.id) headers['x-user-id'] = currentUser.id;
     if (ownerPasscode && isOwnerUnlocked) headers['x-owner-passcode'] = ownerPasscode;
-    headers['x-is-owner'] = '1';
 
     fetch('/api/garmlink/status', { headers })
       .then((r) => (r.ok ? r.json() : null))
@@ -614,22 +700,17 @@ export default function App() {
           }));
         }
       })
-      .catch(() => {
-        // Ignore startup check failure
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [currentUser?.email, currentUser?.id, ownerPasscode, isOwnerUnlocked]);
+  }, [ownerPasscode, isOwnerUnlocked]);
 
-  // Fetch freshest verified activities with real elevation gains on mount
+  // Fetch local bridge activities only when explicitly unlocked as owner
   useEffect(() => {
+    if (!ownerPasscode || !isOwnerUnlocked) return;
     let active = true;
-    const headers: Record<string, string> = {};
-    if (currentUser?.email) headers['x-user-email'] = currentUser.email;
-    if (currentUser?.id) headers['x-user-id'] = currentUser.id;
-    if (ownerPasscode && isOwnerUnlocked) headers['x-owner-passcode'] = ownerPasscode;
-    headers['x-is-owner'] = '1';
+    const headers: Record<string, string> = { 'x-owner-passcode': ownerPasscode };
 
     fetch('/api/garmlink/activities', { headers })
       .then((r) => (r.ok ? r.json() : null))
@@ -647,42 +728,86 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [currentUser?.email, currentUser?.id, ownerPasscode, isOwnerUnlocked]);
+  }, [ownerPasscode, isOwnerUnlocked]);
 
-  // Execute real Garmlink MCP sync
+  // Execute real Garmlink MCP sync with request sequencing, cancellation, and client timeout
   const syncFromGarmlink = useCallback(
     async (tokenOverride?: string | null) => {
+      const seq = ++syncSeqRef.current;
+      if (syncAbortRef.current) {
+        syncAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      syncAbortRef.current = controller;
+      let timedOut = false;
+      const clientTimeout = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 95_000);
+
       const token = tokenOverride ?? garmlinkSessionRef.current;
+      const curOwnerPasscode = ownerPasscodeRef.current;
+      const curIsOwnerUnlocked = isOwnerUnlockedRef.current;
+      const curUser = currentUserRef.current;
       setGarmlink((prev) => ({ ...prev, syncing: true, error: null }));
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers.Authorization = `Bearer ${token}`;
-        if (ownerPasscode && isOwnerUnlocked) headers['x-owner-passcode'] = ownerPasscode;
-        if (currentUser?.email) headers['x-user-email'] = currentUser.email;
-        if (currentUser?.id) headers['x-user-id'] = currentUser.id;
-        headers['x-is-owner'] = '1';
+        if (curOwnerPasscode && curIsOwnerUnlocked) headers['x-owner-passcode'] = curOwnerPasscode;
 
-        const res = await fetch('/api/garmlink/sync', { method: 'POST', headers });
-        const data = (await res.json()) as {
+        const res = await fetch('/api/garmlink/sync', {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+        });
+        if (seq !== syncSeqRef.current) return;
+
+        const rawText = await res.text();
+        let data: {
           activities?: WatchActivity[];
           prs?: Effort[];
+          gear?: GarmlinkGearItem[];
           health?: HealthSnapshot | null;
           health_history?: GarmlinkHistoryDay[];
           sync_source?: 'garmlink_live' | 'local_bridge' | 'none';
+          refresh_in_progress?: boolean;
           session_expired?: boolean;
+          retryable?: boolean;
           tools_discovered?: string[];
           tools_called?: string[];
           warnings?: string[];
           synced_at?: string;
           error?: string;
-        };
+        } = {};
+        try {
+          data = rawText.trim() ? (JSON.parse(rawText) as typeof data) : {};
+        } catch {
+          data = { error: `Unexpected response from server (HTTP ${res.status}).` };
+        }
+
+        if (seq !== syncSeqRef.current) return;
 
         if (!res.ok) {
-          if (res.status === 401) {
+          if (res.status === 401 || data.session_expired) {
             setGarmlinkSessionToken(null);
-            setGarmlink((prev) => ({ ...prev, connected: false }));
+            garmlinkSessionRef.current = null;
           }
-          throw new Error(data.error || `Garmlink sync failed (HTTP ${res.status})`);
+          setGarmlink((prev) => ({
+            ...prev,
+            connected: false,
+            syncing: false,
+            tools_discovered: data.tools_discovered ?? prev.tools_discovered,
+            tools_called: data.tools_called ?? prev.tools_called,
+            warnings: data.warnings ?? prev.warnings,
+            error: data.error || `Garmlink sync failed (HTTP ${res.status})`,
+          }));
+          notify(data.error || `Garmlink sync failed (HTTP ${res.status})`, 'error');
+          return;
+        }
+
+        if (data.session_expired) {
+          setGarmlinkSessionToken(null);
+          garmlinkSessionRef.current = null;
         }
 
         const syncedActs = data.activities ?? [];
@@ -695,20 +820,27 @@ export default function App() {
           });
         }
 
+        const syncSource = data.sync_source ?? 'none';
+        const isLiveSync = syncSource === 'garmlink_live';
+        if (isLiveSync) {
+          setLiveGear(Array.isArray(data.gear) ? data.gear : []);
+        } else if (syncSource === 'local_bridge' && Array.isArray(data.gear)) {
+          setLiveGear(data.gear);
+        } else if (syncSource === 'none') {
+          setLiveGear(null);
+        }
+
         if (data.health) {
           setHealth(data.health);
         }
 
-        // Live sync returns every measured night (60-day window); the local-cache branch does not,
-        // so clear it there and let the Watch tab fall back to the bridge history endpoint.
-        const isLiveSync = data.sync_source === 'garmlink_live';
         const liveHistory = isLiveSync && Array.isArray(data.health_history) ? data.health_history : [];
         setHealthHistory(liveHistory);
         try {
           if (liveHistory.length > 0) localStorage.setItem(HEALTH_HISTORY_KEY, JSON.stringify(liveHistory));
           else localStorage.removeItem(HEALTH_HISTORY_KEY);
         } catch {
-          // storage unavailable — charts still render from state
+          // storage unavailable
         }
 
         if (data.prs && data.prs.length > 0) {
@@ -731,65 +863,90 @@ export default function App() {
           });
         }
 
-        if (currentUser?.id) {
-          saveUserTelemetry(currentUser.id, {
+        if (curUser?.id && (syncedActs.length > 0 || data.health)) {
+          saveUserTelemetry(curUser.id, {
             health: data.health ?? null,
-            activities: syncedActs.length > 0 ? syncedActs : activities,
+            activities: syncedActs.length > 0 ? syncedActs : activitiesRef.current,
           });
           if (data.prs && data.prs.length > 0) {
-            saveUserPRs(currentUser.id, data.prs);
+            saveUserPRs(curUser.id, data.prs);
           }
         }
 
         const toolsDiscovered = data.tools_discovered ?? [];
-        const isConnected = toolsDiscovered.length > 0 && (syncedActs.length > 0 || Boolean(data.health));
+        const toolsCalled = data.tools_called ?? [];
+        const warnings = data.warnings ?? [];
+        const isConnected = isLiveSync
+          ? toolsDiscovered.length > 0 && toolsCalled.length > 0
+          : syncSource === 'local_bridge' && toolsDiscovered.length > 0 && (syncedActs.length > 0 || Boolean(data.health));
+
+        let nextError: string | null = null;
+        if (data.session_expired) {
+          nextError = 'Your previous Garmlink session expired. Click Reconnect to sync live again.';
+        } else if (isLiveSync && toolsCalled.length === 0) {
+          nextError = `Connected to Garmlink MCP (${toolsDiscovered.length} tools), but no compatible Garmin read endpoints were found.`;
+        } else if (isLiveSync && warnings.length > 0 && syncedActs.length === 0 && !data.health) {
+          nextError = `Connected to Garmlink MCP (${toolsDiscovered.length} tools), but no matching records were returned: ${warnings[0]}`;
+        }
 
         setGarmlink({
           connected: isConnected,
           syncing: false,
-          last_synced_at: data.synced_at ?? new Date().toISOString(),
+          last_synced_at: syncSource === 'none' ? null : (data.synced_at ?? new Date().toISOString()),
           tools_discovered: toolsDiscovered,
-          tools_called: data.tools_called ?? [],
-          error:
-            data.warnings && data.warnings.length > 0 && syncedActs.length === 0 && !data.health
-              ? `Connected to Garmlink MCP (${toolsDiscovered.length} tools), but no matching activity/health records were returned: ${data.warnings[0]}`
-              : null,
+          tools_called: toolsCalled,
+          sync_source: syncSource,
+          warnings: syncSource === 'none' ? [] : warnings,
+          error: nextError,
         });
 
         if (isConnected && isLiveSync) {
           notify(
             `Live Garmlink sync: ${syncedActs.length} activities, ${liveHistory.length} nights of sleep/HRV${
               data.health?.readiness ? ', readiness' : ''
-            }${data.health?.garmin_race_predictions ? ', race forecast' : ''} (${
-              (data.tools_called ?? []).length
-            } endpoints).`,
+            }${data.health?.garmin_race_predictions ? ', race forecast' : ''} (${toolsCalled.length} endpoints).`,
             'success'
           );
-          if (data.warnings && data.warnings.length > 0) {
-            notify(`${data.warnings.length} Garmlink endpoint(s) failed: ${data.warnings[0]}`, 'info');
+          if (data.refresh_in_progress) {
+            notify('Garmlink is still finishing a refresh from Garmin. Sync again in ~30s for the newest entries.', 'info');
           }
-        } else if (isConnected) {
+          const nonRefreshWarnings = warnings.filter((w) => !/background refresh/i.test(w));
+          if (nonRefreshWarnings.length > 0) {
+            notify(`${nonRefreshWarnings.length} Garmlink endpoint(s) had warnings (see banner).`, 'info');
+          }
+        } else if (isConnected && syncSource === 'local_bridge') {
           notify(
-            `Synced ${syncedActs.length} runs from the LOCAL Garmin cache, not live Garmlink. ${
-              data.session_expired ? 'Your Garmlink session expired — ' : ''
-            }Click Connect Garmlink for live readiness, SpO2, race forecast, zones & full sleep/HRV history.`,
+            `Loaded ${syncedActs.length} runs from local Garmin cache (not live Garmlink).`,
             'info'
           );
-        } else if (data.warnings && data.warnings.length > 0) {
-          notify(data.warnings[0], 'info');
+        } else if (data.session_expired) {
+          notify('Your Garmlink session expired. Click Connect Garmin to reconnect.', 'error');
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Garmlink MCP sync failed';
+        if (seq !== syncSeqRef.current) return;
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        if (isAbort && !timedOut) return;
+        const msg = timedOut
+          ? 'Garmlink sync timed out after 95s. Garmin may still be refreshing — click Retry in a moment.'
+          : err instanceof Error
+            ? err.message
+            : 'Garmlink MCP sync failed';
         setGarmlink((prev) => ({ ...prev, syncing: false, error: msg }));
         notify(msg, 'error');
+      } finally {
+        window.clearTimeout(clientTimeout);
+        if (syncAbortRef.current === controller) {
+          syncAbortRef.current = null;
+        }
       }
     },
     [notify]
   );
 
-  const handledGarmlinkTokensRef = useRef<Set<string>>(new Set());
+  const handledOAuthFlowsRef = useRef<Set<string>>(new Set());
   const oauthPollTimerRef = useRef<number | null>(null);
   const oauthPopupRef = useRef<Window | null>(null);
+  const activeOAuthStateRef = useRef<string | null>(null);
 
   const stopOAuthPolling = useCallback(() => {
     if (oauthPollTimerRef.current !== null) {
@@ -799,12 +956,14 @@ export default function App() {
   }, []);
 
   const handleGarmlinkAuthorized = useCallback(
-    (token: string) => {
-      if (!token || handledGarmlinkTokensRef.current.has(token)) return;
-      handledGarmlinkTokensRef.current.add(token);
+    (token?: string, flowId?: string) => {
+      const dedupeKey = flowId || activeOAuthStateRef.current || token;
+      if (dedupeKey) {
+        if (handledOAuthFlowsRef.current.has(dedupeKey)) return;
+        handledOAuthFlowsRef.current.add(dedupeKey);
+      }
       stopOAuthPolling();
 
-      // Close popup from parent reference as well (helps when COOP prevented popup self-close)
       try {
         if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
           oauthPopupRef.current.close();
@@ -814,21 +973,26 @@ export default function App() {
       }
       oauthPopupRef.current = null;
 
-      setGarmlinkSessionToken(token);
-      garmlinkSessionRef.current = token;
+      if (token) {
+        setGarmlinkSessionToken(token);
+        garmlinkSessionRef.current = token;
+      }
       setGarmlink((prev) => ({ ...prev, connected: true, error: null }));
-      void syncFromGarmlink(token);
+      void syncFromGarmlink(token ?? null);
     },
     [stopOAuthPolling, syncFromGarmlink]
   );
 
-  // Listen for Garmlink OAuth popup completion via postMessage AND BroadcastChannel
+  // Listen for Garmlink OAuth popup completion strictly from same origin (and popup window)
   useEffect(() => {
     const handlePayload = (data: unknown) => {
       if (!data || typeof data !== 'object') return;
-      const msg = data as { type?: string; sessionToken?: unknown; error?: unknown };
-      if (msg.type === 'GARMLINK_OAUTH_SUCCESS' && typeof msg.sessionToken === 'string') {
-        handleGarmlinkAuthorized(msg.sessionToken);
+      const msg = data as { type?: string; sessionToken?: unknown; flowId?: unknown; error?: unknown };
+      if (msg.type === 'GARMLINK_OAUTH_SUCCESS') {
+        handleGarmlinkAuthorized(
+          typeof msg.sessionToken === 'string' ? msg.sessionToken : undefined,
+          typeof msg.flowId === 'string' ? msg.flowId : undefined
+        );
       } else if (msg.type === 'GARMLINK_OAUTH_ERROR') {
         stopOAuthPolling();
         const errMsg = String(msg.error || 'Garmlink OAuth authorization failed.');
@@ -838,15 +1002,10 @@ export default function App() {
     };
 
     const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      const isSameOrigin = typeof window !== 'undefined' && origin === window.location.origin;
-      if (
-        !isSameOrigin &&
-        !origin.endsWith('.onrender.com') &&
-        !origin.endsWith('.run.app') &&
-        !origin.includes('localhost') &&
-        !origin.includes('127.0.0.1')
-      ) {
+      if (typeof window === 'undefined' || event.origin !== window.location.origin) {
+        return;
+      }
+      if (oauthPopupRef.current && event.source !== oauthPopupRef.current) {
         return;
       }
       handlePayload(event.data);
@@ -915,6 +1074,16 @@ export default function App() {
 
   const handleConnectGarmlink = async () => {
     stopOAuthPolling();
+    activeOAuthStateRef.current = null;
+    // Open popup synchronously within user click gesture so Safari/strict blockers permit it
+    const popup = window.open('about:blank', 'garmlink_oauth_popup', 'width=600,height=720');
+    if (!popup) {
+      const msg = 'Popup was blocked by your browser. Allow popups for RaceKit to sign in to Garmlink.';
+      setGarmlink((prev) => ({ ...prev, syncing: false, error: msg }));
+      notify(msg, 'error');
+      return;
+    }
+    oauthPopupRef.current = popup;
     setGarmlink((prev) => ({ ...prev, syncing: true, error: null }));
     try {
       const res = await fetch('/api/garmlink/oauth/start', {
@@ -932,27 +1101,37 @@ export default function App() {
         throw new Error(data.error || 'Unable to start Garmlink OAuth flow.');
       }
 
-      const popup = window.open(data.auth_url, 'garmlink_oauth_popup', 'width=600,height=720');
-      if (!popup) {
-        throw new Error('Popup was blocked by your browser. Allow popups for RaceKit to sign in to Garmlink MCP.');
-      }
-      oauthPopupRef.current = popup;
+      activeOAuthStateRef.current = data.state ?? null;
+      popup.location.href = data.auth_url;
       setGarmlink((prev) => ({ ...prev, syncing: false }));
       notify('Complete sign-in in the Garmlink window — RaceKit will sync automatically.', 'info');
 
-      // COOP-resilient server handoff polling: Garmlink sets Cross-Origin-Opener-Policy: same-origin,
-      // which severs window.opener; polling guarantees immediate handoff + popup cleanup.
       if (data.state && data.poll_token) {
         const flowState = data.state;
         const pollToken = data.poll_token;
         const startedAt = Date.now();
         let inFlight = false;
+        let closedTicks = 0;
 
         oauthPollTimerRef.current = window.setInterval(async () => {
           if (inFlight) return;
           if (Date.now() - startedAt > 3 * 60 * 1000) {
             stopOAuthPolling();
+            const timeoutMsg = 'Garmlink sign-in timed out before completing. Click Connect Garmin to try again.';
+            setGarmlink((prev) => ({ ...prev, syncing: false, error: timeoutMsg }));
+            notify(timeoutMsg, 'error');
             return;
+          }
+          let isClosed = false;
+          try {
+            isClosed = Boolean(popup.closed);
+          } catch {
+            isClosed = false;
+          }
+          if (isClosed) {
+            closedTicks += 1;
+          } else {
+            closedTicks = 0;
           }
           inFlight = true;
           try {
@@ -964,27 +1143,29 @@ export default function App() {
             if (!pollRes.ok) return;
             const pollData = (await pollRes.json()) as {
               status?: 'pending' | 'completed' | 'error' | 'expired';
-              sessionToken?: string;
+              flowId?: string;
               error?: string;
             };
-            if (pollData.status === 'completed' && pollData.sessionToken) {
-              handleGarmlinkAuthorized(pollData.sessionToken);
+            if (pollData.status === 'completed') {
+              handleGarmlinkAuthorized(undefined, pollData.flowId);
             } else if (pollData.status === 'error') {
               stopOAuthPolling();
               const errMsg = pollData.error || 'Garmlink OAuth authorization failed.';
               setGarmlink((prev) => ({ ...prev, syncing: false, error: errMsg }));
               notify(errMsg, 'error');
-            } else if (pollData.status === 'expired') {
+            } else if (pollData.status === 'expired' || closedTicks >= 3) {
               stopOAuthPolling();
             }
           } catch {
-            // Keep polling on transient network blips
+            if (closedTicks >= 3) stopOAuthPolling();
           } finally {
             inFlight = false;
           }
         }, 1200);
       }
     } catch (err) {
+      try { popup.close(); } catch {}
+      oauthPopupRef.current = null;
       const msg = err instanceof Error ? err.message : 'Garmlink connection error';
       setGarmlink((prev) => ({ ...prev, syncing: false, error: msg }));
       notify(msg, 'error');
@@ -992,24 +1173,7 @@ export default function App() {
   };
 
   const handleDisconnectGarmlink = async () => {
-    const token = garmlinkSessionRef.current;
-    try {
-      await fetch('/api/garmlink/disconnect', {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-    } catch {
-      // Ignore network failure on disconnect
-    }
-    setGarmlinkSessionToken(null);
-    setGarmlink({
-      connected: false,
-      syncing: false,
-      last_synced_at: null,
-      tools_discovered: [],
-      tools_called: [],
-      error: null,
-    });
+    await clearGarmlinkClientState(true);
     notify('Disconnected Garmlink MCP session.', 'info');
   };
 
@@ -1805,6 +1969,8 @@ export default function App() {
                 garmlink={garmlink}
                 health={health}
                 liveHealthHistory={healthHistory}
+                liveGear={liveGear}
+                ownerPasscode={isOwnerUnlocked ? ownerPasscode : undefined}
                 activities={displayActivities}
                 efforts={runnerEfforts}
                 zones={zones}
@@ -1978,15 +2144,16 @@ export default function App() {
         }}
         onSignOut={async () => {
           await signOutUser();
+          await clearGarmlinkClientState(true);
           setDemoMode(false);
           setCurrentUser(null);
           setOwnerPasscode('');
-    setDemoMode(false);
+          setIsOwnerUnlocked(false);
           try {
             localStorage.removeItem('racekit_owner_passcode');
             localStorage.removeItem('racekit_active_session');
             localStorage.removeItem('racekit_runner_profile');
-            localStorage.removeItem('racekit_app_state');
+            localStorage.removeItem(STORAGE_KEY);
           } catch {}
           setRunnerProfile({
             name: 'Guest Runner',
@@ -2004,14 +2171,6 @@ export default function App() {
           setHealth(null);
           setActivities([]);
           setEfforts([]);
-          setGarmlink({
-            connected: false,
-            syncing: false,
-            error: null,
-            tools_discovered: [],
-            tools_called: [],
-            last_synced_at: null,
-          });
           setCustomizedDays({});
           setAdaptedDaysByFocus({
             track_mid: {},

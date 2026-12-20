@@ -211,6 +211,7 @@ export interface GarminExtras {
   garmin_race_predictions?: GarminRacePredictions | null;
   spo2_avg_sleep?: number | null;
   spo2_latest?: number | null;
+  spo2_date?: string | null;
   stress_max?: number | null;
   respiration_avg_sleep?: number | null;
   respiration_avg_waking?: number | null;
@@ -239,8 +240,8 @@ export interface HealthSnapshot extends GarminExtras {
   hrv_last_night: number | null;
   hrv_weekly_avg: number | null;
   hrv_status: HrvStatus;
-  hrv_baseline_low: number;
-  hrv_baseline_high: number;
+  hrv_baseline_low: number | null;
+  hrv_baseline_high: number | null;
   sleep_score: number | null;
   sleep_hours: number | null;
   sleep_seconds?: number | null;
@@ -375,5 +376,7 @@ export interface GarmlinkSyncMeta {
   last_synced_at: string | null;
   tools_discovered: string[];
   tools_called: string[];
+  sync_source?: 'garmlink_live' | 'local_bridge' | 'none' | null;
+  warnings?: string[];
   error: string | null;
 }

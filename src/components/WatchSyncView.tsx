@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   ChevronRight,
   Link2,
   Moon,
+  RefreshCw,
   Search,
   Sparkles,
   Trophy,
@@ -20,8 +22,8 @@ import {
 import { RunDetailDrawer } from './RunDetailDrawer';
 import { formatTime } from '../lib/predictionEngine';
 import { analyzeRun } from '../lib/runAnalysis';
-import { parseWatchActivityFile } from '../lib/watchData';
-import type { GarmlinkHistoryDay } from '../lib/watchData';
+import { isRunningActivityType, parseWatchActivityFile } from '../lib/watchData';
+import type { GarmlinkGearItem, GarmlinkHistoryDay } from '../lib/watchData';
 import type {
   Effort,
   GarmlinkSyncMeta,
@@ -60,17 +62,17 @@ interface HealthDetailRecord {
   hrv_last_night: number | null;
   hrv_weekly_avg: number | null;
   hrv_status: HrvStatus | null;
-  hrv_baseline_low: number;
-  hrv_baseline_high: number;
+  hrv_baseline_low: number | null;
+  hrv_baseline_high: number | null;
   load_aerobic_low: number | null;
-  load_aerobic_low_min: number;
-  load_aerobic_low_max: number;
+  load_aerobic_low_min: number | null;
+  load_aerobic_low_max: number | null;
   load_aerobic_high: number | null;
-  load_aerobic_high_min: number;
-  load_aerobic_high_max: number;
+  load_aerobic_high_min: number | null;
+  load_aerobic_high_max: number | null;
   load_anaerobic: number | null;
-  load_anaerobic_min: number;
-  load_anaerobic_max: number;
+  load_anaerobic_min: number | null;
+  load_anaerobic_max: number | null;
   training_balance_feedback: string;
   training_status_phrase: string;
   acwr_ratio: number | null;
@@ -85,6 +87,8 @@ interface WatchSyncViewProps {
   garmlink: GarmlinkSyncMeta;
   health: HealthSnapshot | null;
   liveHealthHistory?: GarmlinkHistoryDay[];
+  liveGear?: GarmlinkGearItem[] | null;
+  ownerPasscode?: string;
   activities: WatchActivity[];
   efforts?: Effort[];
   zones?: TrainingZones | null;
@@ -136,7 +140,11 @@ export function WatchSyncView({
   isDemoMode = false,
   onExploreDemo,
   onConnectGarmlink,
+  onSyncGarmlink,
+  onDisconnectGarmlink,
   liveHealthHistory,
+  liveGear = null,
+  ownerPasscode,
   onImportActivity,
   onGoToAiPlan,
   onGoToPredict,
@@ -151,6 +159,7 @@ export function WatchSyncView({
   const [selectedRun, setSelectedRun] = useState<WatchActivity | null>(null);
   const [runFilter, setRunFilter] = useState<RunFilter>('all');
   const [runQuery, setRunQuery] = useState('');
+  const [warningsExpanded, setWarningsExpanded] = useState(false);
   const [gearList, setGearList] = useState<
     Array<{
       gear_id: string;
@@ -173,30 +182,44 @@ export function WatchSyncView({
   }, [health?.date]);
 
   useEffect(() => {
+    if (garmlink.sync_source !== 'local_bridge') {
+      setGearList([]);
+      return;
+    }
     let active = true;
-    fetch('/api/garmlink/gear')
+    const headers: Record<string, string> = ownerPasscode ? { 'x-owner-passcode': ownerPasscode } : {};
+    fetch('/api/garmlink/gear', { headers })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (active && Array.isArray(data)) setGearList(data);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setGearList([]);
+      });
     return () => {
       active = false;
     };
-  }, [garmlink.last_synced_at]);
+  }, [garmlink.sync_source, garmlink.last_synced_at, ownerPasscode]);
 
   useEffect(() => {
+    if (garmlink.sync_source !== 'local_bridge') {
+      setHealthHistory([]);
+      return;
+    }
     let active = true;
-    fetch('/api/garmlink/health')
+    const headers: Record<string, string> = ownerPasscode ? { 'x-owner-passcode': ownerPasscode } : {};
+    fetch('/api/garmlink/health', { headers })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: HealthDetailRecord[] | null) => {
-        if (active && Array.isArray(data) && data.length > 0) setHealthHistory(data);
+        if (active && Array.isArray(data)) setHealthHistory(data);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setHealthHistory([]);
+      });
     return () => {
       active = false;
     };
-  }, [garmlink.last_synced_at]);
+  }, [garmlink.sync_source, garmlink.last_synced_at, ownerPasscode]);
 
   const snapshotRecord: HealthDetailRecord | null = health
     ? {
@@ -229,17 +252,17 @@ export function WatchSyncView({
         hrv_last_night: health.hrv_last_night ?? null,
         hrv_weekly_avg: health.hrv_weekly_avg ?? null,
         hrv_status: health.hrv_status ?? null,
-        hrv_baseline_low: health.hrv_baseline_low ?? 48,
-        hrv_baseline_high: health.hrv_baseline_high ?? 74,
+        hrv_baseline_low: health.hrv_baseline_low ?? null,
+        hrv_baseline_high: health.hrv_baseline_high ?? null,
         load_aerobic_low: health.load_aerobic_low ?? null,
-        load_aerobic_low_min: health.load_aerobic_low_min ?? 790,
-        load_aerobic_low_max: health.load_aerobic_low_max ?? 1843,
+        load_aerobic_low_min: health.load_aerobic_low_min ?? null,
+        load_aerobic_low_max: health.load_aerobic_low_max ?? null,
         load_aerobic_high: health.load_aerobic_high ?? null,
-        load_aerobic_high_min: health.load_aerobic_high_min ?? 1141,
-        load_aerobic_high_max: health.load_aerobic_high_max ?? 2195,
+        load_aerobic_high_min: health.load_aerobic_high_min ?? null,
+        load_aerobic_high_max: health.load_aerobic_high_max ?? null,
         load_anaerobic: health.load_anaerobic ?? null,
-        load_anaerobic_min: health.load_anaerobic_min ?? 351,
-        load_anaerobic_max: health.load_anaerobic_max ?? 1053,
+        load_anaerobic_min: health.load_anaerobic_min ?? null,
+        load_anaerobic_max: health.load_anaerobic_max ?? null,
         training_balance_feedback: health.training_balance_feedback ?? '',
         training_status_phrase: health.training_status_phrase ?? '',
         acwr_ratio: health.acwr_ratio ?? null,
@@ -256,23 +279,55 @@ export function WatchSyncView({
       ? liveHealthHistory.map((night) => {
           const isSnapshotDay = snapshotRecord?.date === night.date;
           const measured = Object.fromEntries(Object.entries(night).filter(([, v]) => v !== null));
+          // Only attach snapshot-level metrics (VO2max, load targets, BB, ACWR) to the snapshot day itself.
           return {
-            ...(snapshotRecord ?? {}),
-            ...(isSnapshotDay
-              ? {}
-              : {
-                  body_battery: null,
-                  bb_highest: null,
-                  bb_at_wake: null,
-                  bb_charged: null,
-                  bb_drained: null,
-                  resting_hr_avg_7d: null,
-                  sleep_scores_breakdown: undefined,
-                }),
-            ...(isSnapshotDay ? measured : night),
+            date: night.date,
+            vo2max: isSnapshotDay ? (snapshotRecord?.vo2max ?? null) : null,
+            resting_hr: night.resting_hr ?? (isSnapshotDay ? (snapshotRecord?.resting_hr ?? null) : null),
+            resting_hr_avg_7d: isSnapshotDay ? (snapshotRecord?.resting_hr_avg_7d ?? null) : null,
+            body_battery: isSnapshotDay ? (snapshotRecord?.body_battery ?? null) : null,
+            bb_highest: isSnapshotDay ? (snapshotRecord?.bb_highest ?? null) : null,
+            bb_at_wake: isSnapshotDay ? (snapshotRecord?.bb_at_wake ?? null) : null,
+            bb_charged: isSnapshotDay ? (snapshotRecord?.bb_charged ?? null) : null,
+            bb_drained: isSnapshotDay ? (snapshotRecord?.bb_drained ?? null) : null,
+            sleep_score: night.sleep_score,
+            sleep_seconds: night.sleep_seconds,
+            sleep_hours: night.sleep_hours,
+            sleep_time_fmt: night.sleep_time_fmt,
+            deep_sleep_s: night.deep_sleep_s,
+            light_sleep_s: night.light_sleep_s,
+            rem_sleep_s: night.rem_sleep_s,
+            awake_sleep_s: night.awake_sleep_s,
+            deep_min: night.deep_min,
+            light_min: night.light_min,
+            rem_min: night.rem_min,
+            awake_min: night.awake_min,
+            sleep_scores_breakdown: isSnapshotDay ? snapshotRecord?.sleep_scores_breakdown : undefined,
+            spo2_avg: night.spo2_avg,
+            respiration_avg: night.respiration_avg,
+            sleep_stress_avg: night.sleep_stress_avg,
+            hrv_last_night: night.hrv_last_night,
+            hrv_weekly_avg: night.hrv_weekly_avg,
             hrv_status: (night.hrv_status ?? (isSnapshotDay ? snapshotRecord?.hrv_status : null)) as HrvStatus | null,
-            hrv_baseline_low: night.hrv_baseline_low ?? snapshotRecord?.hrv_baseline_low ?? 48,
-            hrv_baseline_high: night.hrv_baseline_high ?? snapshotRecord?.hrv_baseline_high ?? 74,
+            hrv_baseline_low: night.hrv_baseline_low ?? (isSnapshotDay ? (snapshotRecord?.hrv_baseline_low ?? null) : null),
+            hrv_baseline_high: night.hrv_baseline_high ?? (isSnapshotDay ? (snapshotRecord?.hrv_baseline_high ?? null) : null),
+            load_aerobic_low: isSnapshotDay ? (snapshotRecord?.load_aerobic_low ?? null) : null,
+            load_aerobic_low_min: isSnapshotDay ? (snapshotRecord?.load_aerobic_low_min ?? null) : null,
+            load_aerobic_low_max: isSnapshotDay ? (snapshotRecord?.load_aerobic_low_max ?? null) : null,
+            load_aerobic_high: isSnapshotDay ? (snapshotRecord?.load_aerobic_high ?? null) : null,
+            load_aerobic_high_min: isSnapshotDay ? (snapshotRecord?.load_aerobic_high_min ?? null) : null,
+            load_aerobic_high_max: isSnapshotDay ? (snapshotRecord?.load_aerobic_high_max ?? null) : null,
+            load_anaerobic: isSnapshotDay ? (snapshotRecord?.load_anaerobic ?? null) : null,
+            load_anaerobic_min: isSnapshotDay ? (snapshotRecord?.load_anaerobic_min ?? null) : null,
+            load_anaerobic_max: isSnapshotDay ? (snapshotRecord?.load_anaerobic_max ?? null) : null,
+            training_balance_feedback: isSnapshotDay ? (snapshotRecord?.training_balance_feedback ?? '') : '',
+            training_status_phrase: isSnapshotDay ? (snapshotRecord?.training_status_phrase ?? '') : '',
+            acwr_ratio: isSnapshotDay ? (snapshotRecord?.acwr_ratio ?? null) : null,
+            acwr_status: isSnapshotDay ? (snapshotRecord?.acwr_status ?? '') : '',
+            acute_load: isSnapshotDay ? (snapshotRecord?.acute_load ?? null) : null,
+            chronic_load: isSnapshotDay ? (snapshotRecord?.chronic_load ?? null) : null,
+            source: night.source,
+            ...(isSnapshotDay ? measured : {}),
             synced_at: snapshotRecord?.synced_at ?? `${night.date}T12:00:00Z`,
           } as HealthDetailRecord;
         })
@@ -328,14 +383,20 @@ export function WatchSyncView({
     return unitSystem === 'metric' ? `+${Math.round(gainFt * 0.3048)} m` : `+${Math.round(gainFt)} ft`;
   };
 
+  // Keep the Runs tab focused on running activities (exclude 0-distance strength workouts etc.)
+  const runningActivities = useMemo(
+    () => activities.filter((a) => isRunningActivityType(a.activity_type)),
+    [activities]
+  );
+
   // Precompute run debrief metadata for snappy filters and row verdict labels
   const analyzedRuns = useMemo(
     () =>
-      activities.map((a) => ({
+      runningActivities.map((a) => ({
         activity: a,
-        debrief: analyzeRun(a, { health, zones, allActivities: activities }),
+        debrief: analyzeRun(a, { health, zones, allActivities: runningActivities }),
       })),
-    [activities, health, zones]
+    [runningActivities, health, zones]
   );
 
   const filteredRuns = useMemo(() => {
@@ -349,35 +410,38 @@ export function WatchSyncView({
     });
   }, [analyzedRuns, runFilter, runQuery]);
 
-  const totalDistM = activities.reduce((acc, a) => acc + a.distance_m, 0);
-  const totalDurS = activities.reduce((acc, a) => acc + a.duration_s, 0);
-  const totalElevFt = activities.reduce((acc, a) => acc + (a.elevation_gain_ft ?? 0), 0);
-  const hrRuns = activities.filter((a) => a.avg_hr != null && a.avg_hr > 0);
+  const totalDistM = runningActivities.reduce((acc, a) => acc + a.distance_m, 0);
+  const totalDurS = runningActivities.reduce((acc, a) => acc + a.duration_s, 0);
+  const totalElevFt = runningActivities.reduce((acc, a) => acc + (a.elevation_gain_ft ?? 0), 0);
+  const hrRuns = runningActivities.filter((a) => a.avg_hr != null && a.avg_hr > 0);
   const avgRunHr =
     hrRuns.length > 0 ? Math.round(hrRuns.reduce((s, a) => s + (a.avg_hr ?? 0), 0) / hrRuns.length) : null;
 
-  const baselineLow = activeRecord?.hrv_baseline_low ?? 48;
-  const baselineHigh = activeRecord?.hrv_baseline_high ?? 74;
+  const activeGearList = liveGear !== null ? liveGear : gearList;
+
+  const baselineLow = activeRecord?.hrv_baseline_low ?? snapshotRecord?.hrv_baseline_low ?? null;
+  const baselineHigh = activeRecord?.hrv_baseline_high ?? snapshotRecord?.hrv_baseline_high ?? null;
+  const hasHrvBaseline = baselineLow != null && baselineHigh != null;
   const isHrvLow = Boolean(
-    activeRecord?.hrv_last_night != null && activeRecord.hrv_last_night < baselineLow
+    activeRecord?.hrv_last_night != null && baselineLow != null && activeRecord.hrv_last_night < baselineLow
   );
   const hrvDropMs =
-    activeRecord?.hrv_last_night != null && activeRecord.hrv_last_night < baselineLow
+    activeRecord?.hrv_last_night != null && baselineLow != null && activeRecord.hrv_last_night < baselineLow
       ? Math.round(baselineLow - activeRecord.hrv_last_night)
       : 0;
 
   const lowAerobic = activeRecord?.load_aerobic_low ?? null;
   const highAerobic = activeRecord?.load_aerobic_high ?? null;
   const anaerobic = activeRecord?.load_anaerobic ?? null;
-  const lowMin = activeRecord?.load_aerobic_low_min ?? 790;
-  const lowMax = activeRecord?.load_aerobic_low_max ?? 1843;
-  const highMin = activeRecord?.load_aerobic_high_min ?? 1141;
-  const highMax = activeRecord?.load_aerobic_high_max ?? 2195;
-  const anaMin = activeRecord?.load_anaerobic_min ?? 351;
-  const anaMax = activeRecord?.load_anaerobic_max ?? 1053;
+  const lowMin = activeRecord?.load_aerobic_low_min ?? null;
+  const lowMax = activeRecord?.load_aerobic_low_max ?? null;
+  const highMin = activeRecord?.load_aerobic_high_min ?? null;
+  const highMax = activeRecord?.load_aerobic_high_max ?? null;
+  const anaMin = activeRecord?.load_anaerobic_min ?? null;
+  const anaMax = activeRecord?.load_anaerobic_max ?? null;
   const isLowShortage =
     activeRecord?.training_balance_feedback === 'AEROBIC_LOW_SHORTAGE' ||
-    (lowAerobic != null && lowAerobic < lowMin);
+    (lowAerobic != null && lowMin != null && lowAerobic < lowMin);
 
   const hasAnyData = Boolean(health || activities.length > 0);
 
@@ -395,14 +459,16 @@ export function WatchSyncView({
   const heroSub = !health
     ? 'Connect Garmin Connect or try sample data to explore clickable run debriefs, health trends, and pace predictions.'
     : isHrvLow
-      ? `Overnight HRV is ${activeRecord?.hrv_last_night} ms (${hrvDropMs} ms below your ${baselineLow}–${baselineHigh} ms baseline). Favor Zone 2 or rest.`
+      ? `Overnight HRV is ${activeRecord?.hrv_last_night} ms (${hrvDropMs} ms below your ${
+          hasHrvBaseline ? `${baselineLow}–${baselineHigh}` : baselineLow
+        } ms baseline). Favor Zone 2 or rest.`
       : `Snapshot from ${activeRecord?.date ?? health.date}${
-          activities.length > 0 ? ` · ${activities.length} runs synced` : ''
+          runningActivities.length > 0 ? ` · ${runningActivities.length} runs synced` : ''
         }${isDemoMode ? ' · Sample preview' : ''}.`;
 
   const navTabs: Array<{ id: SubTab; label: string }> = [
     { id: 'today', label: 'Today' },
-    { id: 'runs', label: `Runs${activities.length > 0 ? ` · ${activities.length}` : ''}` },
+    { id: 'runs', label: `Runs${runningActivities.length > 0 ? ` · ${runningActivities.length}` : ''}` },
     { id: 'health', label: 'Health' },
     { id: 'fitness', label: 'Fitness & Gear' },
   ];
@@ -526,6 +592,27 @@ export function WatchSyncView({
                 <span className="font-mono font-normal tracking-normal normal-case">{health.date}</span>
               </>
             )}
+            {garmlink.connected && !isDemoMode && (
+              <>
+                <span className="text-white/20">·</span>
+                <span
+                  className={`normal-case tracking-normal font-medium ${
+                    garmlink.sync_source === 'garmlink_live' ? 'text-[#34C77B]' : 'text-[#F0A535]'
+                  }`}
+                >
+                  {garmlink.sync_source === 'garmlink_live' ? 'Garmlink live' : 'Local cache'}
+                </span>
+                {garmlink.sync_source === 'garmlink_live' && (
+                  <button
+                    type="button"
+                    onClick={onDisconnectGarmlink}
+                    className="ml-1 text-[#71717A] normal-case tracking-normal font-normal underline decoration-white/20 underline-offset-2 transition-colors hover:text-[#F5F5F7]"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </>
+            )}
           </div>
           <h1 className="mt-2 font-editorial text-4xl sm:text-[46px] font-normal leading-[1.06] tracking-[-0.02em] text-[#F5F5F7]">
             {heroHeadline}
@@ -607,6 +694,78 @@ export function WatchSyncView({
           );
         })}
       </nav>
+
+      {/* ── Garmlink Sync Error Banner (actionable, never silently hidden) ── */}
+      {garmlink.error && (
+        <section
+          role="alert"
+          data-testid="garmlink-error-banner"
+          className="flex flex-col gap-3 rounded-2xl border border-[#FF5A36]/30 bg-[#FF5A36]/[0.07] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF8A70]" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#F5F5F7]">Garmlink Sync Issue</div>
+              <p className="mt-0.5 text-xs leading-relaxed text-[#D4D4D8] break-words">
+                {garmlink.error}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={garmlink.syncing}
+              onClick={onSyncGarmlink}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-[#F5F5F7] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${garmlink.syncing ? 'animate-spin' : ''}`} />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              disabled={garmlink.syncing}
+              onClick={onConnectGarmlink}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#FF5A36] px-3.5 py-1.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <Link2 className="h-3 w-3" />
+              <span>Reconnect</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* ── Non-blocking Partial Sync Warnings Banner ── */}
+      {!garmlink.error &&
+        garmlink.sync_source === 'garmlink_live' &&
+        (garmlink.warnings?.length ?? 0) > 0 && (
+          <section
+            data-testid="garmlink-warnings-banner"
+            className="rounded-2xl border border-[#F0A535]/25 bg-[#F0A535]/[0.06] px-5 py-3 text-xs text-[#D4D4D8]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#F0A535]" />
+                <span>
+                  {garmlink.warnings!.length} Garmlink notice{garmlink.warnings!.length === 1 ? '' : 's'} during the last sync.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWarningsExpanded((v) => !v)}
+                className="font-medium text-[#F0A535] underline decoration-[#F0A535]/30 underline-offset-2 hover:opacity-80"
+              >
+                {warningsExpanded ? 'Hide details' : 'View details'}
+              </button>
+            </div>
+            {warningsExpanded && (
+              <ul className="mt-2.5 space-y-1 border-t border-white/[0.06] pt-2.5 text-[11px] text-[#A1A1AA]">
+                {garmlink.warnings!.map((w, i) => (
+                  <li key={i} className="break-words">{w}</li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
       {/* ── Unconnected Welcome Panel ── */}
       {!hasAnyData && (
@@ -715,7 +874,9 @@ export function WatchSyncView({
                   ? activeRecord.sleep_score != null
                     ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? 0}m`
                     : 'Recorded overnight'
-                  : 'Watch not worn'}
+                  : garmlink.sync_source === 'garmlink_live'
+                    ? 'No sleep recorded'
+                    : 'Not synced'}
               </div>
             </div>
 
@@ -738,8 +899,12 @@ export function WatchSyncView({
               </div>
               <div className="mt-1.5 text-xs text-[#71717A]">
                 {activeRecord?.resting_hr != null
-                  ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh}`
-                  : `Baseline ${baselineLow}–${baselineHigh} ms`}
+                  ? hasHrvBaseline
+                    ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh}`
+                    : `RHR ${activeRecord.resting_hr} bpm`
+                  : hasHrvBaseline
+                    ? `Baseline ${baselineLow}–${baselineHigh} ms`
+                    : 'Personal baseline pending'}
               </div>
             </div>
           </section>
@@ -758,13 +923,13 @@ export function WatchSyncView({
                   Click any run to see what went well, what went wrong, how to fix it, and what it helped.
                 </p>
               </div>
-              {activities.length > 0 && (
+              {runningActivities.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSubTab('runs')}
                   className="whitespace-nowrap text-xs font-medium text-[#FF8A70] transition-opacity hover:opacity-80"
                 >
-                  All {activities.length} runs →
+                  All {runningActivities.length} runs →
                 </button>
               )}
             </div>
@@ -819,7 +984,7 @@ export function WatchSyncView({
                     min: lowMin,
                     max: lowMax,
                     color: '#F0A535',
-                    status: (lowAerobic ?? 0) < lowMin ? 'Below target' : 'In range',
+                    status: lowMin == null ? 'Logged' : (lowAerobic ?? 0) < lowMin ? 'Below target' : 'In range',
                   },
                   {
                     label: 'High Aerobic',
@@ -827,7 +992,14 @@ export function WatchSyncView({
                     min: highMin,
                     max: highMax,
                     color: '#7C93C3',
-                    status: (highAerobic ?? 0) > highMax ? 'Above target' : (highAerobic ?? 0) < highMin ? 'Low' : 'In range',
+                    status:
+                      highMin == null || highMax == null
+                        ? 'Logged'
+                        : (highAerobic ?? 0) > highMax
+                          ? 'Above target'
+                          : (highAerobic ?? 0) < highMin
+                            ? 'Low'
+                            : 'In range',
                   },
                   {
                     label: 'Anaerobic',
@@ -835,7 +1007,14 @@ export function WatchSyncView({
                     min: anaMin,
                     max: anaMax,
                     color: '#FF5A36',
-                    status: (anaerobic ?? 0) > anaMax ? 'High' : (anaerobic ?? 0) < anaMin ? 'Low' : 'In range',
+                    status:
+                      anaMin == null || anaMax == null
+                        ? 'Logged'
+                        : (anaerobic ?? 0) > anaMax
+                          ? 'High'
+                          : (anaerobic ?? 0) < anaMin
+                            ? 'Low'
+                            : 'In range',
                   },
                 ].map((b) => (
                   <div key={b.label}>
@@ -847,15 +1026,17 @@ export function WatchSyncView({
                       <span className="font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
                         {Math.round(b.value)}
                       </span>
-                      <span className="font-mono text-[11px] text-[#52525B]">
-                        / {b.min}–{b.max}
-                      </span>
+                      {b.min != null && b.max != null && (
+                        <span className="font-mono text-[11px] text-[#52525B]">
+                          / {b.min}–{b.max}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
                       <div
                         className="h-full rounded-full"
                         style={{
-                          width: `${Math.min(100, Math.max(4, (b.value / Math.max(1, b.max)) * 100))}%`,
+                          width: `${Math.min(100, Math.max(4, (b.value / Math.max(1, b.max ?? b.value)) * 100))}%`,
                           backgroundColor: b.color,
                         }}
                       />
@@ -879,7 +1060,7 @@ export function WatchSyncView({
             <div>
               <div className="text-[11px] text-[#71717A]">Runs</div>
               <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                {activities.length}
+                {runningActivities.length}
               </div>
             </div>
             <div>
@@ -1061,6 +1242,9 @@ export function WatchSyncView({
                       <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
                         {sleepSpo2 != null ? `${sleepSpo2}%` : '—'}
                       </div>
+                      {activeRecord.spo2_avg == null && sleepSpo2 != null && health?.spo2_date && health.spo2_date !== activeRecord.date && (
+                        <div className="text-[10px] text-[#52525B]">from {health.spo2_date}</div>
+                      )}
                     </div>
                     <div>
                       <div className="text-[11px] text-[#71717A]">Respiration</div>
@@ -1167,15 +1351,17 @@ export function WatchSyncView({
                   30-Day Overnight HRV
                 </div>
                 <p className="mt-1 text-xs text-[#71717A]">
-                  Shaded band marks your {baselineLow}–{baselineHigh} ms personal baseline. Gaps show unworn nights.
+                  {hasHrvBaseline
+                    ? `Shaded band marks your ${baselineLow}–${baselineHigh} ms personal baseline. Gaps show unworn nights.`
+                    : 'Gaps show unworn nights.'}
                 </p>
               </div>
               <div className="flex items-center gap-5 font-mono text-xs tabular-nums">
                 <span className="text-[#71717A]">
-                  7d avg <strong className="text-[#F5F5F7]">{health?.hrv_weekly_avg ?? '—'} ms</strong>
+                  7d avg <strong className="text-[#F5F5F7]">{activeRecord?.hrv_weekly_avg ?? '—'} ms</strong>
                 </span>
                 <span className="text-[#71717A]">
-                  RHR <strong className="text-[#F5F5F7]">{health?.resting_hr ?? '—'} bpm</strong>
+                  RHR <strong className="text-[#F5F5F7]">{activeRecord?.resting_hr ?? '—'} bpm</strong>
                 </span>
               </div>
             </div>
@@ -1192,8 +1378,8 @@ export function WatchSyncView({
               const vals = calendarDates
                 .map((d) => healthHistory.find((h) => h.date === d)?.hrv_last_night)
                 .filter((v): v is number => v != null);
-              const yMin = Math.min(20, baselineLow - 12, ...vals.map((v) => v - 5));
-              const yMax = Math.max(85, baselineHigh + 10, ...vals.map((v) => v + 5));
+              const yMin = Math.min(20, ...(baselineLow != null ? [baselineLow - 12] : []), ...vals.map((v) => v - 5));
+              const yMax = Math.max(85, ...(baselineHigh != null ? [baselineHigh + 10] : []), ...vals.map((v) => v + 5));
               const getY = (v: number) => padT + plotH - ((v - yMin) / Math.max(1, yMax - yMin)) * plotH;
               const getX = (i: number) => padL + (i / Math.max(1, calendarDates.length - 1)) * plotW;
 
@@ -1222,14 +1408,16 @@ export function WatchSyncView({
                         </g>
                       ) : null
                     )}
-                    <rect
-                      x={padL}
-                      y={getY(baselineHigh)}
-                      width={plotW}
-                      height={Math.max(2, getY(baselineLow) - getY(baselineHigh))}
-                      fill="#34C77B"
-                      fillOpacity="0.08"
-                    />
+                    {hasHrvBaseline && (
+                      <rect
+                        x={padL}
+                        y={getY(baselineHigh!)}
+                        width={plotW}
+                        height={Math.max(2, getY(baselineLow!) - getY(baselineHigh!))}
+                        fill="#34C77B"
+                        fillOpacity="0.08"
+                      />
+                    )}
                     {segments.map((seg, idx) =>
                       seg.length >= 2 ? (
                         <polyline
@@ -1247,7 +1435,7 @@ export function WatchSyncView({
                       const rec = healthHistory.find((h) => h.date === d);
                       const v = rec?.hrv_last_night;
                       if (v == null) return null;
-                      const isLow = v < baselineLow;
+                      const isLow = baselineLow != null && v < baselineLow;
                       return (
                         <g key={d} className="cursor-pointer" onClick={() => setSelectedDate(d)}>
                           <title>{`${d}: ${v} ms${isLow ? ' (below baseline)' : ''}`}</title>
@@ -1322,7 +1510,11 @@ export function WatchSyncView({
                 {lowAerobic != null ? Math.round(lowAerobic) : '—'}
               </div>
               <div className={`mt-1 text-xs ${isLowShortage ? 'text-[#F0A535]' : 'text-[#34C77B]'}`}>
-                {lowAerobic != null ? `Target ${lowMin}–${lowMax}` : 'Not synced'}
+                {lowAerobic != null
+                  ? lowMin != null && lowMax != null
+                    ? `Target ${lowMin}–${lowMax}`
+                    : 'Garmin 4-week load'
+                  : 'Not synced'}
               </div>
             </div>
           </section>
@@ -1412,13 +1604,16 @@ export function WatchSyncView({
                 Compare shoes in Predict →
               </button>
             </div>
-            {gearList.length > 0 ? (
+            {activeGearList.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-x-8 gap-y-6">
-                {gearList.map((g) => {
+                {activeGearList.map((g) => {
                   const pct = Math.min(
                     100,
                     g.percent_worn ?? (g.distance_miles / (g.max_distance_miles || 400)) * 100
                   );
+                  const distVal = unitSystem === 'metric' ? g.distance_miles * 1.609344 : g.distance_miles;
+                  const maxVal = unitSystem === 'metric' ? g.max_distance_miles * 1.609344 : g.max_distance_miles;
+                  const unitLabel = unitSystem === 'metric' ? 'km' : 'mi';
                   return (
                     <div key={g.gear_id}>
                       <div className="flex items-baseline justify-between gap-2">
@@ -1427,7 +1622,7 @@ export function WatchSyncView({
                           <div className="truncate text-sm font-semibold text-[#F5F5F7]">{g.name}</div>
                         </div>
                         <span className="font-mono text-xs text-[#A1A1AA] shrink-0">
-                          {g.distance_miles.toFixed(0)} / {g.max_distance_miles.toFixed(0)} mi
+                          {distVal.toFixed(0)} / {maxVal.toFixed(0)} {unitLabel}
                         </span>
                       </div>
                       <div className="mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
@@ -1440,7 +1635,7 @@ export function WatchSyncView({
                         />
                       </div>
                       <div className="mt-1.5 text-[11px] text-[#52525B]">
-                        {Math.max(0, g.max_distance_miles - g.distance_miles).toFixed(0)} mi left · {g.status}
+                        {Math.max(0, maxVal - distVal).toFixed(0)} {unitLabel} left · {g.status}
                       </div>
                     </div>
                   );
@@ -1458,7 +1653,7 @@ export function WatchSyncView({
       {/* ── Slide-Over Run Coaching Debrief Drawer ── */}
       <RunDetailDrawer
         activity={selectedRun}
-        allActivities={activities}
+        allActivities={runningActivities}
         health={health}
         zones={zones}
         unitSystem={unitSystem}

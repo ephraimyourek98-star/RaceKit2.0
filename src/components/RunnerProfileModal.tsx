@@ -22,7 +22,7 @@ interface RunnerProfileModalProps {
   efforts?: Effort[];
   onSaveProfile: (updated: RunnerProfile, passcode?: string) => void;
   isOwnerUnlocked: boolean;
-  onToggleOwnerLock: (passcode: string) => boolean;
+  onToggleOwnerLock: (passcode: string) => Promise<boolean> | boolean;
   /** Display name of the signed-in user (prefills Athlete Name instead of "Guest Runner") */
   signedInName?: string | null;
 }
@@ -232,10 +232,10 @@ export function RunnerProfileModal({
     }));
   };
 
-  const handleUnlockPasscode = (e: React.FormEvent) => {
+  const handleUnlockPasscode = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasscodeError('');
-    const success = onToggleOwnerLock(passcode.trim());
+    const success = await onToggleOwnerLock(passcode.trim());
     if (!success) {
       setPasscodeError('Invalid Owner Passcode. (Passcode required for personal Garmin MCP link)');
     } else {

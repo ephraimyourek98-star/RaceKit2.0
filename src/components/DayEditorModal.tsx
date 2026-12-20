@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Check, RotateCcw, Sparkles, Pin } from 'lucide-react';
+import { Check, RotateCcw, X } from 'lucide-react';
 import type { DailyWorkout, TrainingZones, WorkoutType } from '../lib/types';
 import { DAYS_OF_WEEK } from '../lib/trainingPlans';
 
@@ -15,10 +15,10 @@ interface DayEditorModalProps {
 }
 
 interface TypeOption {
+  id: string;
   value: WorkoutType;
   subType?: 'tempo' | 'intervals';
   label: string;
-  badgeColor: string;
   defaultPace: (z?: TrainingZones | null) => string;
   defaultHr: string;
   defaultDist: number;
@@ -26,72 +26,160 @@ interface TypeOption {
 
 const TYPE_OPTIONS: TypeOption[] = [
   {
+    id: 'easy',
     value: 'easy',
-    label: 'Easy Run (Zone 2)',
-    badgeColor: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+    label: 'Easy run (Zone 2)',
     defaultPace: (z) => z?.easy?.label ?? '7:40–8:15/mi',
     defaultHr: '< 145 bpm (Zone 2)',
     defaultDist: 4.0,
   },
   {
+    id: 'recovery',
     value: 'recovery',
-    label: 'Recovery Run (Zone 1–2)',
-    badgeColor: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+    label: 'Recovery run (Zone 1–2)',
     defaultPace: (z) => z?.recovery?.label ?? '8:45–9:15/mi',
     defaultHr: '< 140 bpm (Zone 1–2)',
     defaultDist: 3.0,
   },
   {
+    id: 'tempo',
     value: 'workout',
     subType: 'tempo',
-    label: 'Tempo / Threshold',
-    badgeColor: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
+    label: 'Tempo / threshold',
     defaultPace: (z) => `${z?.threshold?.label ?? '6:20–6:35/mi'} (Threshold)`,
     defaultHr: '< 185 bpm (LT)',
     defaultDist: 5.5,
   },
   {
+    id: 'intervals',
     value: 'workout',
     subType: 'intervals',
-    label: 'Intervals / Speed',
-    badgeColor: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
+    label: 'Intervals / speed',
     defaultPace: (z) => `${z?.interval?.label ?? '5:50–6:05/mi'} (Interval)`,
     defaultHr: 'Max effort reps',
     defaultDist: 5.0,
   },
   {
+    id: 'long_run',
     value: 'long_run',
-    label: 'Long Run',
-    badgeColor: 'border-purple-500/30 bg-purple-500/10 text-purple-300',
+    label: 'Long run',
     defaultPace: (z) => z?.easy?.label ?? '7:45–8:15/mi',
     defaultHr: '< 150 bpm (Zone 2)',
     defaultDist: 7.5,
   },
   {
+    id: 'race',
     value: 'race',
-    label: 'Race Day',
-    badgeColor: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-    defaultPace: () => 'Goal Race Pace (~5:58–6:05/mi)',
-    defaultHr: 'Race Effort (Max VO2)',
+    label: 'Race day',
+    defaultPace: () => 'Goal race pace',
+    defaultHr: 'Race effort',
     defaultDist: 5.6,
   },
   {
+    id: 'cross_train',
     value: 'cross_train',
-    label: 'Strength / Cross-Train',
-    badgeColor: 'border-teal-500/30 bg-teal-500/10 text-teal-300',
-    defaultPace: () => 'Strength & Prehab',
+    label: 'Strength / cross-train',
+    defaultPace: () => 'Strength & prehab',
     defaultHr: 'Controlled effort',
     defaultDist: 0.0,
   },
   {
+    id: 'rest',
     value: 'rest',
-    label: 'Rest & Mobility',
-    badgeColor: 'border-slate-500/30 bg-slate-500/10 text-slate-300',
+    label: 'Rest & mobility',
     defaultPace: () => 'Off',
     defaultHr: 'Rest',
     defaultDist: 0.0,
   },
 ];
+
+function inferOptionId(w: DailyWorkout | null): string {
+  if (!w) return 'easy';
+  if (w.workout_type !== 'workout') return w.workout_type;
+  const lower = w.name.toLowerCase();
+  if (
+    lower.includes('interval') ||
+    lower.includes('speed') ||
+    lower.includes('track') ||
+    lower.includes('vo2') ||
+    lower.includes('rep')
+  ) {
+    return 'intervals';
+  }
+  return 'tempo';
+}
+
+function computeSplitMiles(
+  type: WorkoutType,
+  total: number
+): { warmup: number; main: number; cooldown: number } {
+  const safeTotal = Math.max(0, Number(total.toFixed(1)));
+  if (type === 'rest') return { warmup: 0, main: 0, cooldown: 0 };
+  if (type === 'cross_train') return { warmup: 0, main: safeTotal, cooldown: 0 };
+  if (safeTotal === 0) return { warmup: 0, main: 0, cooldown: 0 };
+
+  let wu = 0;
+  let cd = 0;
+  const isQuality = type === 'workout' || type === 'race';
+
+  if (safeTotal < 2.5) {
+    if (isQuality && safeTotal >= 1.0) {
+      wu = Number((safeTotal * 0.2).toFixed(1));
+      cd = Number((safeTotal * 0.2).toFixed(1));
+    }
+  } else if (isQuality) {
+    const baseWu = 1.5;
+    const baseCd = 1.0;
+    if (safeTotal >= 3.0) {
+      wu = baseWu;
+      cd = baseCd;
+    } else {
+      const scale = (safeTotal - 1.0) / (baseWu + baseCd);
+      wu = Number((baseWu * scale).toFixed(1));
+      cd = Number((baseCd * scale).toFixed(1));
+    }
+  } else if (safeTotal >= 3.0) {
+    wu = 0.5;
+    cd = 0.5;
+  }
+
+  const main = Math.max(0, Number((safeTotal - wu - cd).toFixed(2)));
+  return { warmup: wu, main, cooldown: cd };
+}
+
+function initializeSplitsFromWorkout(
+  w: DailyWorkout | null
+): { warmup: number; main: number; cooldown: number } {
+  if (!w) return computeSplitMiles('easy', 4.0);
+  if (w.workout_type === 'rest') return { warmup: 0, main: 0, cooldown: 0 };
+
+  const dist = Math.max(0, Number((w.distance_miles || 0).toFixed(2)));
+  if (w.workout_type === 'cross_train') {
+    return { warmup: 0, main: dist, cooldown: 0 };
+  }
+
+  const hasExplicitWuCd = w.warmup_miles != null || w.cooldown_miles != null;
+  if (hasExplicitWuCd) {
+    const wu = Math.max(0, Number((w.warmup_miles ?? 0).toFixed(2)));
+    const cd = Math.max(0, Number((w.cooldown_miles ?? 0).toFixed(2)));
+    const main =
+      w.main_miles != null
+        ? Math.max(0, Number(w.main_miles.toFixed(2)))
+        : Math.max(0, Number((dist - wu - cd).toFixed(2)));
+    return { warmup: wu, main, cooldown: cd };
+  }
+
+  if (w.main_miles != null) {
+    const main = Math.max(0, Number(w.main_miles.toFixed(2)));
+    const remaining = Math.max(0, Number((dist - main).toFixed(2)));
+    if (remaining === 0) return { warmup: 0, main, cooldown: 0 };
+    const wu = Number((remaining / 2).toFixed(2));
+    const cd = Math.max(0, Number((remaining - wu).toFixed(2)));
+    return { warmup: wu, main, cooldown: cd };
+  }
+
+  return computeSplitMiles(w.workout_type, dist);
+}
 
 export function DayEditorModal({
   isOpen,
@@ -104,13 +192,16 @@ export function DayEditorModal({
   onResetDay,
 }: DayEditorModalProps) {
   const selectableDays = availableDays && availableDays.length > 0 ? availableDays : DAYS_OF_WEEK;
+  const initialSplits = initializeSplitsFromWorkout(workout);
+
   const [day, setDay] = useState(workout?.day ?? 'Monday');
   const [workoutType, setWorkoutType] = useState<WorkoutType>(workout?.workout_type ?? 'easy');
+  const [selectedOptionId, setSelectedOptionId] = useState<string>(() => inferOptionId(workout));
   const [name, setName] = useState(workout?.name ?? '');
   const [distance, setDistance] = useState(workout?.distance_miles ?? 4.0);
-  const [warmup, setWarmup] = useState(workout?.warmup_miles ?? 0.5);
-  const [mainMiles, setMainMiles] = useState(workout?.main_miles ?? 3.0);
-  const [cooldown, setCooldown] = useState(workout?.cooldown_miles ?? 0.5);
+  const [warmup, setWarmup] = useState(initialSplits.warmup);
+  const [mainMiles, setMainMiles] = useState(initialSplits.main);
+  const [cooldown, setCooldown] = useState(initialSplits.cooldown);
   const [paceTarget, setPaceTarget] = useState(workout?.pace_target ?? '');
   const [hrCap, setHrCap] = useState(workout?.hr_cap ?? '');
   const [description, setDescription] = useState(workout?.description ?? '');
@@ -118,16 +209,15 @@ export function DayEditorModal({
 
   useEffect(() => {
     if (workout) {
+      const splits = initializeSplitsFromWorkout(workout);
       setDay(workout.day);
       setWorkoutType(workout.workout_type);
+      setSelectedOptionId(inferOptionId(workout));
       setName(workout.name);
       setDistance(workout.distance_miles);
-      setWarmup(workout.warmup_miles ?? (workout.distance_miles >= 3 ? 0.5 : 0));
-      setMainMiles(
-        workout.main_miles ??
-          Math.max(0, workout.distance_miles - (workout.warmup_miles ?? 0) - (workout.cooldown_miles ?? 0))
-      );
-      setCooldown(workout.cooldown_miles ?? (workout.distance_miles >= 3 ? 0.5 : 0));
+      setWarmup(splits.warmup);
+      setMainMiles(splits.main);
+      setCooldown(splits.cooldown);
       setPaceTarget(workout.pace_target);
       setHrCap(workout.hr_cap);
       setDescription(workout.description);
@@ -135,9 +225,23 @@ export function DayEditorModal({
     }
   }, [workout]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !workout) return null;
 
+  const isNonRun = workoutType === 'rest' || workoutType === 'cross_train';
+
   const handleTypeSelect = (opt: TypeOption) => {
+    setSelectedOptionId(opt.id);
     setWorkoutType(opt.value);
     setPaceTarget(opt.defaultPace(zones));
     setHrCap(opt.defaultHr);
@@ -147,7 +251,7 @@ export function DayEditorModal({
       setWarmup(0);
       setMainMiles(0);
       setCooldown(0);
-      setName('Rest & Mobility Day');
+      setName('Rest & mobility day');
       setDescription('Zero running. 20 min foam rolling, hip mobility, and tissue recovery.');
       setInjuryNote('Rest enables tissue remodeling and glycogen supercompensation.');
     } else if (opt.value === 'cross_train') {
@@ -155,39 +259,47 @@ export function DayEditorModal({
       setWarmup(0);
       setMainMiles(0);
       setCooldown(0);
-      setName('Strength & Cross-Training');
+      setName('Strength & cross-training');
       setDescription('Full body resistance, core stability, single-leg balance, and mobility work.');
       setInjuryNote('Builds injury resilience without running impact.');
     } else {
       const targetDist = distance > 0 ? distance : opt.defaultDist;
-      setDistance(targetDist);
-      const wu = opt.value === 'race' || opt.value === 'workout' ? 1.5 : (targetDist >= 3 ? 0.5 : 0);
-      const cd = opt.value === 'race' || opt.value === 'workout' ? 1.0 : (targetDist >= 3 ? 0.5 : 0);
-      const main = Math.max(0.1, Number((targetDist - wu - cd).toFixed(1)));
+      const { warmup: wu, main, cooldown: cd } = computeSplitMiles(opt.value, targetDist);
+      setDistance(Number(targetDist.toFixed(1)));
       setWarmup(wu);
-      setCooldown(cd);
       setMainMiles(main);
+      setCooldown(cd);
 
       if (opt.value === 'race') {
-        setName('Race Day Execution');
-        setDescription(`• Warmup: ${wu} mi progressive warm-up + drills + strides.\n• Main Set: ${main} mi race effort at Goal Pace.\n• Cooldown: ${cd} mi easy flush.`);
+        setName('Race day execution');
+        setDescription(
+          `• Warmup: ${wu.toFixed(1)} mi progressive warm-up + drills + strides.\n• Main set: ${main.toFixed(1)} mi race effort at goal pace.\n• Cooldown: ${cd.toFixed(1)} mi easy flush.`
+        );
         setInjuryNote('Pre-race hydration and dynamic mobility. Double-knot racing shoes.');
       } else if (opt.value === 'workout') {
-        setName(opt.subType === 'intervals' ? 'Track VO2max Speed Intervals' : 'Threshold Quality Session');
-        setDescription(`• Warmup: ${wu} mi progressive jog + dynamic drills + strides.\n• Main Set: ${main} mi quality effort at target pace.\n• Cooldown: ${cd} mi easy flush.`);
+        setName(opt.subType === 'intervals' ? 'Track speed intervals' : 'Threshold quality session');
+        setDescription(
+          `• Warmup: ${wu.toFixed(1)} mi progressive jog + dynamic drills + strides.\n• Main set: ${main.toFixed(1)} mi quality effort at target pace.\n• Cooldown: ${cd.toFixed(1)} mi easy flush.`
+        );
         setInjuryNote('Controlled effort; finish feeling you could do one more rep.');
       } else if (opt.value === 'long_run') {
-        setName('Aerobic Long Run');
-        setDescription(`• Warmup: ${wu} mi gentle ramp.\n• Main Set: ${main} mi continuous Zone 2 aerobic running.\n• Cooldown: ${cd} mi walk + mobility.`);
-        setInjuryNote('Keep strictly conversational; hydrate every 20-30 minutes.');
+        setName('Aerobic long run');
+        setDescription(
+          `• Warmup: ${wu.toFixed(1)} mi gentle ramp.\n• Main set: ${main.toFixed(1)} mi continuous Zone 2 aerobic running.\n• Cooldown: ${cd.toFixed(1)} mi walk + mobility.`
+        );
+        setInjuryNote('Keep strictly conversational; hydrate every 20–30 minutes.');
       } else if (opt.value === 'recovery') {
-        setName('Active Recovery Shakeout');
-        setDescription(`• Warmup: ${wu} mi light jog.\n• Main Set: ${main} mi conversational recovery flush.\n• Cooldown: ${cd} mi walk and stretching.`);
-        setInjuryNote('Promotes blood flow and lymphatic drainage without sympathetic strain.');
+        setName('Active recovery shakeout');
+        setDescription(
+          `• Warmup: ${wu.toFixed(1)} mi light jog.\n• Main set: ${main.toFixed(1)} mi conversational recovery flush.\n• Cooldown: ${cd.toFixed(1)} mi walk and stretching.`
+        );
+        setInjuryNote('Promotes blood flow without sympathetic strain.');
       } else {
-        setName('Zone 2 Aerobic Base Run');
-        setDescription(`• Warmup: ${wu} mi progressive jog.\n• Main Set: ${main} mi continuous aerobic base running.\n• Cooldown: ${cd} mi walk and light stretching.`);
-        setInjuryNote('Builds capillary density and mitochondrial base.');
+        setName('Zone 2 aerobic base run');
+        setDescription(
+          `• Warmup: ${wu.toFixed(1)} mi progressive jog.\n• Main set: ${main.toFixed(1)} mi continuous aerobic base running.\n• Cooldown: ${cd.toFixed(1)} mi walk and light stretching.`
+        );
+        setInjuryNote('Builds capillary density and aerobic base.');
       }
     }
   };
@@ -195,32 +307,29 @@ export function DayEditorModal({
   const handleTotalDistanceChange = (newTotal: number) => {
     const val = Math.max(0, Number(newTotal.toFixed(1)));
     setDistance(val);
-    if (val === 0) {
-      setWarmup(0);
-      setMainMiles(0);
-      setCooldown(0);
-      return;
-    }
-    const wu = workoutType === 'workout' || workoutType === 'race' ? 1.5 : (val >= 3 ? 0.5 : 0);
-    const cd = workoutType === 'workout' || workoutType === 'race' ? 1.0 : (val >= 3 ? 0.5 : 0);
-    const main = Math.max(0, Number((val - wu - cd).toFixed(1)));
+    const { warmup: wu, main, cooldown: cd } = computeSplitMiles(workoutType, val);
     setWarmup(wu);
-    setCooldown(cd);
     setMainMiles(main);
+    setCooldown(cd);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const finalDist = workoutType === 'rest' ? 0 : Number((warmup + mainMiles + cooldown).toFixed(1));
+    const finalDist =
+      workoutType === 'rest'
+        ? 0
+        : workoutType === 'cross_train'
+          ? Math.max(0, Number(distance.toFixed(1)))
+          : Number((warmup + mainMiles + cooldown).toFixed(1));
 
     const updated: DailyWorkout = {
       day,
-      name: name.trim() || (workoutType === 'rest' ? 'Rest Day' : 'Custom Run'),
+      name: name.trim() || (workoutType === 'rest' ? 'Rest day' : 'Custom run'),
       workout_type: workoutType,
       distance_miles: finalDist,
-      warmup_miles: workoutType === 'rest' ? 0 : warmup,
-      main_miles: workoutType === 'rest' ? 0 : mainMiles,
-      cooldown_miles: workoutType === 'rest' ? 0 : cooldown,
+      warmup_miles: isNonRun ? 0 : warmup,
+      main_miles: workoutType === 'rest' ? 0 : workoutType === 'cross_train' ? finalDist : mainMiles,
+      cooldown_miles: isNonRun ? 0 : cooldown,
       pace_target: paceTarget.trim() || (workoutType === 'rest' ? 'Off' : 'Conversational pace'),
       hr_cap: hrCap.trim() || (workoutType === 'rest' ? 'Rest' : '< 150 bpm'),
       description: description.trim() || 'Customized workout session.',
@@ -228,98 +337,119 @@ export function DayEditorModal({
       is_pinned: true,
       user_customized: true,
       ai_generated: true,
-      adaptation_reason: `Athlete customized ${day} (${finalDist} mi, ${workoutType}).`,
+      adaptation_reason: `Athlete customized ${day} (${finalDist.toFixed(1)} mi, ${workoutType}).`,
     };
 
     onSave(updated);
     onClose();
   };
 
+  const inputClass =
+    'rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 py-2 text-xs text-[#ededed] placeholder:text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[#FF5A36]';
+
+  const breakdownInputClass =
+    'rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-3 py-2 font-mono text-xs text-[#ededed] tabular-nums transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[#FF5A36]';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto"
+      className="rk-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="day-editor-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="relative w-full max-w-xl rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 shadow-2xl space-y-5 my-8">
+      <div className="rk-rise-in relative w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 space-y-5 shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 text-[#0A84FF]">
-              <Pin className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 id="day-editor-title" className="text-base font-bold text-white">
-                Customize {day} Workout
-              </h2>
-              <p className="text-xs text-[#8E8E93]">
-                Full per-day customization · Saved and pinned across plan regenerations
-              </p>
-            </div>
+        <div className="flex items-start justify-between gap-4 border-b border-[rgba(237,237,237,0.08)] pb-4">
+          <div>
+            <h2 id="day-editor-title" className="text-base font-medium text-[#ededed]">
+              Edit {day} workout
+            </h2>
+            <p className="mt-1 text-xs text-[#85858b]">
+              Saved and pinned across plan regenerations
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-full p-1.5 text-[#8E8E93] hover:bg-white/10 hover:text-white transition-colors"
+            className="rk-focus rounded-lg p-2 text-[#85858b] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] active:scale-[0.98]"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Day of Week Selector */}
+          {/* Day of week selector */}
           <div>
-            <label className="block text-xs font-semibold text-[#8E8E93] mb-1.5">
-              Target Day of Week
-            </label>
-            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">
-              {selectableDays.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDay(d)}
-                  className={`rounded-xl py-1.5 px-2 text-xs font-bold transition-all text-center ${
-                    day === d
-                      ? 'bg-[#0A84FF] text-white shadow-sm'
-                      : 'border border-white/10 bg-[#2C2C2E] text-[#8E8E93] hover:text-white'
-                  }`}
-                >
-                  {d.slice(0, 3)}
-                </button>
-              ))}
+            <span
+              id="day-editor-day-label"
+              className="mb-2 block text-xs font-medium text-[#a1a1a6]"
+            >
+              Day of week
+            </span>
+            <div
+              role="group"
+              aria-labelledby="day-editor-day-label"
+              className="grid grid-cols-4 gap-2 sm:grid-cols-7"
+            >
+              {selectableDays.map((d) => {
+                const active = day === d;
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setDay(d)}
+                    className={`rk-focus rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
+                      active
+                        ? 'border-[#FF5A36] bg-[#FF5A36]/12 text-[#FF5A36]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#232325] text-[#a1a1a6] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]'
+                    }`}
+                  >
+                    {d.slice(0, 3)}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Workout Type Selector */}
+          {/* Workout category selector */}
           <div>
-            <label className="block text-xs font-semibold text-[#8E8E93] mb-1.5">
-              Workout Category (Any Type)
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {TYPE_OPTIONS.map((opt, i) => {
-                const isSelected =
-                  workoutType === opt.value &&
-                  (opt.subType ? name.toLowerCase().includes(opt.subType) : true);
+            <span
+              id="day-editor-type-label"
+              className="mb-2 block text-xs font-medium text-[#a1a1a6]"
+            >
+              Workout category
+            </span>
+            <div
+              role="group"
+              aria-labelledby="day-editor-type-label"
+              className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+            >
+              {TYPE_OPTIONS.map((opt) => {
+                const isSelected = selectedOptionId === opt.id;
                 return (
                   <button
-                    key={i}
+                    key={opt.id}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => handleTypeSelect(opt)}
-                    className={`rounded-2xl border p-2.5 text-left transition-all flex flex-col justify-between ${
+                    className={`rk-focus flex flex-col justify-between rounded-lg border p-3 text-left transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                       isSelected
-                        ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white shadow-sm'
-                        : 'border-white/10 bg-[#2C2C2E] text-slate-300 hover:border-white/20'
+                        ? 'border-[#FF5A36] bg-[#FF5A36]/10 text-[#ededed]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#232325] text-[#a1a1a6] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]'
                     }`}
                   >
-                    <span className="text-xs font-bold">{opt.label}</span>
-                    <span className="text-[10px] text-[#8E8E93] font-mono mt-1">
+                    <span className="text-xs font-medium">{opt.label}</span>
+                    <span className="mt-1 font-mono text-xs text-[#a1a1a6] tabular-nums">
                       {opt.value === 'rest'
-                        ? '0 mi off'
+                        ? '0.0 mi off'
                         : opt.value === 'cross_train'
                           ? 'Non-impact'
-                          : `${opt.defaultDist} mi`}
+                          : `${opt.defaultDist.toFixed(1)} mi`}
                     </span>
                   </button>
                 );
@@ -327,26 +457,34 @@ export function DayEditorModal({
             </div>
           </div>
 
-          {/* Workout Name & Total Distance */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Title & total distance */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-[#8E8E93] mb-1">
-                Workout Title
+              <label
+                htmlFor="day-editor-name"
+                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+              >
+                Workout title
               </label>
               <input
+                id="day-editor-name"
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Zone 2 Aerobic Base Run"
-                className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs text-white placeholder:text-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                placeholder="Zone 2 aerobic base run"
+                className={inputClass}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#8E8E93] mb-1">
-                Total Distance (mi)
+              <label
+                htmlFor="day-editor-distance"
+                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+              >
+                Total distance (mi)
               </label>
               <input
+                id="day-editor-distance"
                 type="number"
                 step="0.1"
                 min="0"
@@ -354,24 +492,30 @@ export function DayEditorModal({
                 value={distance}
                 disabled={workoutType === 'rest'}
                 onChange={(e) => handleTotalDistanceChange(parseFloat(e.target.value) || 0)}
-                className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 font-mono text-xs font-bold text-white disabled:opacity-40 focus:border-[#0A84FF] focus:outline-none"
+                className={`${inputClass} font-mono font-medium tabular-nums disabled:opacity-40`}
               />
             </div>
           </div>
 
-          {/* Mileage Breakdown (WU / Main / CD) - visible only for runs */}
-          {workoutType !== 'rest' && workoutType !== 'cross_train' && (
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E]/60 p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs text-[#8E8E93]">
-                <span className="font-semibold">Distance Breakdown</span>
-                <span className="font-mono text-[11px] text-[#30D158]">
-                  Total: {(warmup + mainMiles + cooldown).toFixed(1)} mi
+          {/* Distance breakdown (runs only) */}
+          {!isNonRun && (
+            <div className="space-y-3 rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#141415] p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-[#a1a1a6]">Distance breakdown</span>
+                <span className="font-mono font-medium text-[#ededed] tabular-nums">
+                  Total {(warmup + mainMiles + cooldown).toFixed(1)} mi
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-[10px] text-[#8E8E93] mb-0.5">Warmup (mi)</label>
+                  <label
+                    htmlFor="day-editor-warmup"
+                    className="mb-1 block text-xs text-[#85858b]"
+                  >
+                    Warmup (mi)
+                  </label>
                   <input
+                    id="day-editor-warmup"
                     type="number"
                     step="0.1"
                     min="0"
@@ -381,12 +525,18 @@ export function DayEditorModal({
                       setWarmup(w);
                       setDistance(Number((w + mainMiles + cooldown).toFixed(1)));
                     }}
-                    className="w-full rounded-lg border border-white/10 bg-[#1C1C1E] px-2 py-1 font-mono text-xs text-white focus:outline-none"
+                    className={breakdownInputClass}
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-[#8E8E93] mb-0.5">Main Set (mi)</label>
+                  <label
+                    htmlFor="day-editor-main"
+                    className="mb-1 block text-xs text-[#85858b]"
+                  >
+                    Main set (mi)
+                  </label>
                   <input
+                    id="day-editor-main"
                     type="number"
                     step="0.1"
                     min="0"
@@ -396,12 +546,18 @@ export function DayEditorModal({
                       setMainMiles(m);
                       setDistance(Number((warmup + m + cooldown).toFixed(1)));
                     }}
-                    className="w-full rounded-lg border border-white/10 bg-[#1C1C1E] px-2 py-1 font-mono text-xs text-white focus:outline-none"
+                    className={breakdownInputClass}
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-[#8E8E93] mb-0.5">Cooldown (mi)</label>
+                  <label
+                    htmlFor="day-editor-cooldown"
+                    className="mb-1 block text-xs text-[#85858b]"
+                  >
+                    Cooldown (mi)
+                  </label>
                   <input
+                    id="day-editor-cooldown"
                     type="number"
                     step="0.1"
                     min="0"
@@ -411,102 +567,118 @@ export function DayEditorModal({
                       setCooldown(c);
                       setDistance(Number((warmup + mainMiles + c).toFixed(1)));
                     }}
-                    className="w-full rounded-lg border border-white/10 bg-[#1C1C1E] px-2 py-1 font-mono text-xs text-white focus:outline-none"
+                    className={breakdownInputClass}
                   />
                 </div>
               </div>
             </div>
           )}
 
-          {/* Pace Target & HR Cap */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Pace target & HR cap */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-[#8E8E93] mb-1">
-                Pace Target
+              <label
+                htmlFor="day-editor-pace"
+                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+              >
+                Pace target
               </label>
               <input
+                id="day-editor-pace"
                 type="text"
                 value={paceTarget}
                 onChange={(e) => setPaceTarget(e.target.value)}
-                placeholder="e.g. 7:40–8:15/mi or Off"
-                className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs text-white focus:border-[#0A84FF] focus:outline-none"
+                placeholder="7:40–8:15/mi"
+                className={inputClass}
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#8E8E93] mb-1">
-                Heart Rate Cap
+              <label
+                htmlFor="day-editor-hr"
+                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+              >
+                Heart rate cap
               </label>
               <input
+                id="day-editor-hr"
                 type="text"
                 value={hrCap}
                 onChange={(e) => setHrCap(e.target.value)}
-                placeholder="e.g. < 145 bpm or Rest"
-                className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs text-white focus:border-[#0A84FF] focus:outline-none"
+                placeholder="< 145 bpm"
+                className={inputClass}
               />
             </div>
           </div>
 
           {/* Description */}
           <div>
-            <label className="block text-xs font-semibold text-[#8E8E93] mb-1">
-              Workout Structure &amp; Description
+            <label
+              htmlFor="day-editor-description"
+              className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+            >
+              Structure &amp; description
             </label>
             <textarea
+              id="day-editor-description"
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] p-3 text-xs text-white placeholder:text-[#8E8E93] focus:border-[#0A84FF] focus:outline-none leading-relaxed"
+              className={`${inputClass} leading-relaxed`}
             />
           </div>
 
-          {/* Injury Prevention / Guardrail Note */}
+          {/* Guardrail note */}
           <div>
-            <label className="block text-xs font-semibold text-[#8E8E93] mb-1">
-              Guardrail / Form Cue
+            <label
+              htmlFor="day-editor-injury"
+              className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+            >
+              Guardrail / form cue
             </label>
             <input
+              id="day-editor-injury"
               type="text"
               value={injuryNote}
               onChange={(e) => setInjuryNote(e.target.value)}
-              placeholder="e.g. Strict Zone 2 discipline; walk if HR exceeds 145 bpm"
-              className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs text-white focus:border-[#0A84FF] focus:outline-none"
+              placeholder="Keep effort in Zone 2"
+              className={inputClass}
             />
           </div>
 
-          {/* Action Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
-            {isCustomized ? (
+          {/* Footer actions */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[rgba(237,237,237,0.08)] pt-4">
+            {isCustomized && day === workout.day ? (
               <button
                 type="button"
                 onClick={() => {
                   onResetDay(day);
                   onClose();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition-colors"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed] active:scale-[0.98]"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reset Day to Template
+                <RotateCcw className="h-4 w-4" strokeWidth={1.5} />
+                Reset
               </button>
             ) : (
-              <div className="text-[11px] text-[#8E8E93]">
-                Pins this day to your custom schedule
-              </div>
+              <span className="text-xs text-[#85858b]">
+                Pins this day to your schedule
+              </span>
             )}
 
-            <div className="flex items-center gap-2 ml-auto">
+            <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2 text-xs font-semibold text-slate-300 hover:bg-white/10"
+                className="rk-focus rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed] active:scale-[0.98]"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0A84FF] px-4 py-2 text-xs font-bold text-white hover:brightness-110 shadow-sm"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg bg-[#FF5A36] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
               >
-                <Check className="h-3.5 w-3.5" />
-                Save &amp; Pin Day
+                <Check className="h-4 w-4" strokeWidth={1.5} />
+                Save
               </button>
             </div>
           </div>

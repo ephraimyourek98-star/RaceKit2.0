@@ -273,7 +273,7 @@ export async function resetUserPassword(email: string): Promise<{ error: Error |
 export function startDemoModeSession(): UserProfile {
   const demoProfile: UserProfile = {
     id: DEMO_USER_ID,
-    email: 'guest@racekit.ai',
+    email: '',
     name: 'Guest Athlete (Demo)',
     is_demo: true,
     weekly_target_miles: 25,

@@ -1001,3 +1001,51 @@ test('unsorted PR, race prediction, and fitness age snapshots pick newest date +
     assert.equal(out.warnings.length, 1);
   });
 });
+
+test('sendMcpRpc rejects oversized response exceeding MAX_RESPONSE_BYTES', async () => {
+  const oversized = 'x'.repeat(12 * 1024 * 1024 + 1024);
+  await withMockServer(async (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(oversized);
+  }, async (url) => {
+    await assert.rejects(
+      () => sendMcpRpc('tok', null, { jsonrpc: '2.0', id: 1, method: 'ping' }, { mcpUrl: url, maxRetries: 0 }),
+      (err: unknown) => err instanceof GarmlinkRpcError && /safety size limit/i.test(err.message)
+    );
+  });
+});
+
+test('GarmlinkAuthError mid-Phase-2 aborts remaining tool calls immediately', async () => {
+  let callsAttempted = 0;
+  await withMockServer(async (_req, res, body) => {
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }));
+      return;
+    }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: ALL_REAL_TOOL_DESCRIPTORS.slice(0, 10) } }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      callsAttempted++;
+      if (callsAttempted === 5) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'token expired' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: wrapTextResult([]) }));
+      return;
+    }
+    res.writeHead(202);
+    res.end();
+  }, async (url) => {
+    await assert.rejects(
+      () => syncGarmlinkLiveData('tok', { mcpUrl: url, maxRetries: 0, concurrency: 1 }),
+      (err: unknown) => err instanceof GarmlinkAuthError
+    );
+    assert.equal(callsAttempted, 5, `Expected sync to abort immediately on 401 at call 5, saw ${callsAttempted}`);
+  });
+});

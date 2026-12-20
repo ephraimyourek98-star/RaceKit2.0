@@ -1,13 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Lock,
   Mail,
-  Sparkles,
   User,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   isSupabaseConfigured,
@@ -41,6 +39,22 @@ export function AuthModal({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPassword('');
+    setMode('login');
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -84,7 +98,7 @@ export function AuthModal({
       } else if (mode === 'forgot') {
         const { error } = await resetUserPassword(email);
         if (error) throw error;
-        setSuccessMsg(`Password reset instructions sent to ${email}. Check your inbox.`);
+        setSuccessMsg(`Password reset instructions sent to ${email}`);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Authentication failed');
@@ -100,54 +114,60 @@ export function AuthModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="relative w-full max-w-md rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 shadow-2xl text-white"
+        className="fixed inset-0 bg-black/70 rk-fade-in"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        className="relative z-10 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#19191b] p-6 text-[#ededed] shadow-[0_16px_48px_rgba(0,0,0,0.45)] rk-rise-in"
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth-modal-title"
       >
-        {/* Close Button */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute right-5 top-5 rounded-full p-1.5 text-[#8E8E93] hover:text-white hover:bg-white/10 transition-colors"
-          aria-label="Close dialog"
-        >
-          <X className="h-5 w-5" />
-        </button>
-
         {currentUser ? (
-          /* Active Account State */
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0A84FF]/20 text-[#0A84FF]">
-                <User className="h-6 w-6" />
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#232325] text-[#ededed]">
+                  <User className="h-4 w-4" strokeWidth={1.5} />
+                </div>
+                <div className="min-w-0">
+                  <h2 id="auth-modal-title" className="text-lg font-medium text-[#ededed] truncate">
+                    {currentUser.name}
+                  </h2>
+                  <p className="text-xs text-[#85858b] truncate">
+                    {currentUser.is_demo ? 'Guest demo account' : currentUser.email}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 id="auth-modal-title" className="text-lg font-bold text-white">
-                  {currentUser.name}
-                </h2>
-                <p className="text-xs text-[#8E8E93]">
-                  {currentUser.is_demo ? 'Guest Demo Account' : currentUser.email}
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#85858b] hover:bg-[#232325] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-[#2C2C2E]/60 p-4 space-y-2 text-xs">
-              <div className="flex justify-between text-[#8E8E93]">
-                <span>Account Type:</span>
-                <span className="font-semibold text-white">
-                  {currentUser.is_demo ? 'Demo / Guest' : 'Authenticated Runner'}
+            <div className="rounded-xl border border-white/[0.08] bg-[#232325] p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#a1a1a6]">Account type</span>
+                <span className="font-medium text-[#ededed]">
+                  {currentUser.is_demo ? 'Sample account' : 'Signed-in runner'}
                 </span>
               </div>
-              <div className="flex justify-between text-[#8E8E93]">
-                <span>Weekly Volume Target:</span>
-                <span className="font-semibold text-white">{currentUser.weekly_target_miles} mpw</span>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#a1a1a6]">Weekly target</span>
+                <span className="font-mono tabular-nums font-medium text-[#ededed]">
+                  {currentUser.weekly_target_miles} mpw
+                </span>
               </div>
-              <div className="flex justify-between text-[#8E8E93]">
-                <span>Data Isolation:</span>
-                <span className="font-semibold text-[#30D158]">Active (Private Sandbox)</span>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#a1a1a6]">Data isolation</span>
+                <span className="font-medium text-[#4cc38a]">Private sandbox</span>
               </div>
             </div>
 
@@ -158,79 +178,87 @@ export function AuthModal({
                   onSignOut();
                   setMode('login');
                 }}
-                className="flex-1 rounded-2xl border border-rose-500/30 bg-rose-500/10 py-3 text-xs font-semibold text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                className="flex-1 h-10 inline-flex items-center justify-center gap-2 rounded-lg border border-[#e5484d]/40 bg-[#e5484d]/10 px-4 text-xs font-medium text-[#ededed] hover:bg-[#e5484d]/20 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
               >
-                Sign Out
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e5484d]" aria-hidden="true" />
+                <span>Sign out</span>
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="flex-1 rounded-2xl bg-[#0A84FF] py-3 text-xs font-semibold text-white hover:bg-[#0071E3] transition-colors cursor-pointer"
+                className="flex-1 h-10 rounded-lg bg-[#FF5A36] px-4 text-xs font-medium text-[#0f0f10] hover:bg-[#FF5A36]/90 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
               >
-                Continue Training
+                Continue
               </button>
             </div>
           </div>
         ) : (
-          /* Sign In / Sign Up Form */
           <div className="space-y-4">
-            <div className="text-center space-y-1">
-              <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0A84FF]/20 text-[#0A84FF] mb-1">
-                <Zap className="h-5 w-5" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 id="auth-modal-title" className="text-lg font-medium text-[#ededed]">
+                  {mode === 'login'
+                    ? 'Sign in to RaceKit'
+                    : mode === 'signup'
+                      ? 'Create RaceKit account'
+                      : 'Reset password'}
+                </h2>
+                <p className="text-xs text-[#85858b]">
+                  {mode === 'forgot'
+                    ? 'Enter your email to receive recovery instructions'
+                    : 'Race predictions, critical speed modeling, and pacing zones'}
+                </p>
               </div>
-              <h2 id="auth-modal-title" className="text-xl font-bold tracking-tight text-white">
-                {mode === 'login'
-                  ? 'Sign in to RaceKit'
-                  : mode === 'signup'
-                    ? 'Create RaceKit Account'
-                    : 'Reset Password'}
-              </h2>
-              <p className="text-xs text-[#8E8E93]">
-                {mode === 'forgot'
-                  ? 'Enter your email to receive recovery instructions.'
-                  : 'Multi-model race predictions, critical speed modeling & coach.'}
-              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#85858b] hover:bg-[#232325] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
             </div>
 
-            {/* Honest Supabase Configuration Banner when env vars are missing */}
             {!isSupabaseConfigured && (
-              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
-                <div className="flex items-center gap-2 font-semibold text-amber-300 mb-1">
-                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
-                  <span>Supabase Auth Not Configured</span>
+              <div className="rounded-xl border border-white/[0.08] bg-[#d99b38]/10 p-3 text-xs space-y-1">
+                <div className="flex items-center gap-2 font-medium text-[#d99b38]">
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                  <span>Supabase auth not configured</span>
                 </div>
-                <p className="text-[11px] text-amber-200/90 leading-relaxed">
-                  Add <code className="rounded bg-black/40 px-1 py-0.5 text-amber-300 font-mono">VITE_SUPABASE_URL</code> and{' '}
-                  <code className="rounded bg-black/40 px-1 py-0.5 text-amber-300 font-mono">VITE_SUPABASE_ANON_KEY</code> to your{' '}
-                  <code className="rounded bg-black/40 px-1 py-0.5 text-amber-300 font-mono">.env</code> file to enable real Google OAuth and Email accounts. Or try <strong>Demo Mode</strong> below for instant preview.
+                <p className="text-xs text-[#a1a1a6] leading-relaxed">
+                  Add <code className="rounded bg-[#141415] px-1 text-[#ededed] font-mono">VITE_SUPABASE_URL</code> and{' '}
+                  <code className="rounded bg-[#141415] px-1 text-[#ededed] font-mono">VITE_SUPABASE_ANON_KEY</code> to{' '}
+                  <code className="rounded bg-[#141415] px-1 text-[#ededed] font-mono">.env</code> to enable Google OAuth and email accounts, or try sample data below
                 </p>
               </div>
             )}
 
             {errorMsg && (
-              <div className="flex items-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/15 p-3 text-xs text-rose-300">
-                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-[#e5484d]/40 bg-[#e5484d]/10 p-3 text-xs text-[#ededed]"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e5484d]" aria-hidden="true" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
             {successMsg && (
-              <div className="flex items-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/15 p-3 text-xs text-emerald-300">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#4cc38a]/10 p-3 text-xs text-[#4cc38a]">
+                <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.5} />
                 <span>{successMsg}</span>
               </div>
             )}
 
-            {/* Google OAuth (Primary OAuth Button) */}
             {mode !== 'forgot' && (
               <div className="space-y-3">
                 <button
                   type="button"
                   onClick={handleGoogleSignIn}
                   disabled={loading}
-                  className="w-full flex items-center justify-center gap-3 rounded-2xl border border-white/15 bg-white py-3 px-4 text-xs font-semibold text-slate-900 hover:bg-slate-100 transition-all shadow-sm active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+                  className="w-full h-10 flex items-center justify-center gap-3 rounded-lg bg-[#ededed] px-4 text-xs font-medium text-[#0f0f10] hover:bg-[#ededed]/90 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] disabled:opacity-60 rk-focus cursor-pointer"
                 >
-                  <svg className="h-4 w-4" viewBox="0 0 24 24">
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
                       fill="#4285F4"
                       d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -251,57 +279,65 @@ export function AuthModal({
                   <span>Continue with Google</span>
                 </button>
 
-                <div className="relative flex items-center justify-center">
-                  <div className="w-full border-t border-white/10" />
-                  <span className="relative bg-[#1C1C1E] px-3 text-[11px] font-semibold text-[#8E8E93] uppercase tracking-wider">
-                    or with email
-                  </span>
+                <div className="flex items-center gap-3">
+                  <div className="h-px flex-1 bg-white/[0.08]" />
+                  <span className="text-xs text-[#85858b]">Or with email</span>
+                  <div className="h-px flex-1 bg-white/[0.08]" />
                 </div>
               </div>
             )}
 
-            {/* Email / Password Form */}
             <form onSubmit={handleSubmit} className="space-y-3">
               {mode === 'signup' && (
                 <div>
-                  <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
-                    Your Name
+                  <label htmlFor="auth-name" className="block text-xs font-medium text-[#a1a1a6] mb-1">
+                    Your name
                   </label>
                   <div className="relative">
-                    <User className="absolute left-3.5 top-3 h-4 w-4 text-[#8E8E93]" />
+                    <User
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#85858b]"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
                     <input
+                      id="auth-name"
                       type="text"
                       required
-                      placeholder="e.g. Alex"
+                      placeholder="Alex"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E]/80 py-2.5 pl-10 pr-4 text-xs text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                      className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] pl-9 pr-3 text-xs text-[#ededed] placeholder-[#a1a1a6] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                     />
                   </div>
                 </div>
               )}
 
               <div>
-                <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
-                  Email Address
+                <label htmlFor="auth-email" className="block text-xs font-medium text-[#a1a1a6] mb-1">
+                  Email address
                 </label>
                 <div className="relative">
-                  <Mail className="absolute left-3.5 top-3 h-4 w-4 text-[#8E8E93]" />
+                  <Mail
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#85858b]"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
                   <input
+                    id="auth-email"
                     type="email"
                     required
                     placeholder="runner@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E]/80 py-2.5 pl-10 pr-4 text-xs text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                    className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] pl-9 pr-3 text-xs text-[#ededed] placeholder-[#a1a1a6] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                   />
                 </div>
               </div>
 
               {mode !== 'forgot' && (
                 <div>
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="block text-[11px] font-semibold text-[#8E8E93]">
+                  <div className="flex items-center justify-between mb-1">
+                    <label htmlFor="auth-password" className="block text-xs font-medium text-[#a1a1a6]">
                       Password
                     </label>
                     {mode === 'login' && (
@@ -311,21 +347,26 @@ export function AuthModal({
                           setMode('forgot');
                           setErrorMsg(null);
                         }}
-                        className="text-[11px] font-semibold text-[#0A84FF] hover:underline"
+                        className="rounded-lg text-xs font-medium text-[#FF5A36] hover:underline rk-focus cursor-pointer"
                       >
-                        Forgot?
+                        Forgot password?
                       </button>
                     )}
                   </div>
                   <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 h-4 w-4 text-[#8E8E93]" />
+                    <Lock
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#85858b]"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
                     <input
+                      id="auth-password"
                       type="password"
                       required
-                      placeholder="••••••••"
+                      placeholder="Enter password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E]/80 py-2.5 pl-10 pr-4 text-xs text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                      className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] pl-9 pr-3 text-xs text-[#ededed] placeholder-[#a1a1a6] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                     />
                   </div>
                 </div>
@@ -334,32 +375,31 @@ export function AuthModal({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-2xl bg-[#0A84FF] py-3 text-xs font-semibold text-white hover:bg-[#0071E3] transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer shadow-md shadow-[#0A84FF]/20"
+                className="w-full h-10 rounded-lg bg-[#FF5A36] px-4 text-xs font-medium text-[#0f0f10] hover:bg-[#FF5A36]/90 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] disabled:opacity-60 rk-focus cursor-pointer"
               >
                 {loading
                   ? 'Please wait…'
                   : mode === 'login'
-                    ? 'Log In'
+                    ? 'Sign in'
                     : mode === 'signup'
-                      ? 'Create Account'
-                      : 'Send Reset Link'}
+                      ? 'Create account'
+                      : 'Send reset link'}
               </button>
             </form>
 
-            {/* Toggle Modes */}
-            <div className="pt-2 text-center text-xs text-[#8E8E93]">
+            <div className="pt-1 text-center text-xs text-[#85858b]">
               {mode === 'login' ? (
                 <span>
-                  Don't have an account?{' '}
+                  Don&apos;t have an account?{' '}
                   <button
                     type="button"
                     onClick={() => {
                       setMode('signup');
                       setErrorMsg(null);
                     }}
-                    className="font-bold text-[#0A84FF] hover:underline cursor-pointer"
+                    className="rounded-lg font-medium text-[#FF5A36] hover:underline rk-focus cursor-pointer"
                   >
-                    Sign Up
+                    Sign up
                   </button>
                 </span>
               ) : (
@@ -371,23 +411,21 @@ export function AuthModal({
                       setMode('login');
                       setErrorMsg(null);
                     }}
-                    className="font-bold text-[#0A84FF] hover:underline cursor-pointer"
+                    className="rounded-lg font-medium text-[#FF5A36] hover:underline rk-focus cursor-pointer"
                   >
-                    Log In
+                    Sign in
                   </button>
                 </span>
               )}
             </div>
 
-            {/* Try Demo Mode Button (Clean Apple Glass Pill) */}
-            <div className="pt-3 border-t border-white/10 text-center">
+            <div className="pt-3 border-t border-white/[0.08]">
               <button
                 type="button"
                 onClick={handleDemoMode}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-[#2C2C2E]/60 py-2.5 px-4 text-xs font-semibold text-[#8E8E93] hover:text-white hover:bg-[#2C2C2E] transition-all cursor-pointer"
+                className="w-full h-10 inline-flex items-center justify-center rounded-lg border border-white/[0.08] bg-[#232325] px-4 text-xs font-medium text-[#ededed] hover:bg-white/[0.08] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
               >
-                <Sparkles className="h-3.5 w-3.5 text-[#0A84FF]" />
-                <span>Try Demo Mode (Instant Preview)</span>
+                Try sample data
               </button>
             </div>
           </div>

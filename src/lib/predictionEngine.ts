@@ -218,6 +218,7 @@ export function normalizeSurface(surface: string | undefined | null): SurfaceTyp
 }
 
 export function shoeAdjustment(shoe: ShoeId, surface: SurfaceType): number {
+  if (String(shoe).startsWith('custom_')) return 0;
   const norm = normalizeSurface(surface);
   if (norm === 'track') {
     const map: Record<string, number> = {

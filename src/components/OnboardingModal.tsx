@@ -1,21 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowRight,
   CheckCircle2,
-  ChevronRight,
-  Compass,
-  Flame,
-  Gauge,
-  Sparkles,
-  Trophy,
   User,
   Watch,
   X,
-  Zap,
 } from 'lucide-react';
 import { PRESET_COURSES } from '../lib/seedData';
-import type { CoursePreset, Effort } from '../lib/types';
+import type { Effort } from '../lib/types';
 import type { UserProfile } from '../lib/supabaseClient';
 
 interface OnboardingModalProps {
@@ -55,6 +48,21 @@ export function OnboardingModal({
   const [selectedCourseId, setSelectedCourseId] = useState('run_for_pie_glasgow');
   const [weeklyMileage, setWeeklyMileage] = useState<number>(30);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setAthleteName(currentUser?.name || '');
+    setAthleteEmail(currentUser?.email || '');
+  }, [isOpen, currentUser?.name, currentUser?.email]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleNext = () => {
@@ -62,8 +70,7 @@ export function OnboardingModal({
       setStep(2);
     } else if (step === 2) {
       setStep(3);
-    } else if (step === 3) {
-      // Build final object and complete
+    } else {
       const course = PRESET_COURSES.find((c) => c.course_id === selectedCourseId) || PRESET_COURSES[0];
 
       let initialEffort: Effort | undefined;
@@ -82,7 +89,7 @@ export function OnboardingModal({
 
       const activeUser: UserProfile = currentUser || {
         id: `guest-${Date.now().toString(36)}`,
-        email: athleteEmail || 'guest@racekit.ai',
+        email: athleteEmail.trim(),
         name: athleteName.trim() || 'Athlete',
         is_demo: !currentUser,
         weekly_target_miles: weeklyMileage,
@@ -102,152 +109,206 @@ export function OnboardingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="relative w-full max-w-lg rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 shadow-2xl text-white"
+        className="fixed inset-0 bg-black/70 rk-fade-in"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        className="relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#19191b] p-6 text-[#ededed] shadow-[0_16px_48px_rgba(0,0,0,0.45)] rk-rise-in"
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
       >
-        {/* Step Indicator Progress Bar */}
-        <div className="mb-6">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#8E8E93] mb-2">
-            <span>Step {step} of 3</span>
-            <span>
-              {step === 1 && 'Welcome & Profile'}
-              {step === 2 && 'Athletic Baseline'}
-              {step === 3 && 'Target Race Goal'}
-            </span>
+        <div className="mb-6 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-[#85858b]">
+              <span className="font-mono tabular-nums text-[#a1a1a6]">Step {step} of 3</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {step === 1 && 'Profile'}
+                {step === 2 && 'Fitness baseline'}
+                {step === 3 && 'Target race'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#85858b] hover:bg-[#232325] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" strokeWidth={1.5} />
+            </button>
           </div>
-          <div className="flex gap-2">
-            <div className={`h-1.5 flex-1 rounded-full transition-all ${step >= 1 ? 'bg-[#0A84FF]' : 'bg-white/10'}`} />
-            <div className={`h-1.5 flex-1 rounded-full transition-all ${step >= 2 ? 'bg-[#0A84FF]' : 'bg-white/10'}`} />
-            <div className={`h-1.5 flex-1 rounded-full transition-all ${step >= 3 ? 'bg-[#0A84FF]' : 'bg-white/10'}`} />
+          <div
+            className="flex gap-2"
+            role="progressbar"
+            aria-valuenow={step}
+            aria-valuemin={1}
+            aria-valuemax={3}
+            aria-label="Onboarding progress"
+          >
+            <div
+              className={`h-1 flex-1 rounded-[4px] transition-colors duration-150 ease-[var(--ease-rk)] ${
+                step >= 1 ? 'bg-[#FF5A36]' : 'bg-white/[0.08]'
+              }`}
+            />
+            <div
+              className={`h-1 flex-1 rounded-[4px] transition-colors duration-150 ease-[var(--ease-rk)] ${
+                step >= 2 ? 'bg-[#FF5A36]' : 'bg-white/[0.08]'
+              }`}
+            />
+            <div
+              className={`h-1 flex-1 rounded-[4px] transition-colors duration-150 ease-[var(--ease-rk)] ${
+                step >= 3 ? 'bg-[#FF5A36]' : 'bg-white/[0.08]'
+              }`}
+            />
           </div>
         </div>
 
-        {/* ── STEP 1: WELCOME & ATHLETE IDENTITY ── */}
         {step === 1 && (
           <div className="space-y-4">
-            <div className="text-center space-y-1.5">
-              <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0A84FF]/20 text-[#0A84FF] mb-1">
-                <Zap className="h-6 w-6" />
-              </div>
-              <h2 id="onboarding-title" className="text-xl font-bold tracking-tight text-white">
-                Welcome to RaceKit
+            <div className="space-y-1">
+              <h2 id="onboarding-title" className="text-lg font-medium text-[#ededed]">
+                Set up your training profile
               </h2>
-              <p className="text-xs text-[#8E8E93] max-w-sm mx-auto">
-                Next-generation running performance modeling. Calibrate Critical Speed, Daniels VDOT, and course-aware splits.
+              <p className="text-xs text-[#85858b]">
+                Calibrate Critical Speed, Daniels VDOT, and course-aware splits
               </p>
             </div>
 
-            <div className="space-y-3 pt-2">
+            <div className="space-y-3 pt-1">
               <div>
-                <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
+                <label htmlFor="onboarding-name" className="block text-xs font-medium text-[#a1a1a6] mb-1">
                   What should the coach call you?
                 </label>
                 <div className="relative">
-                  <User className="absolute left-3.5 top-3 h-4 w-4 text-[#8E8E93]" />
+                  <User
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#85858b]"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
                   <input
+                    id="onboarding-name"
                     type="text"
                     value={athleteName}
                     onChange={(e) => setAthleteName(e.target.value)}
-                    placeholder="e.g. Ephraim"
-                    className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E]/80 py-2.5 pl-10 pr-4 text-xs text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                    placeholder="Alex"
+                    className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] pl-9 pr-3 text-xs text-[#ededed] placeholder-[#a1a1a6] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
-                  Email (Optional for Demo Mode)
+                <label htmlFor="onboarding-email" className="block text-xs font-medium text-[#a1a1a6] mb-1">
+                  Email (optional for sample mode)
                 </label>
                 <input
+                  id="onboarding-email"
                   type="email"
                   value={athleteEmail}
                   onChange={(e) => setAthleteEmail(e.target.value)}
                   placeholder="runner@example.com"
-                  className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E]/80 py-2.5 px-4 text-xs text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                  className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] px-3 text-xs text-[#ededed] placeholder-[#a1a1a6] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                 />
               </div>
 
-              <div className="rounded-2xl border border-white/10 bg-[#2C2C2E]/40 p-3.5 space-y-2 text-xs text-[#8E8E93]">
-                <div className="flex items-center gap-2 text-[#30D158]">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span className="font-semibold text-white">Authentic Apple Dark Mode UI</span>
+              <div className="rounded-xl border border-white/[0.08] bg-[#232325] p-4 space-y-2 text-xs">
+                <div className="flex items-center gap-2 text-[#ededed]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#a1a1a6]" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Separate saved profile</span>
                 </div>
-                <div className="flex items-center gap-2 text-[#30D158]">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span className="font-semibold text-white">Private per-user data sandbox</span>
+                <div className="flex items-center gap-2 text-[#ededed]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#a1a1a6]" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Race predictions and pacing zones</span>
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* ── STEP 2: ATHLETIC BASELINE ── */}
         {step === 2 && (
           <div className="space-y-4">
-            <div className="text-center space-y-1">
-              <h2 id="onboarding-title" className="text-xl font-bold tracking-tight text-white">
-                Establish Your Fitness Baseline
+            <div className="space-y-1">
+              <h2 id="onboarding-title" className="text-lg font-medium text-[#ededed]">
+                Establish your fitness baseline
               </h2>
-              <p className="text-xs text-[#8E8E93]">
-                Calibrates your Critical Speed, Daniels VDOT, and pace zones.
+              <p className="text-xs text-[#85858b]">
+                Calibrates Critical Speed, Daniels VDOT, and pace zones
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            <div
+              className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1"
+              role="group"
+              aria-label="Fitness baseline method"
+            >
               <button
                 type="button"
+                aria-pressed={baselineType === 'manual'}
                 onClick={() => setBaselineType('manual')}
-                className={`rounded-2xl border p-3.5 text-left transition-all ${
+                className={`rounded-xl border p-4 text-left transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer ${
                   baselineType === 'manual'
-                    ? 'border-[#0A84FF] bg-[#0A84FF]/15'
-                    : 'border-white/10 bg-[#2C2C2E]/60 hover:bg-[#2C2C2E]'
+                    ? 'border-[#FF5A36] bg-[#FF5A36]/10'
+                    : 'border-white/[0.08] bg-[#232325] hover:bg-white/[0.06]'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1.5">
-                  <Activity className="h-4 w-4 text-[#0A84FF]" />
-                  {baselineType === 'manual' && <CheckCircle2 className="h-4 w-4 text-[#0A84FF]" />}
+                <div className="flex items-center justify-between mb-2">
+                  <Activity
+                    className={`h-4 w-4 ${baselineType === 'manual' ? 'text-[#ededed]' : 'text-[#a1a1a6]'}`}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  {baselineType === 'manual' && (
+                    <CheckCircle2 className="h-4 w-4 text-[#ededed]" strokeWidth={1.5} aria-hidden="true" />
+                  )}
                 </div>
-                <div className="font-bold text-xs text-white">Recent Race Time</div>
-                <div className="text-[11px] text-[#8E8E93] mt-0.5">Enter a recent 5K, Mile, or 10K PR</div>
+                <div className="text-xs font-medium text-[#ededed]">Recent race time</div>
+                <div className="text-xs text-[#a1a1a6] mt-1">Enter a recent 5K, mile, or 10K effort</div>
               </button>
 
               <button
                 type="button"
+                aria-pressed={baselineType === 'garmin'}
                 onClick={() => {
                   setBaselineType('garmin');
                   onOpenGarmlinkSync();
                 }}
-                className={`rounded-2xl border p-3.5 text-left transition-all ${
+                className={`rounded-xl border p-4 text-left transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer ${
                   baselineType === 'garmin'
-                    ? 'border-[#30D158] bg-[#30D158]/15'
-                    : 'border-white/10 bg-[#2C2C2E]/60 hover:bg-[#2C2C2E]'
+                    ? 'border-[#FF5A36] bg-[#FF5A36]/10'
+                    : 'border-white/[0.08] bg-[#232325] hover:bg-white/[0.06]'
                 }`}
               >
-                <div className="flex items-center justify-between mb-1.5">
-                  <Watch className="h-4 w-4 text-[#30D158]" />
-                  {baselineType === 'garmin' && <CheckCircle2 className="h-4 w-4 text-[#30D158]" />}
+                <div className="flex items-center justify-between mb-2">
+                  <Watch
+                    className={`h-4 w-4 ${baselineType === 'garmin' ? 'text-[#ededed]' : 'text-[#a1a1a6]'}`}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  {baselineType === 'garmin' && (
+                    <CheckCircle2 className="h-4 w-4 text-[#ededed]" strokeWidth={1.5} aria-hidden="true" />
+                  )}
                 </div>
-                <div className="font-bold text-xs text-white">Connect Garmin</div>
-                <div className="text-[11px] text-[#8E8E93] mt-0.5">Link watch via Garmlink (48 tools)</div>
+                <div className="text-xs font-medium text-[#ededed]">Connect Garmin</div>
+                <div className="text-xs text-[#a1a1a6] mt-1">Sync activities and metrics via Garmlink</div>
               </button>
             </div>
 
             {baselineType === 'manual' && (
-              <div className="rounded-2xl border border-white/10 bg-[#2C2C2E]/60 p-4 space-y-3">
-                <div className="flex gap-2">
+              <div className="rounded-xl border border-white/[0.08] bg-[#232325] p-4 space-y-3">
+                <div className="flex gap-2" role="group" aria-label="Race distance">
                   {(['1600m', '5K', '10K'] as const).map((dist) => (
                     <button
                       key={dist}
                       type="button"
+                      aria-pressed={manualDistance === dist}
                       onClick={() => setManualDistance(dist)}
-                      className={`flex-1 rounded-xl py-1.5 text-xs font-semibold transition-all ${
+                      className={`flex-1 h-9 rounded-md text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer ${
                         manualDistance === dist
-                          ? 'bg-[#0A84FF] text-white shadow-sm'
-                          : 'bg-white/5 text-[#8E8E93] hover:text-white'
+                          ? 'bg-[#FF5A36] text-[#0f0f10]'
+                          : 'bg-[#19191b] text-[#a1a1a6] hover:text-[#ededed]'
                       }`}
                     >
                       {dist}
@@ -255,32 +316,36 @@ export function OnboardingModal({
                   ))}
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-end gap-3">
                   <div className="flex-1">
-                    <label className="block text-[10px] font-semibold text-[#8E8E93] uppercase mb-1">
+                    <label htmlFor="onboarding-minutes" className="block text-xs font-medium text-[#a1a1a6] mb-1">
                       Minutes
                     </label>
                     <input
+                      id="onboarding-minutes"
                       type="number"
                       min={3}
                       max={90}
                       value={manualMinutes}
                       onChange={(e) => setManualMinutes(Math.max(0, parseInt(e.target.value) || 0))}
-                      className="w-full rounded-xl border border-white/10 bg-black/40 py-2 px-3 font-mono text-center text-sm font-bold text-white focus:border-[#0A84FF] focus:outline-none"
+                      className="w-full h-10 rounded-md border border-white/[0.08] bg-[#141415] px-3 font-mono tabular-nums text-center text-sm font-medium text-[#ededed] focus:border-[#FF5A36] rk-focus"
                     />
                   </div>
-                  <span className="text-xl font-bold text-slate-500 pt-4">:</span>
+                  <span className="h-10 flex items-center font-mono text-base text-[#a1a1a6]" aria-hidden="true">
+                    :
+                  </span>
                   <div className="flex-1">
-                    <label className="block text-[10px] font-semibold text-[#8E8E93] uppercase mb-1">
+                    <label htmlFor="onboarding-seconds" className="block text-xs font-medium text-[#a1a1a6] mb-1">
                       Seconds
                     </label>
                     <input
+                      id="onboarding-seconds"
                       type="number"
                       min={0}
                       max={59}
                       value={manualSeconds}
                       onChange={(e) => setManualSeconds(Math.max(0, Math.min(59, parseInt(e.target.value) || 0)))}
-                      className="w-full rounded-xl border border-white/10 bg-black/40 py-2 px-3 font-mono text-center text-sm font-bold text-white focus:border-[#0A84FF] focus:outline-none"
+                      className="w-full h-10 rounded-md border border-white/[0.08] bg-[#141415] px-3 font-mono tabular-nums text-center text-sm font-medium text-[#ededed] focus:border-[#FF5A36] rk-focus"
                     />
                   </div>
                 </div>
@@ -289,67 +354,71 @@ export function OnboardingModal({
           </div>
         )}
 
-        {/* ── STEP 3: TARGET RACE & MILEAGE ── */}
         {step === 3 && (
           <div className="space-y-4">
-            <div className="text-center space-y-1">
-              <h2 id="onboarding-title" className="text-xl font-bold tracking-tight text-white">
-                Select Your Goal Race & Volume
+            <div className="space-y-1">
+              <h2 id="onboarding-title" className="text-lg font-medium text-[#ededed]">
+                Select your goal race and volume
               </h2>
-              <p className="text-xs text-[#8E8E93]">
-                Pins your race day and calibrates pre-race taper workouts.
+              <p className="text-xs text-[#85858b]">
+                Pins race day and calibrates pre-race taper workouts
               </p>
             </div>
 
-            <div className="space-y-3 pt-1">
+            <div className="space-y-4 pt-1">
               <div>
-                <label className="block text-[11px] font-semibold text-[#8E8E93] mb-1">
-                  Target Race Course
+                <label htmlFor="onboarding-course" className="block text-xs font-medium text-[#a1a1a6] mb-1">
+                  Target race course
                 </label>
                 <select
+                  id="onboarding-course"
                   value={selectedCourseId}
                   onChange={(e) => setSelectedCourseId(e.target.value)}
-                  className="w-full rounded-2xl border border-white/10 bg-[#2C2C2E] py-2.5 px-3 text-xs text-white focus:border-[#0A84FF] focus:outline-none"
+                  className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] px-3 text-xs text-[#ededed] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                 >
                   {PRESET_COURSES.map((c) => (
-                    <option key={c.course_id} value={c.course_id}>
+                    <option key={c.course_id} value={c.course_id} className="bg-[#19191b] text-[#ededed]">
                       {c.name} ({c.distance_label})
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div>
-                <div className="flex justify-between items-center mb-1 text-xs">
-                  <span className="text-[#8E8E93] font-semibold">Weekly Training Target</span>
-                  <span className="font-mono font-bold text-white">{weeklyMileage} mpw</span>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="onboarding-weekly-mileage" className="font-medium text-[#a1a1a6]">
+                    Weekly training target
+                  </label>
+                  <span className="font-mono tabular-nums font-medium text-[#ededed]">
+                    {weeklyMileage} mpw
+                  </span>
                 </div>
                 <input
+                  id="onboarding-weekly-mileage"
                   type="range"
                   min={15}
                   max={70}
                   step={5}
                   value={weeklyMileage}
                   onChange={(e) => setWeeklyMileage(parseInt(e.target.value))}
-                  className="w-full accent-[#0A84FF] cursor-pointer"
+                  className="racekit-slider w-full cursor-pointer rounded-lg rk-focus"
                 />
-                <div className="flex justify-between text-[10px] text-[#8E8E93] font-mono mt-1">
-                  <span>15 mpw (Base)</span>
-                  <span>35 mpw (Mid)</span>
-                  <span>70 mpw (Elite)</span>
+                <div className="flex justify-between text-xs font-mono tabular-nums text-[#85858b]">
+                  <span>15 mpw</span>
+                  <span>43 mpw</span>
+                  <span>70 mpw</span>
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* Navigation Buttons */}
-        <div className="mt-6 flex items-center justify-between gap-3 pt-4 border-t border-white/10">
+        <div className="mt-6 flex items-center justify-between gap-3 pt-4 border-t border-white/[0.08]">
           {step > 1 ? (
             <button
               type="button"
-              onClick={() => setStep((s) => (s - 1) as any)}
-              className="rounded-2xl border border-white/10 bg-[#2C2C2E] px-4 py-2.5 text-xs font-semibold text-[#8E8E93] hover:text-white transition-colors"
+              onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+              className="h-10 rounded-lg border border-white/[0.08] bg-[#232325] px-4 text-xs font-medium text-[#ededed] hover:bg-white/[0.08] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
             >
               Back
             </button>
@@ -357,7 +426,7 @@ export function OnboardingModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-2xl px-3 py-2.5 text-xs font-semibold text-[#8E8E93] hover:text-white transition-colors"
+              className="h-10 rounded-lg px-3 text-xs font-medium text-[#85858b] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
             >
               Skip for now
             </button>
@@ -366,10 +435,10 @@ export function OnboardingModal({
           <button
             type="button"
             onClick={handleNext}
-            className="inline-flex items-center gap-2 rounded-2xl bg-[#0A84FF] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#0071E3] transition-all active:scale-[0.99] shadow-md shadow-[#0A84FF]/20"
+            className="h-10 inline-flex items-center gap-2 rounded-lg bg-[#FF5A36] px-4 text-xs font-medium text-[#0f0f10] hover:bg-[#FF5A36]/90 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
           >
-            <span>{step === 3 ? 'Launch RaceKit Dashboard' : 'Continue'}</span>
-            <ArrowRight className="h-3.5 w-3.5" />
+            <span>{step === 3 ? 'Finish setup' : 'Continue'}</span>
+            <ArrowRight className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       </div>

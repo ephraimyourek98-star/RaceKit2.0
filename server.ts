@@ -108,8 +108,16 @@ function isOwnerRateLimited(ip: string): boolean {
   recent.push(now);
   ownerVerifyAttempts.set(ip, recent);
   if (ownerVerifyAttempts.size > 500) {
-    const oldest = ownerVerifyAttempts.keys().next().value;
-    if (oldest !== undefined) ownerVerifyAttempts.delete(oldest);
+    for (const [key, timestamps] of ownerVerifyAttempts) {
+      const kept = timestamps.filter((ts) => now - ts < OWNER_RATE_WINDOW_MS);
+      if (kept.length === 0) ownerVerifyAttempts.delete(key);
+      else ownerVerifyAttempts.set(key, kept);
+    }
+    while (ownerVerifyAttempts.size > 500) {
+      const oldest = ownerVerifyAttempts.keys().next().value;
+      if (oldest === undefined) break;
+      ownerVerifyAttempts.delete(oldest);
+    }
   }
   return false;
 }

@@ -1,14 +1,13 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Check,
   Compass,
   MessageSquareText,
-  Sparkles,
   TrendingUp,
-  AlertTriangle,
   X,
 } from 'lucide-react';
 import { formatTime } from '../lib/predictionEngine';
@@ -27,11 +26,11 @@ interface RunDetailDrawerProps {
 }
 
 const ZONE_META = [
-  { z: 1, name: 'Z1', desc: 'Recovery', color: '#71717A' },
-  { z: 2, name: 'Z2', desc: 'Aerobic', color: '#34C77B' },
-  { z: 3, name: 'Z3', desc: 'Tempo', color: '#7C93C3' },
-  { z: 4, name: 'Z4', desc: 'Threshold', color: '#F0A535' },
-  { z: 5, name: 'Z5', desc: 'VO2 Max', color: '#FF5A36' },
+  { z: 1, name: 'Z1', desc: 'Recovery', color: '#85858b' },
+  { z: 2, name: 'Z2', desc: 'Aerobic', color: '#4cc38a' },
+  { z: 3, name: 'Z3', desc: 'Tempo', color: '#7c93c3' },
+  { z: 4, name: 'Z4', desc: 'Threshold', color: '#d99b38' },
+  { z: 5, name: 'Z5', desc: 'VO2 max', color: '#FF5A36' },
 ];
 
 export function RunDetailDrawer({
@@ -44,9 +43,16 @@ export function RunDetailDrawer({
   onSelectActivity,
   onAskCoach,
 }: RunDetailDrawerProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const currentIdx = activity ? allActivities.findIndex((a) => a.id === activity.id) : -1;
   const prevRun = currentIdx >= 0 && currentIdx < allActivities.length - 1 ? allActivities[currentIdx + 1] : null;
   const nextRun = currentIdx > 0 ? allActivities[currentIdx - 1] : null;
+
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [activity?.id]);
 
   useEffect(() => {
     if (!activity) return;
@@ -77,43 +83,60 @@ export function RunDetailDrawer({
 
   const verdictColor =
     debrief.verdict === 'Strong' || debrief.verdict === 'Easy Win'
-      ? 'text-[#34C77B]'
+      ? 'text-sage'
       : debrief.verdict === 'Push Carefully'
-        ? 'text-[#F0A535]'
-        : 'text-[#F5F5F7]';
+        ? 'text-amber'
+        : 'text-ink-secondary';
 
-  const stats = [
+  const primaryStats = [
     {
       label: 'Distance',
       value: isMetric ? `${debrief.distKm.toFixed(2)} km` : `${debrief.distMi.toFixed(2)} mi`,
       sub: isMetric ? `${debrief.distMi.toFixed(2)} mi` : `${debrief.distKm.toFixed(2)} km`,
     },
     {
-      label: 'Duration',
-      value: formatTime(activity.duration_s),
-      sub: activity.activity_type,
-    },
-    {
-      label: 'Avg Pace',
+      label: 'Avg pace',
       value: isMetric ? debrief.paceKmFmt : debrief.paceFmt,
       sub: isMetric ? debrief.paceFmt : debrief.paceKmFmt,
     },
     {
-      label: 'Elevation Gain',
-      value: isMetric
-        ? `+${Math.round((activity.elevation_gain_ft ?? 0) * 0.3048)} m`
-        : `+${Math.round(activity.elevation_gain_ft ?? 0)} ft`,
-      sub: isMetric ? `${debrief.elevPerKmM} m/km` : `${debrief.elevPerMiFt} ft/mi`,
+      label: 'Duration',
+      value: formatTime(activity.duration_s),
+      sub: activity.activity_type,
+    },
+  ];
+
+  const secondaryStats = [
+    {
+      label: 'Elevation gain',
+      value:
+        activity.elevation_gain_ft == null
+          ? '—'
+          : isMetric
+            ? `+${Math.round(activity.elevation_gain_ft * 0.3048)} m`
+            : `+${Math.round(activity.elevation_gain_ft)} ft`,
+      sub:
+        activity.elevation_gain_ft == null
+          ? 'Not recorded'
+          : isMetric
+            ? `${debrief.elevPerKmM} m/km`
+            : `${debrief.elevPerMiFt} ft/mi`,
     },
     {
-      label: 'Avg Heart Rate',
+      label: 'Avg heart rate',
       value: activity.avg_hr != null ? `${activity.avg_hr} bpm` : '—',
-      sub: debrief.pctMaxHr != null ? `${debrief.pctMaxHr}% of max` : 'Not recorded',
+      sub: debrief.zoneLabel
+        ? debrief.pctMaxHr != null
+          ? `${debrief.zoneLabel} · ${debrief.pctMaxHr}% max`
+          : debrief.zoneLabel
+        : debrief.pctMaxHr != null
+          ? `${debrief.pctMaxHr}% of max`
+          : 'Not recorded',
     },
     {
-      label: 'Max Heart Rate',
+      label: 'Max heart rate',
       value: activity.max_hr != null ? `${activity.max_hr} bpm` : '—',
-      sub: debrief.zoneLabel ?? '—',
+      sub: activity.max_hr != null ? 'Peak recorded' : 'Not recorded',
     },
     {
       label: 'Cadence',
@@ -121,23 +144,24 @@ export function RunDetailDrawer({
       sub: debrief.estStrideM != null ? `~${debrief.estStrideM} m stride` : '—',
     },
     {
-      label: 'Training Effect',
+      label: 'Training effect',
       value:
         activity.aerobic_te != null || activity.anaerobic_te != null
           ? `${activity.aerobic_te != null ? activity.aerobic_te.toFixed(1) : '—'} / ${
               activity.anaerobic_te != null ? activity.anaerobic_te.toFixed(1) : '—'
             }`
           : '—',
-      sub: activity.aerobic_te != null || activity.anaerobic_te != null ? 'Aero / Anaero' : 'Not in sync',
+      sub: activity.aerobic_te != null || activity.anaerobic_te != null ? 'Aerobic / anaerobic' : 'Not synced',
     },
   ];
 
   const niceDate = (() => {
     try {
       const d = new Date(`${activity.date}T12:00:00`);
+      if (Number.isNaN(d.getTime())) return activity.date || '—';
       return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
     } catch {
-      return activity.date;
+      return activity.date || '—';
     }
   })();
 
@@ -151,118 +175,143 @@ export function RunDetailDrawer({
     >
       {/* Backdrop */}
       <div
-        className="rk-fade-in fixed inset-0 bg-black/70 backdrop-blur-sm"
+        className="bg-black/70 rk-fade-in fixed inset-0"
         onClick={onClose}
         aria-hidden="true"
       />
 
       {/* Drawer Panel */}
-      <aside className="rk-drawer-in relative z-10 flex h-full w-full max-w-xl flex-col border-l border-white/[0.08] bg-[#0D0D10] shadow-2xl">
+      <aside className="rk-drawer-in relative z-10 flex h-full w-full max-w-xl flex-col border-l border-hairline bg-canvas">
         {/* Top bar */}
-        <div className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4">
-          <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
-            <span>{niceDate}</span>
-            <span className="text-white/20">·</span>
-            <span className="font-medium text-[#F5F5F7]">{debrief.categoryLabel}</span>
+        <div className="flex items-center justify-between gap-4 border-b border-hairline px-6 py-4">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-ink-secondary">
+            <span className="truncate">{niceDate}</span>
+            <span className="text-ink-muted">·</span>
+            <span className="shrink-0 font-medium text-ink">{debrief.categoryLabel}</span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            <div className="mr-2 hidden items-center gap-1 sm:flex">
+              <kbd className="rk-keycap">←</kbd>
+              <kbd className="rk-keycap">→</kbd>
+            </div>
             <button
               type="button"
               onClick={() => prevRun && onSelectActivity(prevRun)}
               disabled={!prevRun}
               aria-label="Older run"
-              className="flex h-8 w-8 items-center justify-center rounded-full text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+              className="rk-focus flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98] disabled:opacity-30"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
             </button>
             <button
               type="button"
               onClick={() => nextRun && onSelectActivity(nextRun)}
               disabled={!nextRun}
               aria-label="Newer run"
-              className="flex h-8 w-8 items-center justify-center rounded-full text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+              className="rk-focus flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98] disabled:opacity-30"
             >
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
             </button>
+            <span className="mx-2 hidden sm:inline-flex">
+              <kbd className="rk-keycap">Esc</kbd>
+            </span>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close run debrief"
-              className="ml-1 flex h-8 w-8 items-center justify-center rounded-full text-[#A1A1AA] transition-colors hover:bg-white/[0.08] hover:text-white"
+              className="rk-focus flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98]"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </div>
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-6 py-6 space-y-8">
+        <div ref={scrollContainerRef} className="flex-1 space-y-8 overflow-y-auto px-6 py-6">
           {/* Hero Verdict */}
           <div>
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
-                <h2 className="text-2xl font-bold tracking-tight text-[#F5F5F7]">{activity.name}</h2>
-                <p className="mt-2 font-editorial text-xl italic leading-snug text-[#D4D4D8]">
-                  “{debrief.headline}”
+                <h2 className="text-2xl font-medium text-ink">{activity.name}</h2>
+                <p className="mt-2 text-base font-normal leading-relaxed text-ink-secondary">
+                  {debrief.headline}
                 </p>
               </div>
               <div className="shrink-0 text-right">
-                <div className="font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
+                <div className="font-mono text-3xl font-medium tabular-nums text-ink">
                   {debrief.score}
+                  <span className="ml-1 text-xs font-normal text-ink-muted">/ 100</span>
                 </div>
-                <div className={`text-[11px] font-medium ${verdictColor}`}>{debrief.verdict}</div>
+                <div className={`mt-1 text-xs font-medium ${verdictColor}`}>{debrief.verdict}</div>
               </div>
             </div>
-            <p className="mt-3 text-[13px] leading-relaxed text-[#A1A1AA]">{debrief.summary}</p>
+            <p className="mt-3 text-sm leading-relaxed text-ink-secondary">{debrief.summary}</p>
           </div>
 
-          {/* All Run Stats — clean hairline grid, zero box soup */}
+          {/* Run Telemetry — primary 3-col above secondary 5-item grid */}
           <div>
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                Run Telemetry
-              </span>
-              <span className="text-[11px] text-[#71717A]">{activity.source_label}</span>
+              <span className="text-xs font-medium text-ink-muted">Run telemetry</span>
+              <span className="text-xs text-ink-muted">{activity.source_label}</span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-5 border-y border-white/[0.07] py-5">
-              {stats.map((s) => (
-                <div key={s.label}>
-                  <div className="text-[11px] text-[#71717A]">{s.label}</div>
-                  <div className="mt-1 font-mono text-base font-semibold tabular-nums text-[#F5F5F7]">
+
+            <div className="grid grid-cols-3 gap-4 border-t border-hairline py-5">
+              {primaryStats.map((s) => (
+                <div key={s.label} className="min-w-0">
+                  <div className="text-xs text-ink-muted">{s.label}</div>
+                  <div className="mt-1 font-mono text-xl font-medium tabular-nums text-ink sm:text-2xl">
                     {s.value}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[#71717A]">{s.sub}</div>
+                  <div className="mt-1 truncate text-xs tabular-nums text-ink-muted">{s.sub}</div>
                 </div>
               ))}
             </div>
 
-            {/* Effort Zone Spectrum */}
+            <div className="grid grid-cols-2 gap-x-6 gap-y-4 border-y border-hairline py-5 sm:grid-cols-3">
+              {secondaryStats.map((s, idx) => (
+                <div key={s.label} className={idx === 4 ? 'col-span-2 sm:col-span-2' : undefined}>
+                  <div className="text-xs text-ink-muted">{s.label}</div>
+                  <div className="mt-1 font-mono text-base font-medium tabular-nums text-ink">
+                    {s.value}
+                  </div>
+                  <div className="mt-1 text-xs tabular-nums text-ink-muted">{s.sub}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Single 5-segment effort zone track */}
             {debrief.zoneIndex != null && (
               <div className="mt-5">
-                <div className="mb-2 flex items-center justify-between text-[11px]">
-                  <span className="text-[#71717A]">Effort Distribution Anchor</span>
-                  <span className="font-medium text-[#F5F5F7]">{debrief.zoneLabel}</span>
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="text-ink-muted">Primary effort zone</span>
+                  <span className="font-medium text-ink">{debrief.zoneLabel}</span>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="flex h-2 w-full gap-1 overflow-hidden rounded-[4px] bg-[rgba(237,237,237,0.04)]">
                   {ZONE_META.map((zm) => {
                     const active = debrief.zoneIndex === zm.z;
                     return (
-                      <div key={zm.z} className="space-y-1.5">
-                        <div
-                          className="h-1.5 rounded-full transition-opacity"
-                          style={{
-                            backgroundColor: zm.color,
-                            opacity: active ? 1 : 0.18,
-                          }}
-                        />
-                        <div
-                          className={`flex justify-between text-[10px] font-mono ${
-                            active ? 'text-[#F5F5F7] font-semibold' : 'text-[#52525B]'
-                          }`}
-                        >
-                          <span>{zm.name}</span>
-                          <span className="hidden sm:inline font-sans font-normal">{zm.desc}</span>
-                        </div>
+                      <div
+                        key={zm.z}
+                        className="h-full flex-1 transition-colors duration-150 ease-[var(--ease-rk)]"
+                        style={{
+                          backgroundColor: active ? zm.color : 'rgba(237, 237, 237, 0.08)',
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="mt-2 grid grid-cols-5 gap-1">
+                  {ZONE_META.map((zm) => {
+                    const active = debrief.zoneIndex === zm.z;
+                    return (
+                      <div
+                        key={zm.z}
+                        className={`flex justify-between font-mono text-xs tabular-nums ${
+                          active ? 'font-medium text-ink' : 'text-ink-muted'
+                        }`}
+                      >
+                        <span>{zm.name}</span>
+                        <span className="hidden font-sans font-normal sm:inline">{zm.desc}</span>
                       </div>
                     );
                   })}
@@ -271,100 +320,98 @@ export function RunDetailDrawer({
             )}
           </div>
 
-          {/* 4 Coaching Sections */}
-          <div className="space-y-7">
-            {/* 01 · What You Did Well */}
-            <section className="border-l-2 border-[#34C77B] pl-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
-                <Check className="h-3.5 w-3.5 text-[#34C77B]" />
+          {/* Coaching Sections */}
+          <div className="space-y-6">
+            <section className="border-t border-hairline pt-6">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <Check className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
                 <span>What you did well</span>
               </div>
               <div className="mt-3 space-y-3">
                 {debrief.well.map((w) => (
                   <div key={w.title}>
-                    <div className="text-[13px] font-semibold text-[#F5F5F7]">{w.title}</div>
-                    <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#A1A1AA]">{w.detail}</p>
+                    <div className="text-sm font-medium text-ink">{w.title}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-ink-secondary">{w.detail}</p>
                   </div>
                 ))}
               </div>
             </section>
 
-            {/* 02 · What Could Be Better */}
-            <section className="border-l-2 border-[#F0A535] pl-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
-                <AlertTriangle className="h-3.5 w-3.5 text-[#F0A535]" />
-                <span>What you did wrong / could be better</span>
+            <section className="border-t border-hairline pt-6">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <AlertTriangle className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
+                <span>Where to improve</span>
               </div>
               <div className="mt-3 space-y-3">
                 {debrief.bad.map((b) => (
                   <div key={b.title}>
-                    <div className="text-[13px] font-semibold text-[#F5F5F7]">{b.title}</div>
-                    <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#A1A1AA]">{b.detail}</p>
+                    <div className="text-sm font-medium text-ink">{b.title}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-ink-secondary">{b.detail}</p>
                   </div>
                 ))}
               </div>
             </section>
 
-            {/* 03 · How To Fix It */}
-            <section className="border-l-2 border-[#FF5A36] pl-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
-                <Compass className="h-3.5 w-3.5 text-[#FF5A36]" />
+            <section className="border-t border-hairline pt-6">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <Compass className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
                 <span>How to fix it</span>
               </div>
               <div className="mt-3 space-y-3">
                 {debrief.fixes.map((f) => (
-                  <div key={f.action} className="rounded-xl bg-[#16161A] px-3.5 py-2.5">
-                    <div className="text-[13px] font-medium text-[#F5F5F7]">{f.action}</div>
-                    <div className="mt-1 font-mono text-[11px] text-[#FF8A70]">Target · {f.target}</div>
+                  <div
+                    key={f.action}
+                    className="rounded-xl border border-hairline bg-surface px-4 py-3"
+                  >
+                    <div className="text-sm font-medium text-ink">{f.action}</div>
+                    <div className="mt-1 font-mono text-xs tabular-nums text-accent">
+                      Target · {f.target}
+                    </div>
                   </div>
                 ))}
               </div>
             </section>
 
-            {/* 04 · What It Helped */}
-            <section className="border-l-2 border-[#7C93C3] pl-4">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#F5F5F7]">
-                <TrendingUp className="h-3.5 w-3.5 text-[#7C93C3]" />
+            <section className="border-t border-hairline pt-6">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <TrendingUp className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
                 <span>What it helped</span>
               </div>
               <div className="mt-3 space-y-3">
                 {debrief.helped.map((h) => (
                   <div key={h.system}>
                     <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-semibold text-[#F5F5F7]">{h.system}</span>
-                      <span className="text-[10px] font-medium uppercase tracking-wider text-[#7C93C3]">
-                        {h.level}
+                      <span className="text-sm font-medium text-ink">{h.system}</span>
+                      <span className="text-xs font-medium text-sleep">
+                        {h.level.charAt(0).toUpperCase() + h.level.slice(1).toLowerCase()}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[12.5px] leading-relaxed text-[#A1A1AA]">{h.impact}</p>
+                    <p className="mt-1 text-xs leading-relaxed text-ink-secondary">{h.impact}</p>
                   </div>
                 ))}
               </div>
             </section>
           </div>
 
-          <p className="text-[11px] leading-relaxed text-[#52525B]">
-            Coaching feedback is computed directly from this run’s distance, pace, heart rate, elevation, cadence, and your current recovery context. Per-mile splits aren’t returned by summary sync.
+          <p className="border-t border-hairline pt-5 text-xs leading-relaxed text-ink-muted">
+            Coaching feedback is computed directly from this run’s distance, pace, heart rate, elevation, cadence, and recovery context. Per-mile splits aren’t returned by summary sync.
           </p>
         </div>
 
         {/* Bottom Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] bg-[#0D0D10] px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline bg-canvas px-6 py-4">
           {garminUrl ? (
             <a
               href={garminUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:text-[#F5F5F7]"
+              className="rk-focus inline-flex items-center gap-2 rounded-lg py-1 text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:text-ink"
             >
               <span>Open in Garmin Connect</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
+              <ArrowUpRight className="h-4 w-4" strokeWidth={1.5} />
             </a>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-xs text-[#52525B]">
-              <Sparkles className="h-3.5 w-3.5" />
-              {activity.source_label}
-            </span>
+            <span className="text-xs text-ink-muted">{activity.source_label}</span>
           )}
           <button
             type="button"
@@ -372,10 +419,10 @@ export function RunDetailDrawer({
               onAskCoach(debrief.coachPrompt);
               onClose();
             }}
-            className="inline-flex items-center gap-2 rounded-full bg-[#FF5A36] px-4 py-2 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90"
+            className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
           >
-            <MessageSquareText className="h-3.5 w-3.5" />
-            <span>Ask Coach About This Run</span>
+            <MessageSquareText className="h-4 w-4" strokeWidth={1.5} />
+            <span>Ask coach</span>
           </button>
         </div>
       </aside>

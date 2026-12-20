@@ -1,19 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import {
-  Activity,
   AlertCircle,
-  BatteryCharging,
   CheckCircle2,
-  Heart,
-  Moon,
   RefreshCw,
   RotateCw,
   Send,
-  Sparkles,
-  TrendingUp,
-  Trophy,
-  Zap,
 } from 'lucide-react';
 import type {
   CoachMessage,
@@ -40,11 +32,22 @@ interface AiCoachViewProps {
 }
 
 const QUICK_PROMPTS = [
-  'Build a track threshold workout for Tuesday using my VDOT pace zones',
-  'Taper this week for Run for Pie 5K on Thursday',
-  'Create an easy Zone 2 aerobic base run for tomorrow and add it to my plan',
-  'Which shoe from my 5-shoe rotation is fastest for Brandywine Creek XC?',
+  'Analyze my most recent run',
+  'Adjust pace zones from my latest PR',
+  "Suggest tomorrow's workout based on recovery",
+  'Compare aerobic load over 4 weeks',
 ];
+
+function formatStatusPhrase(raw: string): string {
+  const cleaned = raw.replace(/_\d+$/, '').replace(/_/g, ' ').trim().toLowerCase();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '—';
+}
+
+function formatEffortTime(timeS: number): string {
+  const mins = Math.floor(timeS / 60);
+  const secs = (timeS % 60).toFixed(1).padStart(4, '0');
+  return `${mins}:${secs}`;
+}
 
 export function AiCoachView({
   messages,
@@ -60,316 +63,439 @@ export function AiCoachView({
   onSendMessage,
 }: AiCoachViewProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const hasMountedRef = useRef(false);
+  const prevCountRef = useRef(messages.length);
+  const prevSendingRef = useRef(sending);
 
-  const baselineLow = health?.hrv_baseline_low ?? 48;
-  const baselineHigh = health?.hrv_baseline_high ?? 74;
-  const isHrvLow = Boolean(
-    health?.hrv_last_night != null &&
-    (health.hrv_last_night < baselineLow ||
-     (health.hrv_weekly_avg != null && health.hrv_last_night < health.hrv_weekly_avg * 0.8))
-  );
-  const hrvDropMs = health?.hrv_last_night != null && health.hrv_last_night < baselineLow
-    ? Math.round(baselineLow - health.hrv_last_night)
-    : 0;
+  const hrvBaseLow: number | null = health?.hrv_baseline_low ?? null;
+  const hrvBaseHigh: number | null = health?.hrv_baseline_high ?? null;
+  const lastNightHrv = health?.hrv_last_night;
+  const weeklyAvgHrv = health?.hrv_weekly_avg;
+  const belowBaseline =
+    hrvBaseLow != null && lastNightHrv != null && lastNightHrv < hrvBaseLow;
+  const belowWeeklyAvg =
+    hrvBaseLow != null &&
+    lastNightHrv != null &&
+    weeklyAvgHrv != null &&
+    lastNightHrv < weeklyAvgHrv * 0.8;
+  const isHrvLow = belowBaseline || belowWeeklyAvg;
+  const hrvDropMs =
+    belowBaseline && hrvBaseLow != null && lastNightHrv != null
+      ? Math.round(hrvBaseLow - lastNightHrv)
+      : belowWeeklyAvg && weeklyAvgHrv != null && lastNightHrv != null
+        ? Math.round(weeklyAvgHrv - lastNightHrv)
+        : 0;
+  const hrvDropRef = belowBaseline ? 'baseline' : 'weekly avg';
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      prevCountRef.current = messages.length;
+      prevSendingRef.current = sending;
+      return;
+    }
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+    const addedMessage = messages.length > prevCountRef.current;
+    const startedSending = sending && !prevSendingRef.current;
+    prevCountRef.current = messages.length;
+    prevSendingRef.current = sending;
+
+    if (addedMessage || startedSending) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [messages.length, sending]);
+
+  const sendDraft = () => {
     const cleaned = draft.trim();
     if (!cleaned || sending) return;
     onChangeDraft('');
     onSendMessage(cleaned);
   };
 
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    sendDraft();
+  };
+
+  const zoneRows = zones
+    ? [
+        { label: 'Easy Z2', dot: 'bg-[#4cc38a]', value: zones.easy.label },
+        { label: 'Marathon', dot: 'bg-[#85858b]', value: zones.marathon.label },
+        { label: 'Threshold', dot: 'bg-[#7c93c3]', value: zones.threshold.label },
+        { label: 'Interval', dot: 'bg-[#d99b38]', value: zones.interval.label },
+        { label: 'Rep 400m', dot: 'bg-[#FF5A36]', value: zones.rep_400m },
+      ]
+    : [];
+
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 h-[calc(100vh-130px)] min-h-[580px]">
-      {/* Main Chat Column (8 cols on lg/xl) */}
-      <div className="flex flex-col rounded-3xl border border-white/[0.07] bg-[#131316] lg:col-span-8 overflow-hidden">
-        {/* Header + Synced Watch Context Strip */}
-        <div className="border-b border-white/[0.07] px-5 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FF5A36]/15 text-[#FF5A36]">
-                <Sparkles className="h-3.5 w-3.5" />
-              </div>
-              <div>
-                <h1 className="text-sm font-semibold text-[#F5F5F7]">
-                  AI Running Coach
-                </h1>
-                <p className="text-[11px] text-[#71717A]">
-                  Grounded in your PRs, Critical Speed, and synced watch metrics
-                </p>
-              </div>
+    <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-128px)] lg:min-h-[600px] lg:grid-cols-[minmax(0,1fr)_320px]">
+      {/* Main chat column */}
+      <section className="flex min-h-[520px] flex-col overflow-hidden rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] lg:h-full lg:min-h-0">
+        {/* Header */}
+        <header className="border-b border-[#ededed]/[0.08] px-4 py-4 sm:px-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h1 className="text-base font-medium text-[#ededed]">Running coach</h1>
+              <p className="mt-1 text-xs text-[#85858b]">
+                Uses your PRs, critical speed, and synced watch metrics
+              </p>
             </div>
 
-            <div className="flex items-center gap-2 font-mono text-[11px] text-[#71717A]">
-              <span className={`inline-flex items-center gap-1.5 ${garmlink.connected ? 'text-[#34C77B]' : 'text-[#71717A]'}`}>
-                <span className={`h-1.5 w-1.5 rounded-full ${garmlink.connected ? 'bg-[#34C77B]' : 'bg-[#52525B]'}`} />
-                {garmlink.connected ? 'Garmlink Live' : 'Not Synced'}
+            <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[#85858b]">
+              <span
+                className={`inline-flex items-center gap-2 ${
+                  garmlink.connected ? 'text-[#4cc38a]' : 'text-[#85858b]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    garmlink.connected ? 'bg-[#4cc38a]' : 'bg-[#85858b]'
+                  }`}
+                />
+                {garmlink.connected ? 'Live' : 'Not synced'}
               </span>
-              <span>·</span>
-              <span>{activities.length} runs</span>
+              <span className="border-l border-[#ededed]/[0.08] pl-3 tabular-nums">
+                {activities.length} {activities.length === 1 ? 'run' : 'runs'}
+              </span>
             </div>
           </div>
 
-          {/* Quick prompt pills */}
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {QUICK_PROMPTS.map((q) => (
+          {/* Quick prompts */}
+          <div className="mt-4 flex flex-wrap gap-2">
+            {QUICK_PROMPTS.map((prompt) => (
               <button
-                key={q}
+                key={prompt}
                 type="button"
                 disabled={sending}
-                onClick={() => onSendMessage(q)}
-                className="rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-1 text-[11px] text-slate-200 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-50"
+                onClick={() => onSendMessage(prompt)}
+                className="rk-focus rounded-lg border border-[#ededed]/[0.08] bg-[#232325] px-3 py-2 text-left text-xs text-[#a1a1a6] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#ededed]/[0.08] hover:text-[#ededed] active:scale-[0.98] disabled:opacity-50"
               >
-                {q}
+                {prompt}
               </button>
             ))}
           </div>
-        </div>
+        </header>
 
-        {/* Message Stream */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5" data-testid="coach-messages">
-          {messages.map((m) => (
-            <div
-              key={m.id}
-              className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
-            >
+        {/* Message stream */}
+        <div
+          className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6"
+          data-testid="coach-messages"
+        >
+          {messages.map((m, index) => {
+            const isUser = m.role === 'user';
+            const isLast = index === messages.length - 1;
+
+            return (
               <div
-                className={`max-w-[85%] rounded-2xl px-4 py-3 text-xs leading-relaxed shadow-sm ${
-                  m.role === 'user'
-                    ? 'bg-[#FF5A36] text-[#0A0A0B] font-medium'
-                    : m.error
-                      ? 'border border-[#FF453A]/40 bg-[#FF453A]/10 text-[#FF453A]'
-                      : 'border border-white/[0.07] bg-[#1A1A1F] text-slate-100'
-                }`}
+                key={m.id}
+                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
               >
-                {m.error && (
-                  <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-rose-100">
-                    <AlertCircle className="h-3.5 w-3.5 text-rose-400" />
-                    <span>Gemini Coach Error</span>
-                  </div>
-                )}
-                {m.role === 'user' ? (
-                  m.content
-                ) : (
-                  <ReactMarkdown
-                    components={{
-                      h1: ({ children }) => <h3 className="text-sm font-bold text-white mt-2 mb-1">{children}</h3>,
-                      h2: ({ children }) => <h4 className="text-xs font-bold text-slate-100 mt-2 mb-1 uppercase tracking-wide">{children}</h4>,
-                      h3: ({ children }) => <h5 className="text-xs font-bold text-[#FF8A70] mt-1.5 mb-0.5">{children}</h5>,
-                      p: ({ children }) => <p className="mt-1 leading-relaxed text-slate-200">{children}</p>,
-                      ul: ({ children }) => <ul className="my-1.5 ml-4 list-disc space-y-1 text-slate-200">{children}</ul>,
-                      ol: ({ children }) => <ol className="my-1.5 ml-4 list-decimal space-y-1 text-slate-200">{children}</ol>,
-                      li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-                      code: ({ children }) => (
-                        <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-[#FF8A70]">
-                          {children}
-                        </code>
-                      ),
-                      strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
-                    }}
-                  >
-                    {m.content}
-                  </ReactMarkdown>
-                )}
+                <div
+                  className={
+                    isUser
+                      ? 'max-w-[85%] rounded-xl border border-[#ededed]/[0.08] border-l-2 border-l-[#FF5A36] bg-[#232325] px-4 py-3 text-xs leading-relaxed text-[#ededed]'
+                      : m.error
+                        ? 'max-w-[85%] rounded-xl border border-[#e5484d]/30 bg-[#e5484d]/10 px-4 py-3 text-xs leading-relaxed text-[#ededed]'
+                        : `w-full max-w-[68ch] text-xs leading-relaxed text-[#ededed] ${
+                            !isLast ? 'border-b border-[#ededed]/[0.08] pb-4' : 'pb-1'
+                          }`
+                  }
+                >
+                  {m.error && (
+                    <div className="mb-2 flex items-center gap-2 font-medium text-[#ededed]">
+                      <AlertCircle
+                        className="h-4 w-4 shrink-0 text-[#e5484d]"
+                        strokeWidth={1.5}
+                      />
+                      <span>Coach request failed</span>
+                    </div>
+                  )}
 
-                {m.error && m.retryPrompt && (
-                  <div className="mt-3">
-                    <button
-                      type="button"
-                      disabled={sending}
-                      onClick={() => onSendMessage(m.retryPrompt!)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 disabled:opacity-50"
+                  {isUser ? (
+                    m.content
+                  ) : (
+                    <ReactMarkdown
+                      components={{
+                        h1: ({ children }) => (
+                          <h3 className="mt-3 mb-1 text-sm font-medium text-[#ededed]">
+                            {children}
+                          </h3>
+                        ),
+                        h2: ({ children }) => (
+                          <h4 className="mt-3 mb-1 text-xs font-medium text-[#ededed]">
+                            {children}
+                          </h4>
+                        ),
+                        h3: ({ children }) => (
+                          <h5 className="mt-2 mb-1 text-xs font-medium text-[#a1a1a6]">
+                            {children}
+                          </h5>
+                        ),
+                        p: ({ children }) => (
+                          <p className="mt-2 first:mt-0 leading-relaxed text-[#ededed]">
+                            {children}
+                          </p>
+                        ),
+                        ul: ({ children }) => (
+                          <ul className="my-2 ml-4 list-disc space-y-1 text-[#ededed]">
+                            {children}
+                          </ul>
+                        ),
+                        ol: ({ children }) => (
+                          <ol className="my-2 ml-4 list-decimal space-y-1 text-[#ededed]">
+                            {children}
+                          </ol>
+                        ),
+                        li: ({ children }) => (
+                          <li className="leading-relaxed tabular-nums">{children}</li>
+                        ),
+                        code: ({ children }) => (
+                          <code className="rounded border border-[#ededed]/[0.08] bg-[#232325] px-1 font-mono text-xs tabular-nums text-[#ededed]">
+                            {children}
+                          </code>
+                        ),
+                        strong: ({ children }) => (
+                          <strong className="font-medium text-[#ededed]">{children}</strong>
+                        ),
+                      }}
                     >
-                      <RotateCw className="h-3 w-3" />
-                      Retry Request
-                    </button>
-                  </div>
-                )}
+                      {m.content}
+                    </ReactMarkdown>
+                  )}
 
-                {m.tool_actions && m.tool_actions.length > 0 && (
-                  <div className="mt-3 space-y-1 border-t border-white/[0.07] pt-2.5">
-                    {m.tool_actions.map((act, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-400"
+                  {m.error && m.retryPrompt && (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => onSendMessage(m.retryPrompt!)}
+                        className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[#e5484d]/30 bg-[#232325] px-3 py-2 text-xs font-medium text-[#ededed] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#e5484d]/10 active:scale-[0.98] disabled:opacity-50"
                       >
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        <span>{act}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                        <RotateCw className="h-4 w-4" strokeWidth={1.5} />
+                        Retry request
+                      </button>
+                    </div>
+                  )}
+
+                  {m.tool_actions && m.tool_actions.length > 0 && (
+                    <div className="mt-3 space-y-2 border-t border-[#ededed]/[0.08] pt-3">
+                      {m.tool_actions.map((act, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center gap-2 text-xs text-[#4cc38a]"
+                        >
+                          <CheckCircle2
+                            className="h-4 w-4 shrink-0"
+                            strokeWidth={1.5}
+                          />
+                          <span>{act}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <span className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                  {m.timestamp}
+                </span>
               </div>
-              <span className="mt-1 px-1 font-mono text-[10px] text-slate-500">{m.timestamp}</span>
-            </div>
-          ))}
+            );
+          })}
 
           {sending && (
-            <div className="flex items-start">
-              <div className="inline-flex items-center gap-2 rounded-xl border border-white/[0.07] bg-[#0D0D10] px-4 py-3 text-xs text-slate-300">
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                Analyzing Garmin watch telemetry and formulating response…
+            <div className="flex items-start rk-fade-in">
+              <div className="inline-flex items-center gap-2 py-2 text-xs text-[#a1a1a6]">
+                <RefreshCw
+                  className="h-4 w-4 animate-spin text-[#a1a1a6]"
+                  strokeWidth={1.5}
+                />
+                <span>Reviewing watch data and preparing a reply</span>
               </div>
             </div>
           )}
           <div ref={bottomRef} />
         </div>
 
-        {/* Input Composer */}
+        {/* Composer */}
         <form
           onSubmit={handleSubmit}
-          className="flex items-end gap-2.5 border-t border-white/[0.07] bg-[#131316] px-4 py-3"
+          className="border-t border-[#ededed]/[0.08] bg-[#19191b] px-4 py-4 sm:px-6"
         >
-          <textarea
-            rows={draft.length > 90 ? 3 : 1}
-            aria-label="Ask AI Running Coach"
-            value={draft}
-            onChange={(e) => onChangeDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                const cleaned = draft.trim();
-                if (!cleaned || sending) return;
-                onChangeDraft('');
-                onSendMessage(cleaned);
-              }
-            }}
-            placeholder="Ask Coach to break down a run, adjust pace zones, or plan tomorrow…"
-            className="flex-1 resize-none rounded-2xl border border-white/[0.08] bg-[#1A1A1F] px-4 py-2.5 text-xs leading-relaxed text-[#F5F5F7] placeholder:text-[#52525B] focus:border-white/25 focus:outline-none max-h-36"
-          />
-          <button
-            type="submit"
-            disabled={sending || !draft.trim()}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#FF5A36] px-4 py-2.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90 disabled:opacity-40 whitespace-nowrap shrink-0"
-          >
-            <Send className="h-3.5 w-3.5" />
-            Send
-          </button>
+          <div className="flex items-end gap-3">
+            <textarea
+              rows={draft.length > 90 ? 3 : 1}
+              aria-label="Ask coach"
+              value={draft}
+              onChange={(e) => onChangeDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  sendDraft();
+                }
+              }}
+              placeholder="Ask coach"
+              className="rk-focus min-h-[40px] max-h-36 flex-1 resize-none rounded-lg border border-[#ededed]/[0.08] bg-[#232325] px-4 py-2 text-xs leading-5 text-[#ededed] placeholder:text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)]"
+            />
+            <button
+              type="submit"
+              disabled={sending || !draft.trim()}
+              className="rk-focus inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#FF5A36] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#FF5A36]/90 active:scale-[0.98] disabled:opacity-40"
+            >
+              <Send className="h-4 w-4" strokeWidth={1.5} />
+              Send
+            </button>
+          </div>
+          <div className="mt-2 hidden items-center gap-3 text-xs text-[#85858b] sm:flex">
+            <span className="inline-flex items-center gap-2">
+              <kbd className="rk-keycap">Enter</kbd>
+              <span>send</span>
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <kbd className="rk-keycap">Shift</kbd>
+              <kbd className="rk-keycap">Enter</kbd>
+              <span>new line</span>
+            </span>
+          </div>
         </form>
-      </div>
+      </section>
 
-      {/* Right Column (4 cols): Honest Athlete Context Sidebar */}
-      <div className="hidden lg:flex lg:col-span-4 flex-col gap-5 overflow-y-auto">
-        <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5">
-          <div className="mb-4 flex items-center justify-between border-b border-white/[0.07] pb-3">
-            <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">Athlete Context</h3>
-            <span className="font-mono text-[10px] text-[#71717A]">
-              {health?.source === 'garmlink_mcp' ? 'Garmlink' : 'Not Synced'}
+      {/* Context rail: stacked below chat on < lg, right column on lg+ */}
+      <aside className="flex flex-col gap-4 lg:min-h-0 lg:overflow-y-auto">
+        <div className="rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] p-5">
+          <div className="mb-3 flex items-center justify-between border-b border-[#ededed]/[0.08] pb-3">
+            <h2 className="text-xs font-medium text-[#ededed]">Athlete context</h2>
+            <span className="font-mono text-xs text-[#85858b]">
+              {health?.source === 'garmlink_mcp' ? 'Garmlink' : 'Not synced'}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-x-5 gap-y-5 text-xs">
-            <div className="col-span-2 flex items-baseline justify-between border-b border-white/[0.06] pb-4">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-4 text-xs">
+            <div className="col-span-2 flex items-baseline justify-between gap-2 border-b border-[#ededed]/[0.08] pb-4">
               <div>
-                <div className="text-[11px] text-[#71717A]">VO2 Max</div>
-                <div className="mt-1 font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
+                <div className="text-xs text-[#85858b]">VO2 max</div>
+                <div className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#ededed]">
                   {health?.vo2max ?? fitness?.vo2max ?? '—'}
                 </div>
               </div>
-              <div className="text-right text-[11px] text-[#71717A]">
+              <div className="text-right text-xs text-[#a1a1a6]">
                 {health?.training_status_phrase
-                  ? health.training_status_phrase.replace(/_\d+$/, '').replace(/_/g, ' ')
+                  ? formatStatusPhrase(health.training_status_phrase)
                   : '—'}
               </div>
             </div>
 
             <div>
-              <div className="text-[11px] text-[#71717A]">Body Battery</div>
-              <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F5F5F7]">
+              <div className="text-xs text-[#85858b]">Body battery</div>
+              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#ededed]">
                 {health?.body_battery != null ? `${health.body_battery}%` : '—'}
               </div>
             </div>
 
             <div>
-              <div className="text-[11px] text-[#71717A]">Sleep</div>
-              <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F5F5F7]">
-                {health?.sleep_time_fmt ?? (health?.sleep_hours != null ? `${health.sleep_hours}h` : '—')}
+              <div className="text-xs text-[#85858b]">Sleep</div>
+              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#ededed]">
+                {health?.sleep_time_fmt ??
+                  (health?.sleep_hours != null ? `${health.sleep_hours}h` : '—')}
               </div>
             </div>
 
             <div>
-              <div className="text-[11px] text-[#71717A]">Overnight HRV</div>
-              <div className={`mt-1 font-mono text-xl font-semibold tabular-nums ${isHrvLow ? 'text-[#F0A535]' : 'text-[#F5F5F7]'}`}>
-                {health?.hrv_last_night != null ? `${health.hrv_last_night} ms` : '—'}
+              <div className="text-xs text-[#85858b]">Overnight HRV</div>
+              <div
+                className={`mt-1 font-mono text-lg font-medium tabular-nums ${
+                  isHrvLow ? 'text-[#d99b38]' : 'text-[#ededed]'
+                }`}
+              >
+                {lastNightHrv != null ? `${lastNightHrv} ms` : '—'}
               </div>
-              <div className="text-[10px] text-[#52525B]">Base {baselineLow}–{baselineHigh} ms</div>
+              <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                {hrvBaseLow != null && hrvBaseHigh != null
+                  ? `Base ${hrvBaseLow}–${hrvBaseHigh} ms`
+                  : 'Baseline pending'}
+              </div>
             </div>
 
             <div>
-              <div className="text-[11px] text-[#71717A]">Resting HR</div>
-              <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F5F5F7]">
+              <div className="text-xs text-[#85858b]">Resting HR</div>
+              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#ededed]">
                 {health?.resting_hr != null ? `${health.resting_hr} bpm` : '—'}
               </div>
             </div>
           </div>
 
-          {isHrvLow && (
-            <div className="mt-4 border-l-2 border-[#F0A535] pl-3 text-[11.5px] leading-relaxed text-[#D4D4D8]">
-              Overnight HRV ({health?.hrv_last_night} ms) is {hrvDropMs} ms below baseline. Favor easy Zone 2 aerobic running today.
+          {isHrvLow && lastNightHrv != null && (
+            <div className="mt-4 border-l-2 border-[#d99b38] pl-3 text-xs leading-relaxed text-[#a1a1a6]">
+              Overnight HRV (
+              <span className="font-mono tabular-nums text-[#ededed]">
+                {lastNightHrv} ms
+              </span>
+              ) is{' '}
+              {hrvDropMs > 0 ? (
+                <>
+                  <span className="font-mono tabular-nums text-[#ededed]">
+                    {hrvDropMs} ms
+                  </span>{' '}
+                  below {hrvDropRef}
+                </>
+              ) : (
+                <>below {hrvDropRef}</>
+              )}
+              . Favor easy Zone 2 running today.
             </div>
           )}
         </div>
 
-        {/* VDOT Pace Zones Quick Reference */}
+        {/* Pace zones */}
         {zones && (
-          <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">Pace Zones</h3>
-              <span className="font-mono text-[11px] text-[#A1A1AA]">
+          <div className="rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] p-5">
+            <div className="mb-3 flex items-center justify-between border-b border-[#ededed]/[0.08] pb-3">
+              <h2 className="text-xs font-medium text-[#ededed]">Pace zones</h2>
+              <span className="font-mono text-xs tabular-nums text-[#85858b]">
                 VDOT {fitness?.vo2max ?? '—'}
               </span>
             </div>
 
-            <div className="divide-y divide-white/[0.06] text-xs">
-              <div className="flex justify-between py-2.5">
-                <span className="text-[#34C77B]">Easy Z2</span>
-                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.easy.label}</span>
-              </div>
-              <div className="flex justify-between py-2.5">
-                <span className="text-[#A1A1AA]">Marathon</span>
-                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.marathon.label}</span>
-              </div>
-              <div className="flex justify-between py-2.5">
-                <span className="text-[#7C93C3]">Threshold</span>
-                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.threshold.label}</span>
-              </div>
-              <div className="flex justify-between py-2.5">
-                <span className="text-[#F0A535]">Interval</span>
-                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.interval.label}</span>
-              </div>
-              <div className="flex justify-between py-2.5">
-                <span className="text-[#FF5A36]">Rep 400m</span>
-                <span className="font-mono tabular-nums text-[#F5F5F7]">{zones.rep_400m}</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Verified PR Targets */}
-        {efforts.length > 0 && (
-          <div className="rounded-3xl border border-white/[0.07] bg-[#131316] p-5">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">Personal Records</h3>
-              <Trophy className="h-3.5 w-3.5 text-[#F0A535]" />
-            </div>
-            <div className="divide-y divide-white/[0.06] text-xs">
-              {efforts.map((e) => (
-                <div key={e.id} className="flex items-center justify-between py-2">
-                  <span className="text-[#A1A1AA]">{e.label}</span>
-                  <span className="font-mono font-semibold tabular-nums text-[#F5F5F7]">
-                    {Math.floor(e.time_s / 60)}:{(e.time_s % 60).toFixed(1).padStart(4, '0')}
+            <div className="divide-y divide-[#ededed]/[0.08] text-xs">
+              {zoneRows.map((row) => (
+                <div
+                  key={row.label}
+                  className="flex items-center justify-between py-2"
+                >
+                  <span className="flex items-center gap-2 text-[#a1a1a6]">
+                    <span className={`h-1.5 w-1.5 rounded-full ${row.dot}`} />
+                    {row.label}
+                  </span>
+                  <span className="font-mono tabular-nums text-[#ededed]">
+                    {row.value}
                   </span>
                 </div>
               ))}
             </div>
           </div>
         )}
-      </div>
+
+        {/* Personal records */}
+        {efforts.length > 0 && (
+          <div className="rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] p-5">
+            <div className="mb-3 flex items-center justify-between border-b border-[#ededed]/[0.08] pb-3">
+              <h2 className="text-xs font-medium text-[#ededed]">Personal records</h2>
+              <span className="font-mono text-xs tabular-nums text-[#85858b]">
+                {efforts.length}
+              </span>
+            </div>
+            <div className="divide-y divide-[#ededed]/[0.08] text-xs">
+              {efforts.map((e) => (
+                <div key={e.id} className="flex items-center justify-between py-2">
+                  <span className="text-[#a1a1a6]">{e.label}</span>
+                  <span className="font-mono font-medium tabular-nums text-[#ededed]">
+                    {formatEffortTime(e.time_s)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </aside>
     </div>
   );
 }

@@ -7,8 +7,6 @@ import {
   Moon,
   RefreshCw,
   Search,
-  Sparkles,
-  Trophy,
   Upload,
   Watch,
 } from 'lucide-react';
@@ -110,6 +108,8 @@ type SubTab = 'today' | 'runs' | 'health' | 'fitness';
 type RunFilter = 'all' | 'hard' | 'easy' | 'short';
 type UnitSystem = 'us' | 'metric';
 
+const ACRONYMS = new Set(['acwr', 'hrv', 'rhr', 'vo2', 'ftp', 'lthr', 'spo2', 'hr', 'pr', 'rem']);
+
 function get30DayCalendar(endDateStr: string): string[] {
   const dates: string[] = [];
   const parts = endDateStr.split('-').map(Number);
@@ -122,13 +122,386 @@ function get30DayCalendar(endDateStr: string): string[] {
   return dates;
 }
 
+function formatShortDate(iso: string | null | undefined, includeYear = false): string {
+  if (!iso) return '—';
+  const d = new Date(`${iso}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(includeYear ? { year: 'numeric' } : {}),
+  });
+}
+
 function prettyPhrase(s: string | null | undefined): string {
   if (!s) return '—';
-  return s
+  const words = s
     .replace(/_\d+$/, '')
     .replace(/_/g, ' ')
+    .trim()
     .toLowerCase()
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+    .split(/\s+/);
+  return words
+    .map((word, idx) => {
+      if (ACRONYMS.has(word)) return word.toUpperCase();
+      if (idx === 0) return word.charAt(0).toUpperCase() + word.slice(1);
+      return word;
+    })
+    .join(' ');
+}
+
+function vo2StatusColor(phrase: string | null | undefined): string {
+  if (!phrase) return 'text-ink-muted';
+  if (/superior|productive|peaking|improving|excellent/i.test(phrase)) return 'text-sage';
+  if (/overreaching|strained|detraining|poor/i.test(phrase)) return 'text-ink';
+  if (/unproductive|fatigued|caution/i.test(phrase)) return 'text-amber';
+  return 'text-ink-secondary';
+}
+
+function computeNiceTicks(minVal: number, maxVal: number, targetCount = 4): number[] {
+  const span = Math.max(10, maxVal - minVal);
+  const rawStep = span / Math.max(1, targetCount);
+  const step = rawStep <= 5 ? 5 : rawStep <= 10 ? 10 : rawStep <= 15 ? 15 : rawStep <= 20 ? 20 : 25;
+  const start = Math.ceil(minVal / step) * step;
+  const ticks: number[] = [];
+  for (let v = start; v <= maxVal; v += step) {
+    ticks.push(v);
+  }
+  return ticks;
+}
+
+interface HrvTrendChartProps {
+  calendarDates: string[];
+  healthHistory: HealthDetailRecord[];
+  selectedDate: string;
+  onSelectDate: (date: string) => void;
+  baselineLow: number | null;
+  baselineHigh: number | null;
+  hasHrvBaseline: boolean;
+}
+
+function HrvTrendChart({
+  calendarDates,
+  healthHistory,
+  selectedDate,
+  onSelectDate,
+  baselineLow,
+  baselineHigh,
+  hasHrvBaseline,
+}: HrvTrendChartProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [chartWidth, setChartWidth] = useState(720);
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      const next = Math.max(280, Math.round(el.clientWidth));
+      setChartWidth(next);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const recordsByDate = useMemo(() => {
+    const map = new Map<string, HealthDetailRecord>();
+    for (const h of healthHistory) map.set(h.date, h);
+    return map;
+  }, [healthHistory]);
+
+  const svgH = 280;
+  const padL = 40;
+  const padR = 16;
+  const padT = 20;
+  const padB = 34;
+  const plotW = Math.max(100, chartWidth - padL - padR);
+  const plotH = svgH - padT - padB;
+
+  const vals = calendarDates
+    .map((d) => recordsByDate.get(d)?.hrv_last_night)
+    .filter((v): v is number => v != null);
+
+  const rawMin = Math.min(
+    ...(baselineLow != null ? [baselineLow - 10] : [35]),
+    ...(vals.length ? vals.map((v) => v - 6) : [35])
+  );
+  const rawMax = Math.max(
+    ...(baselineHigh != null ? [baselineHigh + 10] : [80]),
+    ...(vals.length ? vals.map((v) => v + 6) : [80])
+  );
+  const yMin = Math.max(10, Math.floor(rawMin / 5) * 5);
+  const yMax = Math.ceil(rawMax / 5) * 5;
+  const yTicks = computeNiceTicks(yMin, yMax, 4);
+
+  const getY = (v: number) => padT + plotH - ((v - yMin) / Math.max(1, yMax - yMin)) * plotH;
+  const getX = (i: number) => padL + (i / Math.max(1, calendarDates.length - 1)) * plotW;
+
+  const segments: Array<Array<{ x: number; y: number }>> = [];
+  let cur: Array<{ x: number; y: number }> = [];
+  calendarDates.forEach((d, i) => {
+    const v = recordsByDate.get(d)?.hrv_last_night;
+    if (v != null) cur.push({ x: getX(i), y: getY(v) });
+    else if (cur.length) {
+      segments.push(cur);
+      cur = [];
+    }
+  });
+  if (cur.length) segments.push(cur);
+
+  const labelStep = chartWidth < 460 ? 14 : 7;
+  const xTickIndices = calendarDates
+    .map((_, i) => i)
+    .filter((i) => i % labelStep === 0 || i === calendarDates.length - 1)
+    .filter((i, idx, arr) => idx === arr.length - 1 || arr[arr.length - 1] - i >= 4);
+
+  const handlePointerMove = (e: React.PointerEvent<SVGRectElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = e.clientX - rect.left;
+    const ratio = Math.max(0, Math.min(1, relX / Math.max(1, rect.width)));
+    const idx = Math.round(ratio * (calendarDates.length - 1));
+    setActiveIdx(idx);
+  };
+
+  const activeDate = activeIdx != null ? calendarDates[activeIdx] : null;
+  const activeRec = activeDate ? recordsByDate.get(activeDate) : undefined;
+  const activeVal = activeRec?.hrv_last_night ?? null;
+  const activeX = activeIdx != null ? getX(activeIdx) : 0;
+  const activeStatus =
+    activeVal == null
+      ? 'No reading'
+      : baselineLow != null && activeVal < baselineLow
+        ? 'Below baseline'
+        : baselineHigh != null && activeVal > baselineHigh
+          ? 'Above baseline'
+          : hasHrvBaseline
+            ? 'In baseline'
+            : 'Recorded';
+
+  const activeStatusTone =
+    activeVal == null
+      ? 'text-ink-muted'
+      : baselineLow != null && activeVal < baselineLow
+        ? 'text-amber'
+        : 'text-sage';
+
+  const tooltipLeftPct = (activeX / Math.max(1, chartWidth)) * 100;
+  const flipTooltipLeft = tooltipLeftPct > 65;
+
+  return (
+    <div className="rounded-2xl border border-hairline bg-surface p-4 sm:p-5">
+      <div ref={containerRef} className="relative h-[280px] w-full select-none">
+        <svg
+          width={chartWidth}
+          height={svgH}
+          viewBox={`0 0 ${chartWidth} ${svgH}`}
+          className="block h-[280px] w-full overflow-visible"
+          role="img"
+          aria-label="30-day overnight HRV trend chart"
+        >
+          {/* Y-axis gridlines and true 12px labels */}
+          {yTicks.map((tick) => (
+            <g key={tick}>
+              <line
+                x1={padL}
+                y1={getY(tick)}
+                x2={chartWidth - padR}
+                y2={getY(tick)}
+                stroke="rgba(237, 237, 237, 0.08)"
+              />
+              <text
+                x={padL - 10}
+                y={getY(tick) + 4}
+                textAnchor="end"
+                fill="#85858b"
+                fontSize="12"
+                fontFamily="JetBrains Mono, SF Mono, Menlo, monospace"
+              >
+                {tick}
+              </text>
+            </g>
+          ))}
+
+          {/* Personal baseline band */}
+          {hasHrvBaseline && (
+            <g>
+              <rect
+                x={padL}
+                y={getY(baselineHigh!)}
+                width={plotW}
+                height={Math.max(2, getY(baselineLow!) - getY(baselineHigh!))}
+                fill="#4cc38a"
+                fillOpacity="0.1"
+              />
+              <line
+                x1={padL}
+                y1={getY(baselineHigh!)}
+                x2={chartWidth - padR}
+                y2={getY(baselineHigh!)}
+                stroke="#4cc38a"
+                strokeOpacity="0.25"
+                strokeDasharray="3 4"
+              />
+              <line
+                x1={padL}
+                y1={getY(baselineLow!)}
+                x2={chartWidth - padR}
+                y2={getY(baselineLow!)}
+                stroke="#4cc38a"
+                strokeOpacity="0.25"
+                strokeDasharray="3 4"
+              />
+            </g>
+          )}
+
+          {/* Pointer / focus crosshair */}
+          {activeIdx != null && (
+            <line
+              x1={activeX}
+              y1={padT}
+              x2={activeX}
+              y2={padT + plotH}
+              stroke="rgba(237, 237, 237, 0.28)"
+              strokeDasharray="3 3"
+            />
+          )}
+
+          {/* Gap-segmented HRV trend line */}
+          {segments.map((seg, idx) =>
+            seg.length >= 2 ? (
+              <polyline
+                key={idx}
+                fill="none"
+                stroke="#4cc38a"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={seg.map((p) => `${p.x},${p.y}`).join(' ')}
+              />
+            ) : null
+          )}
+
+          {/* Invisible pointer capture layer over plot area */}
+          <rect
+            x={padL}
+            y={padT}
+            width={plotW}
+            height={plotH}
+            fill="transparent"
+            onPointerMove={handlePointerMove}
+            onPointerLeave={() => setActiveIdx(null)}
+            onClick={() => {
+              if (activeDate) onSelectDate(activeDate);
+            }}
+            className="cursor-crosshair"
+          />
+
+          {/* Interactive data points (keyboard focusable) */}
+          {calendarDates.map((d, i) => {
+            const rec = recordsByDate.get(d);
+            const v = rec?.hrv_last_night;
+            if (v == null) return null;
+            const isLow = baselineLow != null && v < baselineLow;
+            const isSelected = d === selectedDate;
+            const isActive = i === activeIdx;
+            const labelDate = formatShortDate(d);
+            const ariaStatus = isLow ? ', below baseline' : hasHrvBaseline ? ', within baseline' : '';
+            const rhrPart = rec?.resting_hr != null ? `, resting heart rate ${rec.resting_hr} bpm` : '';
+
+            return (
+              <g
+                key={d}
+                role="button"
+                tabIndex={0}
+                aria-label={`${labelDate}: ${v} ms${ariaStatus}${rhrPart}`}
+                onClick={() => onSelectDate(d)}
+                onFocus={() => setActiveIdx(i)}
+                onBlur={() => setActiveIdx((prev) => (prev === i ? null : prev))}
+                onPointerEnter={() => setActiveIdx(i)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectDate(d);
+                  }
+                }}
+                className="cursor-pointer outline-none focus-visible:outline-none"
+              >
+                <circle cx={getX(i)} cy={getY(v)} r={12} fill="transparent" />
+                {isActive && (
+                  <circle
+                    cx={getX(i)}
+                    cy={getY(v)}
+                    r={9}
+                    fill="none"
+                    stroke="#FF5A36"
+                    strokeOpacity="0.85"
+                    strokeWidth="1.5"
+                  />
+                )}
+                <circle
+                  cx={getX(i)}
+                  cy={getY(v)}
+                  r={isSelected || isActive ? 5 : isLow ? 4 : 3}
+                  fill={isLow ? '#d99b38' : '#4cc38a'}
+                  stroke="#19191b"
+                  strokeWidth="1.5"
+                />
+              </g>
+            );
+          })}
+
+          {/* Weekly X-axis labels at true 12px */}
+          {xTickIndices.map((i) => {
+            const d = calendarDates[i];
+            const anchor = i === 0 ? 'start' : i === calendarDates.length - 1 ? 'end' : 'middle';
+            return (
+              <text
+                key={d}
+                x={getX(i)}
+                y={svgH - 8}
+                textAnchor={anchor}
+                fill="#85858b"
+                fontSize="12"
+                fontFamily="JetBrains Mono, SF Mono, Menlo, monospace"
+              >
+                {formatShortDate(d)}
+              </text>
+            );
+          })}
+        </svg>
+
+        {/* Pointer / keyboard focus tooltip */}
+        {activeIdx != null && activeDate && (
+          <div
+            className="pointer-events-none absolute top-2 z-20 min-w-[148px] rounded-lg border border-hairline bg-[#232325] px-3 py-2 text-xs text-ink shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+            style={
+              flipTooltipLeft
+                ? { right: `${Math.max(2, 100 - tooltipLeftPct + 2)}%` }
+                : { left: `${Math.min(72, Math.max(2, tooltipLeftPct + 2))}%` }
+            }
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-medium text-ink">{formatShortDate(activeDate)}</span>
+              {activeRec?.resting_hr != null && (
+                <span className="font-mono tabular-nums text-ink-secondary">
+                  RHR {activeRec.resting_hr}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex items-baseline justify-between gap-3">
+              <span className="font-mono text-sm font-medium tabular-nums text-ink">
+                {activeVal != null ? `${activeVal} ms` : '—'}
+              </span>
+              <span className={activeStatusTone}>{activeStatus}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function WatchSyncView({
@@ -152,9 +525,12 @@ export function WatchSyncView({
   onNotify,
 }: WatchSyncViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [subTab, setSubTab] = useState<SubTab>('today');
   const [unitSystem, setUnitSystem] = useState<UnitSystem>('us');
-  const [selectedDate, setSelectedDate] = useState<string>(() => health?.date ?? new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState<string>(
+    () => health?.date ?? new Date().toISOString().slice(0, 10)
+  );
   const [bridgeHistory, setHealthHistory] = useState<HealthDetailRecord[]>([]);
   const [selectedRun, setSelectedRun] = useState<WatchActivity | null>(null);
   const [runFilter, setRunFilter] = useState<RunFilter>('all');
@@ -180,6 +556,26 @@ export function WatchSyncView({
   useEffect(() => {
     if (health?.date) setSelectedDate(health.date);
   }, [health?.date]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (subTab !== 'runs' || selectedRun || e.key !== '/') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [subTab, selectedRun]);
 
   useEffect(() => {
     if (garmlink.sync_source !== 'local_bridge') {
@@ -279,7 +675,6 @@ export function WatchSyncView({
       ? liveHealthHistory.map((night) => {
           const isSnapshotDay = snapshotRecord?.date === night.date;
           const measured = Object.fromEntries(Object.entries(night).filter(([, v]) => v !== null));
-          // Only attach snapshot-level metrics (VO2max, load targets, BB, ACWR) to the snapshot day itself.
           return {
             date: night.date,
             vo2max: isSnapshotDay ? (snapshotRecord?.vo2max ?? null) : null,
@@ -347,12 +742,12 @@ export function WatchSyncView({
       const imported = parseWatchActivityFile(text, file.name);
       onImportActivity(imported);
       onNotify(
-        `Imported "${imported.name}" (${(imported.distance_m / 1609.344).toFixed(2)} mi).`,
+        `Imported "${imported.name}" (${(imported.distance_m / 1609.344).toFixed(2)} mi)`,
         'success'
       );
       setSelectedRun(imported);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not read that activity file.', 'error');
+      onNotify(err instanceof Error ? err.message : 'Could not read that activity file', 'error');
     }
   };
 
@@ -383,13 +778,11 @@ export function WatchSyncView({
     return unitSystem === 'metric' ? `+${Math.round(gainFt * 0.3048)} m` : `+${Math.round(gainFt)} ft`;
   };
 
-  // Keep the Runs tab focused on running activities (exclude 0-distance strength workouts etc.)
   const runningActivities = useMemo(
     () => activities.filter((a) => isRunningActivityType(a.activity_type)),
     [activities]
   );
 
-  // Precompute run debrief metadata for snappy filters and row verdict labels
   const analyzedRuns = useMemo(
     () =>
       runningActivities.map((a) => ({
@@ -403,7 +796,13 @@ export function WatchSyncView({
     const q = runQuery.trim().toLowerCase();
     return analyzedRuns.filter(({ activity, debrief }) => {
       if (runFilter !== 'all' && debrief.filterGroup !== runFilter) return false;
-      if (q && !activity.name.toLowerCase().includes(q) && !activity.date.includes(q) && !debrief.categoryLabel.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !activity.name.toLowerCase().includes(q) &&
+        !activity.date.includes(q) &&
+        !formatShortDate(activity.date).toLowerCase().includes(q) &&
+        !debrief.categoryLabel.toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -443,44 +842,60 @@ export function WatchSyncView({
     activeRecord?.training_balance_feedback === 'AEROBIC_LOW_SHORTAGE' ||
     (lowAerobic != null && lowMin != null && lowAerobic < lowMin);
 
+  const hasReadiness = health?.readiness?.score != null;
   const hasAnyData = Boolean(health || activities.length > 0);
+  const hasLoadData = lowAerobic != null || highAerobic != null || anaerobic != null;
 
-  // Calm editorial daily headline
   const heroHeadline = !health
-    ? 'Your running journal, stripped of noise.'
+    ? 'Your running journal, stripped of noise'
     : isHrvLow
-      ? 'Keep today easy and let recovery catch up.'
+      ? 'Keep today easy and let recovery catch up'
       : (health.body_battery ?? 50) >= 75 && (health.sleep_score ?? 75) >= 75
-        ? 'Recovered and ready to press.'
+        ? 'Recovered and ready to press'
         : isLowShortage
-          ? 'Steady aerobic miles pay off most today.'
-          : 'Balanced load. Stay consistent.';
+          ? 'Steady aerobic miles pay off most today'
+          : 'Balanced load — stay consistent';
 
   const heroSub = !health
-    ? 'Connect Garmin Connect or try sample data to explore clickable run debriefs, health trends, and pace predictions.'
+    ? 'Connect Garmin or try sample data to explore run debriefs, health trends, and pace predictions'
     : isHrvLow
       ? `Overnight HRV is ${activeRecord?.hrv_last_night} ms (${hrvDropMs} ms below your ${
           hasHrvBaseline ? `${baselineLow}–${baselineHigh}` : baselineLow
-        } ms baseline). Favor Zone 2 or rest.`
-      : `Snapshot from ${activeRecord?.date ?? health.date}${
+        } ms baseline) — favor Zone 2 or rest`
+      : `Snapshot from ${formatShortDate(activeRecord?.date ?? health.date, true)}${
           runningActivities.length > 0 ? ` · ${runningActivities.length} runs synced` : ''
-        }${isDemoMode ? ' · Sample preview' : ''}.`;
+        }${isDemoMode ? ' · Sample preview' : ''}`;
 
   const navTabs: Array<{ id: SubTab; label: string }> = [
     { id: 'today', label: 'Today' },
     { id: 'runs', label: `Runs${runningActivities.length > 0 ? ` · ${runningActivities.length}` : ''}` },
     { id: 'health', label: 'Health' },
-    { id: 'fitness', label: 'Fitness & Gear' },
+    { id: 'fitness', label: 'Fitness & gear' },
   ];
 
-  // Shared clean clickable run row
-  const renderRunRow = ({ activity, debrief }: { activity: WatchActivity; debrief: ReturnType<typeof analyzeRun> }) => {
+  const renderRunColumnsHeader = () => (
+    <div className="hidden grid-cols-[minmax(0,1fr)_104px_96px_64px_20px] gap-4 border-b border-hairline pb-2 text-xs text-ink-muted sm:grid">
+      <span>Run</span>
+      <span className="text-right">Distance</span>
+      <span className="text-right">Pace</span>
+      <span className="text-right">Score</span>
+      <span aria-hidden="true" />
+    </div>
+  );
+
+  const renderRunRow = ({
+    activity,
+    debrief,
+  }: {
+    activity: WatchActivity;
+    debrief: ReturnType<typeof analyzeRun>;
+  }) => {
     const verdictDot =
       debrief.verdict === 'Strong' || debrief.verdict === 'Easy Win'
-        ? '#34C77B'
+        ? '#4cc38a'
         : debrief.verdict === 'Push Carefully'
-          ? '#F0A535'
-          : '#A1A1AA';
+          ? '#d99b38'
+          : '#85858b';
 
     return (
       <button
@@ -488,61 +903,178 @@ export function WatchSyncView({
         type="button"
         onClick={() => setSelectedRun(activity)}
         data-testid={`run-row-${activity.id}`}
-        className="group flex w-full items-center justify-between gap-4 py-4 px-2 -mx-2 rounded-xl text-left transition-colors hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#FF5A36]"
+        className="rk-focus group -mx-2 grid w-[calc(100%+16px)] grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-lg px-2 py-4 text-left transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface active:scale-[0.99] sm:grid-cols-[minmax(0,1fr)_104px_96px_64px_20px]"
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-            <span className="truncate text-[14.5px] font-semibold tracking-tight text-[#F5F5F7] group-hover:text-white">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="truncate text-sm font-medium text-ink group-hover:text-[#ededed]">
               {activity.name}
             </span>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#A1A1AA]">
+            <span className="inline-flex items-center gap-2 text-xs text-ink-muted">
               <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: verdictDot }} />
               {debrief.categoryLabel}
             </span>
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#71717A] tabular-nums">
-            <span>{activity.date}</span>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-ink-muted">
+            <span>{formatShortDate(activity.date)}</span>
             <span>·</span>
-            <span>{formatTime(activity.duration_s)}</span>
+            <span className="font-mono">{formatTime(activity.duration_s)}</span>
             {activity.avg_hr != null && (
               <>
                 <span>·</span>
-                <span>{activity.avg_hr} bpm</span>
+                <span className="font-mono">{activity.avg_hr} bpm</span>
               </>
             )}
             {activity.elevation_gain_ft > 0 && (
               <>
                 <span>·</span>
-                <span>{formatElev(activity.elevation_gain_ft)}</span>
+                <span className="font-mono">{formatElev(activity.elevation_gain_ft)}</span>
               </>
             )}
             {activity.avg_cadence != null && (
               <>
                 <span>·</span>
-                <span className="hidden sm:inline">{activity.avg_cadence} spm</span>
+                <span className="hidden font-mono sm:inline">{activity.avg_cadence} spm</span>
               </>
             )}
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-4">
-          <div className="text-right">
-            <div className="font-mono text-[15px] font-semibold tabular-nums text-[#F5F5F7]">
-              {formatDist(activity.distance_m)}
-            </div>
-            <div className="font-mono text-xs tabular-nums text-[#A1A1AA]">
+        {/* Mobile compact distance + pace */}
+        <div className="flex shrink-0 items-center gap-3 sm:hidden">
+          <div className="text-right font-mono tabular-nums">
+            <div className="text-sm font-medium text-ink">{formatDist(activity.distance_m)}</div>
+            <div className="text-xs text-ink-secondary">
               {formatPaceUnit(activity.duration_s, activity.distance_m)}
             </div>
           </div>
-          <div className="hidden sm:flex flex-col items-end w-10">
-            <span className="font-mono text-xs font-semibold tabular-nums text-[#D4D4D8]">
-              {debrief.score}
-            </span>
-            <span className="text-[10px] text-[#52525B]">score</span>
-          </div>
-          <ChevronRight className="h-4 w-4 text-[#52525B] transition-transform group-hover:translate-x-0.5 group-hover:text-[#F5F5F7]" />
+          <ChevronRight
+            className="h-4 w-4 text-ink-muted transition-transform duration-150 ease-[var(--ease-rk)] group-hover:translate-x-0.5 group-hover:text-ink"
+            strokeWidth={1.5}
+          />
         </div>
+
+        {/* Desktop aligned Distance / Pace / Score / Chevron */}
+        <span className="hidden text-right font-mono text-sm font-medium tabular-nums text-ink sm:block">
+          {formatDist(activity.distance_m)}
+        </span>
+        <span className="hidden text-right font-mono text-sm tabular-nums text-ink-secondary sm:block">
+          {formatPaceUnit(activity.duration_s, activity.distance_m)}
+        </span>
+        <span className="hidden text-right font-mono text-sm tabular-nums text-ink-secondary sm:block">
+          {debrief.score}
+        </span>
+        <ChevronRight
+          className="hidden h-4 w-4 text-ink-muted transition-transform duration-150 ease-[var(--ease-rk)] group-hover:translate-x-0.5 group-hover:text-ink sm:block"
+          strokeWidth={1.5}
+        />
       </button>
+    );
+  };
+
+  const renderLoadBars = () => {
+    const pathways = [
+      {
+        label: 'Low aerobic',
+        value: lowAerobic ?? 0,
+        min: lowMin,
+        max: lowMax,
+        status: lowMin == null ? 'Logged' : (lowAerobic ?? 0) < lowMin ? 'Below target' : 'In range',
+        barClass: lowMin == null ? 'bg-ink-secondary' : (lowAerobic ?? 0) < lowMin ? 'bg-amber' : 'bg-sage',
+      },
+      {
+        label: 'High aerobic',
+        value: highAerobic ?? 0,
+        min: highMin,
+        max: highMax,
+        status:
+          highMin == null || highMax == null
+            ? 'Logged'
+            : (highAerobic ?? 0) > highMax
+              ? 'Above target'
+              : (highAerobic ?? 0) < highMin
+                ? 'Low'
+                : 'In range',
+        barClass:
+          highMin == null || highMax == null
+            ? 'bg-ink-secondary'
+            : (highAerobic ?? 0) > highMax
+              ? 'bg-accent'
+              : (highAerobic ?? 0) < highMin
+                ? 'bg-amber'
+                : 'bg-sage',
+      },
+      {
+        label: 'Anaerobic',
+        value: anaerobic ?? 0,
+        min: anaMin,
+        max: anaMax,
+        status:
+          anaMin == null || anaMax == null
+            ? 'Logged'
+            : (anaerobic ?? 0) > anaMax
+              ? 'High'
+              : (anaerobic ?? 0) < anaMin
+                ? 'Low'
+                : 'In range',
+        barClass:
+          anaMin == null || anaMax == null
+            ? 'bg-ink-secondary'
+            : (anaerobic ?? 0) > anaMax
+              ? 'bg-accent'
+              : (anaerobic ?? 0) < anaMin
+                ? 'bg-amber'
+                : 'bg-sage',
+      },
+    ];
+
+    return (
+      <div className="grid grid-cols-1 gap-x-8 gap-y-5 md:grid-cols-3">
+        {pathways.map((b) => {
+          const scaleMax = Math.max(1, b.max ?? 0, b.value);
+          const fillRatio = Math.max(0, Math.min(1, b.value / scaleMax));
+          const minTickPct = b.min != null ? Math.max(0, Math.min(100, (b.min / scaleMax) * 100)) : null;
+
+          return (
+            <div key={b.label}>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="font-medium text-ink">{b.label}</span>
+                <span className="text-ink-muted">{b.status}</span>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-2xl font-medium tabular-nums text-ink">
+                  {Math.round(b.value)}
+                </span>
+                {b.min != null && b.max != null && (
+                  <span className="font-mono text-xs tabular-nums text-ink-muted">
+                    / {b.min}–{b.max}
+                  </span>
+                )}
+              </div>
+              <div className="relative mt-3 h-1 w-full">
+                <div className="h-full w-full overflow-hidden rounded bg-[rgba(237,237,237,0.08)]">
+                  <div
+                    className={`h-full w-full origin-left rounded transition-transform duration-300 ease-[var(--ease-rk)] ${b.barClass}`}
+                    style={{ transform: `scaleX(${fillRatio})` }}
+                  />
+                </div>
+                {minTickPct != null && (
+                  <span
+                    className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#ededed]/60"
+                    style={{ left: `${minTickPct}%` }}
+                    title={`Min target: ${b.min}`}
+                  />
+                )}
+              </div>
+              {b.min != null && (
+                <div className="mt-2 font-mono text-xs tabular-nums text-ink-muted">
+                  Min target {b.min}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     );
   };
 
@@ -570,8 +1102,19 @@ export function WatchSyncView({
     [health?.date]
   );
 
+  const batteryNote =
+    activeRecord?.body_battery != null
+      ? `Body battery ${activeRecord.body_battery} / 100${
+          activeRecord.bb_charged != null && activeRecord.bb_drained != null
+            ? ` · +${activeRecord.bb_charged} charged · −${activeRecord.bb_drained} drained`
+            : activeRecord.bb_at_wake != null
+              ? ` · Wake ${activeRecord.bb_at_wake}`
+              : ''
+        }`
+      : null;
+
   return (
-    <div className="space-y-8">
+    <div className="rk-rise-in space-y-8">
       <input
         ref={fileInputRef}
         type="file"
@@ -581,23 +1124,23 @@ export function WatchSyncView({
         aria-label="Import watch activity file"
       />
 
-      {/* ── Editorial Hero Header (No duplicate command bars) ── */}
+      {/* Header */}
       <header className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
         <div className="max-w-2xl">
-          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#71717A]">
-            <span>{isDemoMode ? 'Sample Athlete Preview' : 'Daily Brief'}</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+            <span className="font-medium">{isDemoMode ? 'Sample athlete preview' : 'Daily brief'}</span>
             {health?.date && (
               <>
-                <span className="text-white/20">·</span>
-                <span className="font-mono font-normal tracking-normal normal-case">{health.date}</span>
+                <span>·</span>
+                <span className="font-mono tabular-nums">{formatShortDate(health.date, true)}</span>
               </>
             )}
             {garmlink.connected && !isDemoMode && (
               <>
-                <span className="text-white/20">·</span>
+                <span>·</span>
                 <span
-                  className={`normal-case tracking-normal font-medium ${
-                    garmlink.sync_source === 'garmlink_live' ? 'text-[#34C77B]' : 'text-[#F0A535]'
+                  className={`font-medium ${
+                    garmlink.sync_source === 'garmlink_live' ? 'text-sage' : 'text-amber'
                   }`}
                 >
                   {garmlink.sync_source === 'garmlink_live' ? 'Garmlink live' : 'Local cache'}
@@ -606,7 +1149,7 @@ export function WatchSyncView({
                   <button
                     type="button"
                     onClick={onDisconnectGarmlink}
-                    className="ml-1 text-[#71717A] normal-case tracking-normal font-normal underline decoration-white/20 underline-offset-2 transition-colors hover:text-[#F5F5F7]"
+                    className="rk-focus ml-1 rounded text-ink-muted underline decoration-[rgba(237,237,237,0.2)] underline-offset-2 transition-colors duration-150 ease-[var(--ease-rk)] hover:text-ink"
                   >
                     Disconnect
                   </button>
@@ -614,24 +1157,25 @@ export function WatchSyncView({
               </>
             )}
           </div>
-          <h1 className="mt-2 font-editorial text-4xl sm:text-[46px] font-normal leading-[1.06] tracking-[-0.02em] text-[#F5F5F7]">
+          <h1 className="mt-2 text-3xl font-medium leading-[1.12] text-ink sm:text-[40px]">
             {heroHeadline}
           </h1>
-          <p className="mt-2.5 text-sm leading-relaxed text-[#A1A1AA]">{heroSub}</p>
+          <p className="mt-2 text-sm leading-relaxed text-ink-secondary">{heroSub}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {/* Unit Switch */}
           <div
-            className="inline-flex items-center rounded-full border border-white/[0.08] bg-[#131316] p-0.5 text-xs font-medium"
+            className="inline-flex items-center rounded-lg border border-hairline bg-surface p-1 text-xs font-medium"
             role="group"
             aria-label="Distance units"
           >
             <button
               type="button"
               onClick={() => setUnitSystem('us')}
-              className={`rounded-full px-3 py-1 transition-colors ${
-                unitSystem === 'us' ? 'bg-white/[0.12] text-[#F5F5F7]' : 'text-[#71717A] hover:text-[#F5F5F7]'
+              aria-pressed={unitSystem === 'us'}
+              className={`rk-focus rounded px-3 py-1 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
+                unitSystem === 'us' ? 'bg-surface-raised text-ink' : 'text-ink-muted hover:text-ink'
               }`}
             >
               mi
@@ -639,8 +1183,9 @@ export function WatchSyncView({
             <button
               type="button"
               onClick={() => setUnitSystem('metric')}
-              className={`rounded-full px-3 py-1 transition-colors ${
-                unitSystem === 'metric' ? 'bg-white/[0.12] text-[#F5F5F7]' : 'text-[#71717A] hover:text-[#F5F5F7]'
+              aria-pressed={unitSystem === 'metric'}
+              className={`rk-focus rounded px-3 py-1 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
+                unitSystem === 'metric' ? 'bg-surface-raised text-ink' : 'text-ink-muted hover:text-ink'
               }`}
             >
               km
@@ -650,9 +1195,9 @@ export function WatchSyncView({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-[#131316] px-3.5 py-1.5 text-xs font-medium text-[#D4D4D8] transition-colors hover:border-white/20 hover:text-white"
+            className="rk-focus inline-flex items-center gap-2 rounded-lg border border-hairline bg-surface px-4 py-2 text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98]"
           >
-            <Upload className="h-3.5 w-3.5 text-[#A1A1AA]" />
+            <Upload className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
             <span>Import GPX / TCX</span>
           </button>
 
@@ -660,18 +1205,18 @@ export function WatchSyncView({
             <button
               type="button"
               onClick={onConnectGarmlink}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#FF5A36] px-4 py-1.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90"
+              className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
             >
-              <Link2 className="h-3.5 w-3.5" />
+              <Link2 className="h-4 w-4" strokeWidth={1.5} />
               <span>Connect Garmin</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* ── Clean Underline Sub-Navigation ── */}
+      {/* Underline Sub-Navigation */}
       <nav
-        className="flex items-center gap-7 overflow-x-auto overflow-y-hidden border-b border-white/[0.08]"
+        className="flex items-center gap-7 overflow-x-auto overflow-y-hidden border-b border-hairline"
         style={{ scrollbarWidth: 'none' }}
         aria-label="Overview sections"
       >
@@ -682,31 +1227,30 @@ export function WatchSyncView({
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`relative whitespace-nowrap pb-3 text-[13.5px] font-medium transition-colors ${
-                active ? 'text-[#F5F5F7]' : 'text-[#71717A] hover:text-[#D4D4D8]'
+              aria-current={active ? 'page' : undefined}
+              className={`rk-focus relative whitespace-nowrap rounded-t pb-3 text-sm font-medium transition-colors duration-150 ease-[var(--ease-rk)] ${
+                active ? 'text-ink' : 'text-ink-muted hover:text-ink-secondary'
               }`}
             >
               {t.label}
-              {active && (
-                <span className="absolute right-0 bottom-0 left-0 h-[2px] rounded-full bg-[#FF5A36]" />
-              )}
+              {active && <span className="absolute right-0 bottom-0 left-0 h-[2px] bg-accent" />}
             </button>
           );
         })}
       </nav>
 
-      {/* ── Garmlink Sync Error Banner (actionable, never silently hidden) ── */}
+      {/* Garmlink Sync Error Banner */}
       {garmlink.error && (
         <section
           role="alert"
           data-testid="garmlink-error-banner"
-          className="flex flex-col gap-3 rounded-2xl border border-[#FF5A36]/30 bg-[#FF5A36]/[0.07] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+          className="flex flex-col gap-3 rounded-2xl border border-danger/30 bg-danger/[0.08] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
         >
-          <div className="flex items-start gap-3 min-w-0">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF8A70]" />
+          <div className="flex min-w-0 items-start gap-3">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" strokeWidth={1.5} />
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F5F5F7]">Garmlink Sync Issue</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-[#D4D4D8] break-words">
+              <div className="text-xs font-medium text-ink">Garmlink sync issue</div>
+              <p className="mt-1 break-words text-xs leading-relaxed text-ink-secondary">
                 {garmlink.error}
               </p>
             </div>
@@ -716,97 +1260,103 @@ export function WatchSyncView({
               type="button"
               disabled={garmlink.syncing}
               onClick={onSyncGarmlink}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-[#F5F5F7] transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+              className="rk-focus inline-flex items-center gap-2 rounded-lg border border-hairline bg-surface-raised px-4 py-2 text-xs font-medium text-ink transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98] disabled:opacity-50"
             >
-              <RefreshCw className={`h-3 w-3 ${garmlink.syncing ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`h-4 w-4 ${garmlink.syncing ? 'animate-spin' : ''}`}
+                strokeWidth={1.5}
+              />
               <span>Retry</span>
             </button>
             <button
               type="button"
               disabled={garmlink.syncing}
               onClick={onConnectGarmlink}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#FF5A36] px-3.5 py-1.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
             >
-              <Link2 className="h-3 w-3" />
+              <Link2 className="h-4 w-4" strokeWidth={1.5} />
               <span>Reconnect</span>
             </button>
           </div>
         </section>
       )}
 
-      {/* ── Non-blocking Partial Sync Warnings Banner ── */}
+      {/* Non-blocking Partial Sync Warnings Banner */}
       {!garmlink.error &&
         garmlink.sync_source === 'garmlink_live' &&
         (garmlink.warnings?.length ?? 0) > 0 && (
           <section
             data-testid="garmlink-warnings-banner"
-            className="rounded-2xl border border-[#F0A535]/25 bg-[#F0A535]/[0.06] px-5 py-3 text-xs text-[#D4D4D8]"
+            className="rounded-2xl border border-amber/30 bg-amber/[0.08] px-5 py-3 text-xs text-ink-secondary"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[#F0A535]" />
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber" strokeWidth={1.5} />
                 <span>
-                  {garmlink.warnings!.length} Garmlink notice{garmlink.warnings!.length === 1 ? '' : 's'} during the last sync.
+                  {garmlink.warnings!.length} Garmlink notice{garmlink.warnings!.length === 1 ? '' : 's'} during the last sync
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setWarningsExpanded((v) => !v)}
-                className="font-medium text-[#F0A535] underline decoration-[#F0A535]/30 underline-offset-2 hover:opacity-80"
+                aria-expanded={warningsExpanded}
+                className="rk-focus rounded font-medium text-amber underline decoration-amber/40 underline-offset-2 transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-80"
               >
                 {warningsExpanded ? 'Hide details' : 'View details'}
               </button>
             </div>
             {warningsExpanded && (
-              <ul className="mt-2.5 space-y-1 border-t border-white/[0.06] pt-2.5 text-[11px] text-[#A1A1AA]">
+              <ul className="mt-3 space-y-1 border-t border-hairline pt-3 text-xs text-ink-secondary">
                 {garmlink.warnings!.map((w, i) => (
-                  <li key={i} className="break-words">{w}</li>
+                  <li key={i} className="break-words">
+                    {w}
+                  </li>
                 ))}
               </ul>
             )}
           </section>
         )}
 
-      {/* ── Unconnected Welcome Panel ── */}
+      {/* Unconnected Welcome Panel */}
       {!hasAnyData && (
-        <section className="rounded-3xl border border-white/[0.08] bg-[#131316] p-8 sm:p-10">
+        <section className="rounded-2xl border border-hairline bg-surface p-8 sm:p-10">
           <div className="max-w-xl space-y-4">
-            <div className="inline-flex items-center gap-2 text-xs font-medium text-[#FF8A70]">
-              <Watch className="h-4 w-4" />
+            <div className="inline-flex items-center gap-2 text-xs font-medium text-accent">
+              <Watch className="h-4 w-4" strokeWidth={1.5} />
               <span>No watch synced yet</span>
             </div>
-            <h2 className="text-2xl font-bold tracking-tight text-[#F5F5F7]">
-              See every run coached in plain English.
+            <h2 className="text-2xl font-medium text-ink">
+              See every run coached in plain English
             </h2>
-            <p className="text-sm leading-relaxed text-[#A1A1AA]">
-              Authorize Garmin Connect via Garmlink, import a GPX/TCX file, or explore a sample athlete profile right now to click into runs and inspect full coaching debriefs, sleep stages, and HRV trends.
+            <p className="text-sm leading-relaxed text-ink-secondary">
+              Authorize Garmin via Garmlink, import a GPX/TCX file, or explore a sample athlete profile to click into runs and inspect coaching debriefs, sleep stages, and HRV trends
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 type="button"
                 onClick={onConnectGarmlink}
-                className="inline-flex items-center gap-2 rounded-full bg-[#FF5A36] px-5 py-2.5 text-xs font-semibold text-[#0A0A0B] transition-opacity hover:opacity-90"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
               >
-                <Link2 className="h-4 w-4" />
-                <span>Connect Garmin Connect</span>
+                <Link2 className="h-4 w-4" strokeWidth={1.5} />
+                <span>Connect Garmin</span>
               </button>
               {onExploreDemo && (
                 <button
                   type="button"
                   onClick={onExploreDemo}
                   data-testid="explore-demo-btn"
-                  className="inline-flex items-center gap-2 rounded-full border border-white/[0.14] bg-white/[0.04] px-5 py-2.5 text-xs font-semibold text-[#F5F5F7] transition-colors hover:bg-white/[0.09]"
+                  className="rk-focus inline-flex items-center gap-2 rounded-lg border border-hairline bg-surface-raised px-5 py-2 text-xs font-medium text-ink transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98]"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#F0A535]" />
-                  <span>Explore Sample Data</span>
+                  <Activity className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
+                  <span>Explore sample data</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:text-[#F5F5F7]"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98]"
               >
-                <Upload className="h-3.5 w-3.5" />
+                <Upload className="h-4 w-4" strokeWidth={1.5} />
                 <span>Upload file</span>
               </button>
             </div>
@@ -814,120 +1364,202 @@ export function WatchSyncView({
         </section>
       )}
 
-      {/* ── SUB-VIEW 1: TODAY ── */}
+      {/* SUB-VIEW 1: TODAY */}
       {subTab === 'today' && hasAnyData && (
-        <div className="space-y-10">
-          {/* 4 Quiet Core Vitals — open layout, single hairline, zero box soup */}
-          <section className="grid grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-6">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs text-[#71717A]">
-                <span>VO2 Max</span>
-                <MetricInfoPopover metricKey="vdot" iconOnly />
+        <div className="rk-fade-in space-y-10">
+          {/* Promoted Training Readiness beside 3 compact vitals (or 4 vitals when readiness missing) */}
+          {hasReadiness ? (
+            <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
+              <div className="lg:col-span-8">
+                <TrainingReadinessCard
+                  health={health}
+                  variant="card"
+                  footerNote={batteryNote}
+                />
               </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="font-mono text-4xl font-semibold tabular-nums tracking-tight text-[#F5F5F7]">
-                  {activeRecord?.vo2max != null ? activeRecord.vo2max : '—'}
-                </span>
-                {activeRecord?.vo2max != null && (
-                  <span className="text-xs text-[#71717A]">ml/kg/min</span>
-                )}
-              </div>
-              <div className="mt-1.5 text-xs text-[#34C77B]">
-                {activeRecord?.training_status_phrase
-                  ? prettyPhrase(activeRecord.training_status_phrase)
-                  : activeRecord?.vo2max != null
-                    ? 'Measured by Garmin'
-                    : 'Not synced'}
-              </div>
-            </div>
 
-            <div className="lg:border-l lg:border-white/[0.07] lg:pl-8">
-              <div className="text-xs text-[#71717A]">Body Battery</div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                <span className="font-mono text-4xl font-semibold tabular-nums tracking-tight text-[#F5F5F7]">
-                  {activeRecord?.body_battery != null ? activeRecord.body_battery : '—'}
-                </span>
-                {activeRecord?.body_battery != null && (
-                  <span className="text-xs text-[#71717A]">/ 100</span>
-                )}
-              </div>
-              <div className="mt-1.5 font-mono text-xs tabular-nums text-[#71717A]">
-                {activeRecord?.bb_charged != null && activeRecord?.bb_drained != null
-                  ? `+${activeRecord.bb_charged} charged · −${activeRecord.bb_drained} drained`
-                  : activeRecord?.bb_at_wake != null
-                    ? `Wake ${activeRecord.bb_at_wake}`
-                    : 'Daily energy reserve'}
-              </div>
-            </div>
+              <section className="flex flex-col justify-between divide-y divide-hairline rounded-2xl border border-hairline bg-surface px-6 py-2 lg:col-span-4">
+                <div className="py-4">
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <span>VO2 max</span>
+                    <MetricInfoPopover metricKey="vdot" iconOnly />
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span className="font-mono text-2xl font-medium tabular-nums text-ink">
+                      {activeRecord?.vo2max != null ? activeRecord.vo2max : '—'}
+                    </span>
+                    {activeRecord?.vo2max != null && (
+                      <span className="text-xs text-ink-muted">ml/kg/min</span>
+                    )}
+                  </div>
+                  <div className={`mt-1 text-xs ${vo2StatusColor(activeRecord?.training_status_phrase)}`}>
+                    {activeRecord?.training_status_phrase
+                      ? prettyPhrase(activeRecord.training_status_phrase)
+                      : activeRecord?.vo2max != null
+                        ? 'Measured by Garmin'
+                        : 'Not synced'}
+                  </div>
+                </div>
 
-            <div className="lg:border-l lg:border-white/[0.07] lg:pl-8">
-              <div className="text-xs text-[#71717A]">Sleep</div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="font-mono text-4xl font-semibold tabular-nums tracking-tight text-[#F5F5F7]">
+                <div className="py-4">
+                  <div className="text-xs text-ink-muted">Sleep</div>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span className="font-mono text-2xl font-medium tabular-nums text-ink">
+                      {activeRecord?.sleep_seconds
+                        ? activeRecord.sleep_time_fmt ?? `${activeRecord.sleep_hours ?? ''}h`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-xs tabular-nums text-ink-muted">
+                    {activeRecord?.sleep_seconds
+                      ? activeRecord.sleep_score != null
+                        ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? 0}m`
+                        : 'Recorded overnight'
+                      : garmlink.sync_source === 'garmlink_live'
+                        ? 'No sleep recorded'
+                        : 'Not synced'}
+                  </div>
+                </div>
+
+                <div className="py-4">
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <span>Overnight HRV</span>
+                    <MetricInfoPopover metricKey="hrv" iconOnly />
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span
+                      className={`font-mono text-2xl font-medium tabular-nums ${
+                        isHrvLow ? 'text-amber' : 'text-ink'
+                      }`}
+                    >
+                      {activeRecord?.hrv_last_night != null ? activeRecord.hrv_last_night : '—'}
+                    </span>
+                    {activeRecord?.hrv_last_night != null && (
+                      <span className="text-xs text-ink-muted">ms</span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-xs tabular-nums text-ink-muted">
+                    {activeRecord?.resting_hr != null
+                      ? hasHrvBaseline
+                        ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh} ms`
+                        : `RHR ${activeRecord.resting_hr} bpm`
+                      : hasHrvBaseline
+                        ? `Baseline ${baselineLow}–${baselineHigh} ms`
+                        : 'Personal baseline pending'}
+                  </div>
+                </div>
+              </section>
+            </div>
+          ) : (
+            <section className="grid grid-cols-2 gap-x-8 gap-y-6 lg:grid-cols-4">
+              <div>
+                <div className="flex items-center gap-2 text-xs text-ink-muted">
+                  <span>VO2 max</span>
+                  <MetricInfoPopover metricKey="vdot" iconOnly />
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="font-mono text-4xl font-medium tabular-nums text-ink">
+                    {activeRecord?.vo2max != null ? activeRecord.vo2max : '—'}
+                  </span>
+                  {activeRecord?.vo2max != null && (
+                    <span className="text-xs text-ink-muted">ml/kg/min</span>
+                  )}
+                </div>
+                <div className={`mt-2 text-xs ${vo2StatusColor(activeRecord?.training_status_phrase)}`}>
+                  {activeRecord?.training_status_phrase
+                    ? prettyPhrase(activeRecord.training_status_phrase)
+                    : activeRecord?.vo2max != null
+                      ? 'Measured by Garmin'
+                      : 'Not synced'}
+                </div>
+              </div>
+
+              <div className="lg:border-l lg:border-hairline lg:pl-8">
+                <div className="text-xs text-ink-muted">Body battery</div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="font-mono text-4xl font-medium tabular-nums text-ink">
+                    {activeRecord?.body_battery != null ? activeRecord.body_battery : '—'}
+                  </span>
+                  {activeRecord?.body_battery != null && (
+                    <span className="font-mono text-xs tabular-nums text-ink-muted">/ 100</span>
+                  )}
+                </div>
+                <div className="mt-2 font-mono text-xs tabular-nums text-ink-muted">
+                  {activeRecord?.bb_charged != null && activeRecord?.bb_drained != null
+                    ? `+${activeRecord.bb_charged} charged · −${activeRecord.bb_drained} drained`
+                    : activeRecord?.bb_at_wake != null
+                      ? `Wake ${activeRecord.bb_at_wake}`
+                      : 'Daily energy reserve'}
+                </div>
+              </div>
+
+              <div className="lg:border-l lg:border-hairline lg:pl-8">
+                <div className="text-xs text-ink-muted">Sleep</div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="font-mono text-4xl font-medium tabular-nums text-ink">
+                    {activeRecord?.sleep_seconds
+                      ? activeRecord.sleep_time_fmt ?? `${activeRecord.sleep_hours ?? ''}h`
+                      : '—'}
+                  </span>
+                </div>
+                <div className="mt-2 text-xs tabular-nums text-ink-muted">
                   {activeRecord?.sleep_seconds
-                    ? activeRecord.sleep_time_fmt ?? `${activeRecord.sleep_hours ?? ''}h`
-                    : '—'}
-                </span>
+                    ? activeRecord.sleep_score != null
+                      ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? 0}m`
+                      : 'Recorded overnight'
+                    : garmlink.sync_source === 'garmlink_live'
+                      ? 'No sleep recorded'
+                      : 'Not synced'}
+                </div>
               </div>
-              <div className="mt-1.5 text-xs text-[#71717A]">
-                {activeRecord?.sleep_seconds
-                  ? activeRecord.sleep_score != null
-                    ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? 0}m`
-                    : 'Recorded overnight'
-                  : garmlink.sync_source === 'garmlink_live'
-                    ? 'No sleep recorded'
-                    : 'Not synced'}
-              </div>
-            </div>
 
-            <div className="lg:border-l lg:border-white/[0.07] lg:pl-8">
-              <div className="flex items-center gap-1.5 text-xs text-[#71717A]">
-                <span>Overnight HRV</span>
-                <MetricInfoPopover metricKey="hrv" iconOnly />
+              <div className="lg:border-l lg:border-hairline lg:pl-8">
+                <div className="flex items-center gap-2 text-xs text-ink-muted">
+                  <span>Overnight HRV</span>
+                  <MetricInfoPopover metricKey="hrv" iconOnly />
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span
+                    className={`font-mono text-4xl font-medium tabular-nums ${
+                      isHrvLow ? 'text-amber' : 'text-ink'
+                    }`}
+                  >
+                    {activeRecord?.hrv_last_night != null ? activeRecord.hrv_last_night : '—'}
+                  </span>
+                  {activeRecord?.hrv_last_night != null && (
+                    <span className="text-xs text-ink-muted">ms</span>
+                  )}
+                </div>
+                <div className="mt-2 text-xs tabular-nums text-ink-muted">
+                  {activeRecord?.resting_hr != null
+                    ? hasHrvBaseline
+                      ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh} ms`
+                      : `RHR ${activeRecord.resting_hr} bpm`
+                    : hasHrvBaseline
+                      ? `Baseline ${baselineLow}–${baselineHigh} ms`
+                      : 'Personal baseline pending'}
+                </div>
               </div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                <span
-                  className={`font-mono text-4xl font-semibold tabular-nums tracking-tight ${
-                    isHrvLow ? 'text-[#F0A535]' : 'text-[#F5F5F7]'
-                  }`}
-                >
-                  {activeRecord?.hrv_last_night != null ? activeRecord.hrv_last_night : '—'}
-                </span>
-                {activeRecord?.hrv_last_night != null && (
-                  <span className="text-xs text-[#71717A]">ms</span>
-                )}
-              </div>
-              <div className="mt-1.5 text-xs text-[#71717A]">
-                {activeRecord?.resting_hr != null
-                  ? hasHrvBaseline
-                    ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh}`
-                    : `RHR ${activeRecord.resting_hr} bpm`
-                  : hasHrvBaseline
-                    ? `Baseline ${baselineLow}–${baselineHigh} ms`
-                    : 'Personal baseline pending'}
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
-          {/* Daily Health Strip (when extra live metrics exist) */}
+          {/* Daily Health Strip */}
           <DailyHealthRollupCard health={health} />
 
-          {/* Recent Runs — THE primary clickable action */}
-          <section className="border-t border-white/[0.07] pt-7">
-            <div className="mb-3 flex items-end justify-between gap-4">
+          {/* Recent Runs */}
+          <section className="border-t border-hairline pt-8">
+            <div className="mb-4 flex items-end justify-between gap-4">
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                  Recent Runs
-                </div>
-                <p className="mt-1 text-xs text-[#71717A]">
-                  Click any run to see what went well, what went wrong, how to fix it, and what it helped.
+                <div className="text-xs font-medium text-ink-muted">Recent runs</div>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  Select any run to inspect pacing, effort zone, and coaching notes
                 </p>
               </div>
               {runningActivities.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSubTab('runs')}
-                  className="whitespace-nowrap text-xs font-medium text-[#FF8A70] transition-opacity hover:opacity-80"
+                  className="rk-focus whitespace-nowrap rounded text-xs font-medium text-accent transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-80"
                 >
                   All {runningActivities.length} runs →
                 </button>
@@ -935,185 +1567,115 @@ export function WatchSyncView({
             </div>
 
             {analyzedRuns.length > 0 ? (
-              <div className="divide-y divide-white/[0.06]">
-                {analyzedRuns.slice(0, 6).map(renderRunRow)}
+              <div>
+                {renderRunColumnsHeader()}
+                <div className="divide-y divide-hairline">
+                  {analyzedRuns.slice(0, 6).map(renderRunRow)}
+                </div>
               </div>
             ) : (
-              <p className="py-6 text-sm text-[#71717A]">
-                No runs logged yet. Import a GPX/TCX file or connect Garmin Connect to inspect run debriefs.
+              <p className="py-6 text-sm text-ink-muted">
+                No runs logged yet — import a GPX/TCX file or connect Garmin to inspect run debriefs
               </p>
             )}
           </section>
 
-          {/* Quiet Load Focus Snapshot */}
-          {(lowAerobic != null || highAerobic != null || anaerobic != null) && (
-            <section className="border-t border-white/[0.07] pt-7">
+          {/* 4-Week Load Balance */}
+          {hasLoadData && (
+            <section className="border-t border-hairline pt-8">
               <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                    4-Week Load Balance
-                  </div>
-                  <p className="mt-1 text-xs text-[#A1A1AA]">
+                  <div className="text-xs font-medium text-ink-muted">4-week load balance</div>
+                  <p className="mt-1 text-xs text-ink-secondary">
                     {isLowShortage
-                      ? 'Low aerobic volume is below target — add conversational Zone 2 miles.'
-                      : 'Energy pathways are sitting inside healthy target bands.'}
+                      ? 'Low aerobic volume is below target — add conversational Zone 2 miles'
+                      : 'Energy pathways are sitting inside healthy target bands'}
                   </p>
                 </div>
                 <div className="flex items-center gap-4 text-xs">
                   {activeRecord?.acwr_ratio != null && (
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[#A1A1AA]">
-                      ACWR <strong className="text-[#F5F5F7]">{activeRecord.acwr_ratio.toFixed(2)}</strong>
+                    <span className="inline-flex items-center gap-2 font-mono tabular-nums text-ink-secondary">
+                      ACWR <span className="font-medium text-ink">{activeRecord.acwr_ratio.toFixed(2)}</span>
                       <MetricInfoPopover metricKey="acwr" iconOnly />
                     </span>
                   )}
                   <button
                     type="button"
                     onClick={() => setSubTab('fitness')}
-                    className="font-medium text-[#A1A1AA] hover:text-[#F5F5F7]"
+                    className="rk-focus rounded font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:text-ink"
                   >
                     Full breakdown →
                   </button>
                 </div>
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-x-8 gap-y-5">
-                {[
-                  {
-                    label: 'Low Aerobic',
-                    value: lowAerobic ?? 0,
-                    min: lowMin,
-                    max: lowMax,
-                    color: '#F0A535',
-                    status: lowMin == null ? 'Logged' : (lowAerobic ?? 0) < lowMin ? 'Below target' : 'In range',
-                  },
-                  {
-                    label: 'High Aerobic',
-                    value: highAerobic ?? 0,
-                    min: highMin,
-                    max: highMax,
-                    color: '#7C93C3',
-                    status:
-                      highMin == null || highMax == null
-                        ? 'Logged'
-                        : (highAerobic ?? 0) > highMax
-                          ? 'Above target'
-                          : (highAerobic ?? 0) < highMin
-                            ? 'Low'
-                            : 'In range',
-                  },
-                  {
-                    label: 'Anaerobic',
-                    value: anaerobic ?? 0,
-                    min: anaMin,
-                    max: anaMax,
-                    color: '#FF5A36',
-                    status:
-                      anaMin == null || anaMax == null
-                        ? 'Logged'
-                        : (anaerobic ?? 0) > anaMax
-                          ? 'High'
-                          : (anaerobic ?? 0) < anaMin
-                            ? 'Low'
-                            : 'In range',
-                  },
-                ].map((b) => (
-                  <div key={b.label}>
-                    <div className="flex items-baseline justify-between text-xs">
-                      <span className="font-medium text-[#F5F5F7]">{b.label}</span>
-                      <span className="text-[#71717A]">{b.status}</span>
-                    </div>
-                    <div className="mt-1.5 flex items-baseline gap-2">
-                      <span className="font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                        {Math.round(b.value)}
-                      </span>
-                      {b.min != null && b.max != null && (
-                        <span className="font-mono text-[11px] text-[#52525B]">
-                          / {b.min}–{b.max}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(4, (b.value / Math.max(1, b.max ?? b.value)) * 100))}%`,
-                          backgroundColor: b.color,
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              {renderLoadBars()}
             </section>
           )}
-
-          {/* Live Training Readiness (when available) */}
-          <TrainingReadinessCard health={health} />
         </div>
       )}
 
-      {/* ── SUB-VIEW 2: RUNS (Full Searchable, Filterable Log + Debriefs) ── */}
+      {/* SUB-VIEW 2: RUNS */}
       {subTab === 'runs' && (
-        <div className="space-y-8">
-          {/* Summary Strip */}
-          <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-6 gap-y-5 border-b border-white/[0.07] pb-6">
-            <div>
-              <div className="text-[11px] text-[#71717A]">Runs</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                {runningActivities.length}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[#71717A]">Total Distance</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
+        <div className="rk-fade-in space-y-8">
+          {/* 1 hero stat + 4 compact */}
+          <section className="grid grid-cols-1 gap-6 border-b border-hairline pb-6 lg:grid-cols-12 lg:items-end">
+            <div className="lg:col-span-4">
+              <div className="text-xs text-ink-muted">Total distance</div>
+              <div className="mt-1 font-mono text-3xl font-medium tabular-nums text-ink sm:text-4xl">
                 {formatDist(totalDistM)}
               </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[#71717A]">Moving Time</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                {formatTime(totalDurS)}
+              <div className="mt-1 font-mono text-xs tabular-nums text-ink-muted">
+                {runningActivities.length} run{runningActivities.length === 1 ? '' : 's'} logged
               </div>
             </div>
-            <div>
-              <div className="text-[11px] text-[#71717A]">Avg Pace</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                {totalDistM > 0 ? formatPaceUnit(totalDurS, totalDistM) : '—'}
+            <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 lg:col-span-8">
+              <div>
+                <div className="text-xs text-ink-muted">Moving time</div>
+                <div className="mt-1 font-mono text-xl font-medium tabular-nums text-ink">
+                  {formatTime(totalDurS)}
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[#71717A]">Total Climb</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                {totalElevFt > 0 ? formatElev(totalElevFt) : '—'}
+              <div>
+                <div className="text-xs text-ink-muted">Avg pace</div>
+                <div className="mt-1 font-mono text-xl font-medium tabular-nums text-ink">
+                  {totalDistM > 0 ? formatPaceUnit(totalDurS, totalDistM) : '—'}
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[#71717A]">Avg HR</div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F5F5F7]">
-                {avgRunHr != null ? `${avgRunHr} bpm` : '—'}
+              <div>
+                <div className="text-xs text-ink-muted">Total climb</div>
+                <div className="mt-1 font-mono text-xl font-medium tabular-nums text-ink">
+                  {totalElevFt > 0 ? formatElev(totalElevFt) : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-ink-muted">Avg HR</div>
+                <div className="mt-1 font-mono text-xl font-medium tabular-nums text-ink">
+                  {avgRunHr != null ? `${avgRunHr} bpm` : '—'}
+                </div>
               </div>
             </div>
           </section>
 
           {/* Filter & Search Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div role="group" aria-label="Filter runs" className="flex flex-wrap items-center gap-2">
               {(
                 [
                   { id: 'all', label: 'All' },
-                  { id: 'hard', label: 'Hard & Races' },
-                  { id: 'easy', label: 'Easy & Base' },
-                  { id: 'short', label: 'Short & Drills' },
+                  { id: 'hard', label: 'Hard & races' },
+                  { id: 'easy', label: 'Easy & base' },
+                  { id: 'short', label: 'Short & drills' },
                 ] as const
               ).map((f) => (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setRunFilter(f.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  aria-pressed={runFilter === f.id}
+                  className={`rk-focus rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                     runFilter === f.id
-                      ? 'bg-[#F5F5F7] text-[#0A0A0B]'
-                      : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F5F5F7]'
+                      ? 'bg-ink text-[#0f0f10]'
+                      : 'text-ink-secondary hover:bg-surface hover:text-ink'
                   }`}
                 >
                   {f.label}
@@ -1121,54 +1683,118 @@ export function WatchSyncView({
               ))}
             </div>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#52525B]" />
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                strokeWidth={1.5}
+              />
               <input
+                ref={searchInputRef}
                 type="search"
                 value={runQuery}
                 onChange={(e) => setRunQuery(e.target.value)}
-                placeholder="Search runs or dates…"
-                className="w-full rounded-full border border-white/[0.08] bg-[#131316] py-1.5 pr-3 pl-9 text-xs text-[#F5F5F7] placeholder-[#52525B] outline-none transition-colors focus:border-white/25"
+                placeholder="Search"
+                aria-label="Search runs or dates"
+                className="rk-focus w-full rounded-lg border border-hairline bg-surface py-2 pr-10 pl-9 text-xs text-ink placeholder:text-ink-muted transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[rgba(237,237,237,0.22)]"
               />
+              {!runQuery && (
+                <kbd
+                  aria-hidden="true"
+                  className="rk-keycap pointer-events-none absolute top-1/2 right-2 -translate-y-1/2"
+                >
+                  /
+                </kbd>
+              )}
             </div>
           </div>
 
           {/* Clickable List */}
           {filteredRuns.length > 0 ? (
-            <div className="divide-y divide-white/[0.06]">{filteredRuns.map(renderRunRow)}</div>
+            <div>
+              {renderRunColumnsHeader()}
+              <div className="divide-y divide-hairline">{filteredRuns.map(renderRunRow)}</div>
+            </div>
           ) : (
-            <div className="rounded-2xl border border-dashed border-white/[0.1] p-10 text-center">
-              <Activity className="mx-auto h-6 w-6 text-[#52525B]" />
-              <p className="mt-2 text-sm font-medium text-[#D4D4D8]">No matching runs</p>
-              <p className="mt-1 text-xs text-[#71717A]">
+            <div className="rounded-2xl border border-dashed border-hairline p-10 text-center">
+              <Activity className="mx-auto h-4 w-4 text-ink-muted" strokeWidth={1.5} />
+              <p className="mt-2 text-sm font-medium text-ink">No matching runs</p>
+              <p className="mt-1 text-xs text-ink-muted">
                 {activities.length === 0
-                  ? 'Connect Garmin, import a GPX/TCX file, or try sample data.'
-                  : 'Try clearing your filter or search query.'}
+                  ? 'Connect Garmin, import a GPX/TCX file, or try sample data'
+                  : 'Try clearing your filter or search query'}
               </p>
             </div>
           )}
         </div>
       )}
 
-      {/* ── SUB-VIEW 3: HEALTH (All Sleep, HRV, RHR, Daily Vitals & Trends) ── */}
+      {/* SUB-VIEW 3: HEALTH */}
       {subTab === 'health' && (
-        <div className="space-y-10">
-          {/* Selected Night Sleep Architecture */}
+        <div className="rk-fade-in space-y-10">
+          {/* Health Hero Moment: 30-day Overnight HRV */}
           <section>
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-ink-muted">30-day overnight HRV</div>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  {hasHrvBaseline
+                    ? `Shaded band marks your ${baselineLow}–${baselineHigh} ms personal baseline · gaps show unworn nights`
+                    : 'Gaps show unworn nights · hover or focus any point for details'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-5 font-mono text-xs tabular-nums">
+                <span className="text-ink-muted">
+                  Last night{' '}
+                  <span className={`font-medium ${isHrvLow ? 'text-amber' : 'text-ink'}`}>
+                    {activeRecord?.hrv_last_night ?? '—'} ms
+                  </span>
+                </span>
+                <span className="text-ink-muted">
+                  7d avg{' '}
+                  <span className="font-medium text-ink">
+                    {activeRecord?.hrv_weekly_avg ?? '—'} ms
+                  </span>
+                </span>
+                <span className="text-ink-muted">
+                  RHR{' '}
+                  <span className="font-medium text-ink">
+                    {activeRecord?.resting_hr ?? '—'} bpm
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <HrvTrendChart
+              calendarDates={calendarDates}
+              healthHistory={healthHistory}
+              selectedDate={selectedDate}
+              onSelectDate={setSelectedDate}
+              baselineLow={baselineLow}
+              baselineHigh={baselineHigh}
+              hasHrvBaseline={hasHrvBaseline}
+            />
+          </section>
+
+          {/* Selected Night Sleep Architecture (separated stages vs vitals) */}
+          <section className="border-t border-hairline pt-8">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                  Sleep Architecture · {selectedDate}
+                <div className="text-xs font-medium text-ink-muted">
+                  Sleep architecture · {formatShortDate(selectedDate, true)}
                 </div>
                 <div className="mt-2 flex items-baseline gap-3">
-                  <span className="font-mono text-4xl font-semibold tabular-nums text-[#F5F5F7]">
+                  <span className="font-mono text-3xl font-medium tabular-nums text-ink sm:text-4xl">
                     {activeRecord?.sleep_seconds
                       ? activeRecord.sleep_time_fmt ?? `${activeRecord.sleep_hours ?? ''}h`
                       : 'Not recorded'}
                   </span>
                   {activeRecord?.sleep_score != null && (
-                    <span className="text-sm text-[#A1A1AA]">
-                      Score <strong className="font-mono text-[#F5F5F7]">{activeRecord.sleep_score}</strong> / 100
+                    <span className="text-sm text-ink-secondary">
+                      Score{' '}
+                      <span className="font-mono font-medium tabular-nums text-ink">
+                        {activeRecord.sleep_score}
+                      </span>{' '}
+                      <span className="font-mono tabular-nums text-ink-muted">/ 100</span>
                     </span>
                   )}
                 </div>
@@ -1177,9 +1803,9 @@ export function WatchSyncView({
                 <button
                   type="button"
                   onClick={() => setSelectedDate(healthHistory[0].date)}
-                  className="text-xs font-medium text-[#FF8A70] hover:opacity-80"
+                  className="rk-focus rounded text-xs font-medium text-accent transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-80"
                 >
-                  Jump to latest ({healthHistory[0].date})
+                  Jump to latest ({formatShortDate(healthHistory[0].date)})
                 </button>
               )}
             </div>
@@ -1197,287 +1823,238 @@ export function WatchSyncView({
 
               return (
                 <div className="mt-6 space-y-6">
-                  <div className="flex h-3 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                    <div className="bg-[#5B6FA8]" style={{ width: `${deepPct}%` }} title={`Deep ${deepPct}%`} />
-                    <div className="bg-[#7C93C3]" style={{ width: `${lightPct}%` }} title={`Light ${lightPct}%`} />
-                    <div className="bg-[#A78BFA]" style={{ width: `${remPct}%` }} title={`REM ${remPct}%`} />
-                    <div className="bg-[#FF5A36]/75" style={{ width: `${awakePct}%` }} title={`Awake ${awakePct}%`} />
+                  <div className="flex h-3 w-full overflow-hidden rounded bg-[rgba(237,237,237,0.06)]">
+                    <div className="bg-[#7c93c3]" style={{ width: `${deepPct}%` }} title={`Deep ${deepPct}%`} />
+                    <div className="bg-[#7c93c3]/45" style={{ width: `${lightPct}%` }} title={`Light ${lightPct}%`} />
+                    <div className="bg-[#4cc38a]/75" style={{ width: `${remPct}%` }} title={`REM ${remPct}%`} />
+                    <div className="bg-[#d99b38]/80" style={{ width: `${awakePct}%` }} title={`Awake ${awakePct}%`} />
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-x-6 gap-y-5">
+                  {/* Row 1: Sleep stages */}
+                  <div className="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4">
                     <div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#71717A]">
-                        <span className="h-2 w-2 rounded-full bg-[#5B6FA8]" /> Deep
+                      <div className="flex items-center gap-2 text-xs text-ink-muted">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#7c93c3]" /> Deep
                       </div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
-                        {Math.floor(deepS / 60)}m <span className="text-xs font-normal text-[#71717A]">{deepPct}%</span>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
+                        {Math.floor(deepS / 60)}m{' '}
+                        <span className="text-xs font-normal text-ink-muted">{deepPct}%</span>
                       </div>
                     </div>
                     <div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#71717A]">
-                        <span className="h-2 w-2 rounded-full bg-[#7C93C3]" /> Light
+                      <div className="flex items-center gap-2 text-xs text-ink-muted">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#7c93c3]/45" /> Light
                       </div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
-                        {Math.floor(lightS / 60)}m <span className="text-xs font-normal text-[#71717A]">{lightPct}%</span>
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#71717A]">
-                        <span className="h-2 w-2 rounded-full bg-[#A78BFA]" /> REM
-                      </div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
-                        {Math.floor(remS / 60)}m <span className="text-xs font-normal text-[#71717A]">{remPct}%</span>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
+                        {Math.floor(lightS / 60)}m{' '}
+                        <span className="text-xs font-normal text-ink-muted">{lightPct}%</span>
                       </div>
                     </div>
                     <div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#71717A]">
-                        <span className="h-2 w-2 rounded-full bg-[#FF5A36]/75" /> Awake
+                      <div className="flex items-center gap-2 text-xs text-ink-muted">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#4cc38a]/75" /> REM
                       </div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
-                        {Math.floor(awakeS / 60)}m <span className="text-xs font-normal text-[#71717A]">{awakePct}%</span>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
+                        {Math.floor(remS / 60)}m{' '}
+                        <span className="text-xs font-normal text-ink-muted">{remPct}%</span>
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#71717A]">SpO2</div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
+                      <div className="flex items-center gap-2 text-xs text-ink-muted">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]/80" /> Awake
+                      </div>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
+                        {Math.floor(awakeS / 60)}m{' '}
+                        <span className="text-xs font-normal text-ink-muted">{awakePct}%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Separated nightly vitals */}
+                  <div className="grid grid-cols-1 gap-x-8 gap-y-4 border-t border-hairline pt-5 sm:grid-cols-3">
+                    <div>
+                      <div className="text-xs text-ink-muted">SpO2</div>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
                         {sleepSpo2 != null ? `${sleepSpo2}%` : '—'}
                       </div>
-                      {activeRecord.spo2_avg == null && sleepSpo2 != null && health?.spo2_date && health.spo2_date !== activeRecord.date && (
-                        <div className="text-[10px] text-[#52525B]">from {health.spo2_date}</div>
-                      )}
+                      {activeRecord.spo2_avg == null &&
+                        sleepSpo2 != null &&
+                        health?.spo2_date &&
+                        health.spo2_date !== activeRecord.date && (
+                          <div className="mt-1 text-xs text-ink-muted">
+                            From {formatShortDate(health.spo2_date)}
+                          </div>
+                        )}
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#71717A]">Respiration</div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
-                        {activeRecord.respiration_avg != null ? `${activeRecord.respiration_avg} brpm` : '—'}
+                      <div className="text-xs text-ink-muted">Respiration</div>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
+                        {activeRecord.respiration_avg != null ? (
+                          <>
+                            {activeRecord.respiration_avg}
+                            <span className="ml-1 text-xs font-normal text-ink-muted">brpm</span>
+                          </>
+                        ) : (
+                          '—'
+                        )}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#71717A]">Sleep Stress</div>
-                      <div className="mt-1 font-mono text-lg font-semibold text-[#F5F5F7]">
-                        {activeRecord.sleep_stress_avg != null ? activeRecord.sleep_stress_avg : '—'}
+                      <div className="text-xs text-ink-muted">Sleep stress</div>
+                      <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
+                        {activeRecord.sleep_stress_avg != null ? (
+                          <>
+                            {activeRecord.sleep_stress_avg}
+                            <span className="ml-1 text-xs font-normal text-ink-muted">/ 100</span>
+                          </>
+                        ) : (
+                          '—'
+                        )}
                       </div>
                     </div>
                   </div>
                 </div>
               );
             })() : (
-              <div className="mt-5 flex items-center gap-3 rounded-2xl bg-[#131316] px-5 py-5 text-xs text-[#A1A1AA]">
-                <Moon className="h-4 w-4 text-[#71717A]" />
-                <span>No sleep stages recorded for {selectedDate}. Click any measured night below to inspect it.</span>
+              <div className="mt-5 flex items-center gap-3 rounded-2xl border border-hairline bg-surface px-5 py-5 text-xs text-ink-secondary">
+                <Moon className="h-4 w-4 shrink-0 text-ink-muted" strokeWidth={1.5} />
+                <span>
+                  No sleep stages recorded for {formatShortDate(selectedDate, true)} — select any measured night below to inspect it
+                </span>
               </div>
             )}
           </section>
 
-          {/* 30-Day Nightly Sleep Trends */}
-          <section className="border-t border-white/[0.07] pt-7">
+          {/* Demoted h-40 tonal 30-day sleep duration chart (exact 8h target line inside bar area) */}
+          <section className="border-t border-hairline pt-8">
             <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                  30-Day Sleep Duration
-                </div>
-                <p className="mt-1 text-xs text-[#71717A]">Click any bar to inspect that night’s stages.</p>
-              </div>
-              <div className="flex items-center gap-4 text-[11px] text-[#71717A]">
-                <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#5B6FA8]" />Deep</span>
-                <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#7C93C3]" />Light</span>
-                <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#A78BFA]" />REM</span>
-                <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#FF5A36]/75" />Awake</span>
-              </div>
-            </div>
-
-            <div className="rounded-2xl bg-[#131316] p-5">
-              <div className="relative flex h-44 items-end gap-1 sm:gap-1.5 overflow-x-auto pb-6 pt-3">
-                <div className="pointer-events-none absolute top-[11%] right-0 left-0 border-b border-dashed border-[#34C77B]/35">
-                  <span className="absolute -top-4 right-0 font-mono text-[10px] text-[#34C77B]/80">8h target</span>
-                </div>
-                {calendarDates.map((dateStr) => {
-                  const rec = healthHistory.find((h) => h.date === dateStr);
-                  const hasSleep = Boolean(rec?.sleep_seconds && rec.sleep_seconds > 0);
-                  const isSelected = dateStr === selectedDate;
-                  const deep = rec?.deep_sleep_s ?? 0;
-                  const light = rec?.light_sleep_s ?? 0;
-                  const rem = rec?.rem_sleep_s ?? 0;
-                  const awake = rec?.awake_sleep_s ?? 0;
-                  const winS = Math.max(1, deep + light + rem + awake);
-                  const hrs = (rec?.sleep_seconds ?? 0) / 3600;
-                  const hPct = Math.min(100, Math.max(10, (hrs / 9) * 100));
-
-                  return (
-                    <button
-                      key={dateStr}
-                      type="button"
-                      onClick={() => setSelectedDate(dateStr)}
-                      title={hasSleep ? `${dateStr}: ${hrs.toFixed(1)}h (Score ${rec?.sleep_score ?? '—'})` : `${dateStr}: Not worn`}
-                      className="group relative flex h-full min-w-[14px] flex-1 flex-col items-center justify-end"
-                    >
-                      {hasSleep ? (
-                        <div
-                          className={`flex w-full max-w-[20px] flex-col justify-end overflow-hidden rounded-t-md transition-opacity ${
-                            isSelected ? 'ring-1 ring-[#F5F5F7] ring-offset-2 ring-offset-[#131316]' : 'opacity-80 group-hover:opacity-100'
-                          }`}
-                          style={{ height: `${hPct}%` }}
-                        >
-                          <div className="bg-[#FF5A36]/75 w-full" style={{ height: `${(awake / winS) * 100}%` }} />
-                          <div className="bg-[#A78BFA] w-full" style={{ height: `${(rem / winS) * 100}%` }} />
-                          <div className="bg-[#7C93C3] w-full" style={{ height: `${(light / winS) * 100}%` }} />
-                          <div className="bg-[#5B6FA8] w-full" style={{ height: `${(deep / winS) * 100}%` }} />
-                        </div>
-                      ) : (
-                        <div
-                          className={`w-full max-w-[20px] rounded-t-sm bg-white/[0.04] ${
-                            isSelected ? 'ring-1 ring-[#F5F5F7]' : ''
-                          }`}
-                          style={{ height: '6%' }}
-                        />
-                      )}
-                      {isSelected && (
-                        <span className="absolute -bottom-5 font-mono text-[9px] font-semibold text-[#F5F5F7] whitespace-nowrap">
-                          {dateStr.slice(5)}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          {/* 30-Day HRV & Resting HR Curve */}
-          <section className="border-t border-white/[0.07] pt-7">
-            <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                  30-Day Overnight HRV
-                </div>
-                <p className="mt-1 text-xs text-[#71717A]">
-                  {hasHrvBaseline
-                    ? `Shaded band marks your ${baselineLow}–${baselineHigh} ms personal baseline. Gaps show unworn nights.`
-                    : 'Gaps show unworn nights.'}
+                <div className="text-xs font-medium text-ink-muted">30-day sleep duration</div>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  Select any bar to inspect that night’s stages
                 </p>
               </div>
-              <div className="flex items-center gap-5 font-mono text-xs tabular-nums">
-                <span className="text-[#71717A]">
-                  7d avg <strong className="text-[#F5F5F7]">{activeRecord?.hrv_weekly_avg ?? '—'} ms</strong>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-ink-muted">
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#7c93c3]" /> Deep
                 </span>
-                <span className="text-[#71717A]">
-                  RHR <strong className="text-[#F5F5F7]">{activeRecord?.resting_hr ?? '—'} bpm</strong>
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#7c93c3]/45" /> Light
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#4cc38a]/75" /> REM
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]/80" /> Awake
                 </span>
               </div>
             </div>
 
-            {(() => {
-              const svgW = 920;
-              const svgH = 200;
-              const padL = 30;
-              const padR = 14;
-              const padT = 16;
-              const padB = 26;
-              const plotW = svgW - padL - padR;
-              const plotH = svgH - padT - padB;
-              const vals = calendarDates
-                .map((d) => healthHistory.find((h) => h.date === d)?.hrv_last_night)
-                .filter((v): v is number => v != null);
-              const yMin = Math.min(20, ...(baselineLow != null ? [baselineLow - 12] : []), ...vals.map((v) => v - 5));
-              const yMax = Math.max(85, ...(baselineHigh != null ? [baselineHigh + 10] : []), ...vals.map((v) => v + 5));
-              const getY = (v: number) => padT + plotH - ((v - yMin) / Math.max(1, yMax - yMin)) * plotH;
-              const getX = (i: number) => padL + (i / Math.max(1, calendarDates.length - 1)) * plotW;
+            <div className="rounded-2xl border border-hairline bg-surface p-5">
+              <div className="overflow-x-auto">
+                <div className="min-w-[460px]">
+                  {/* Exact h-40 bar plot area (zero internal padding so 8/9 target line is exact) */}
+                  <div className="relative flex h-40 items-end gap-1">
+                    <div
+                      className="pointer-events-none absolute right-0 left-0 z-10 border-b border-dashed border-[#4cc38a]/45"
+                      style={{ bottom: `${(8 / 9) * 100}%` }}
+                    >
+                      <span className="absolute right-0 bottom-1 rounded bg-surface px-1 font-mono text-xs tabular-nums text-sage">
+                        8h
+                      </span>
+                    </div>
 
-              const segments: Array<Array<{ x: number; y: number }>> = [];
-              let cur: Array<{ x: number; y: number }> = [];
-              calendarDates.forEach((d, i) => {
-                const v = healthHistory.find((h) => h.date === d)?.hrv_last_night;
-                if (v != null) cur.push({ x: getX(i), y: getY(v) });
-                else if (cur.length) {
-                  segments.push(cur);
-                  cur = [];
-                }
-              });
-              if (cur.length) segments.push(cur);
+                    {calendarDates.map((dateStr) => {
+                      const rec = healthHistory.find((h) => h.date === dateStr);
+                      const hasSleep = Boolean(rec?.sleep_seconds && rec.sleep_seconds > 0);
+                      const isSelected = dateStr === selectedDate;
+                      const deep = rec?.deep_sleep_s ?? 0;
+                      const light = rec?.light_sleep_s ?? 0;
+                      const rem = rec?.rem_sleep_s ?? 0;
+                      const awake = rec?.awake_sleep_s ?? 0;
+                      const winS = Math.max(1, deep + light + rem + awake);
+                      const hrs = (rec?.sleep_seconds ?? 0) / 3600;
+                      const hPct = Math.min(100, (hrs / 9) * 100);
+                      const niceD = formatShortDate(dateStr);
 
-              return (
-                <div className="rounded-2xl bg-[#131316] p-4 sm:p-5">
-                  <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto max-h-[220px] select-none">
-                    {[40, 60, 80].map((tick) =>
-                      tick >= yMin && tick <= yMax ? (
-                        <g key={tick}>
-                          <line x1={padL} y1={getY(tick)} x2={svgW - padR} y2={getY(tick)} stroke="rgba(255,255,255,0.06)" />
-                          <text x={padL - 8} y={getY(tick) + 3} textAnchor="end" fill="#52525B" fontSize="9" fontFamily="monospace">
-                            {tick}
-                          </text>
-                        </g>
-                      ) : null
-                    )}
-                    {hasHrvBaseline && (
-                      <rect
-                        x={padL}
-                        y={getY(baselineHigh!)}
-                        width={plotW}
-                        height={Math.max(2, getY(baselineLow!) - getY(baselineHigh!))}
-                        fill="#34C77B"
-                        fillOpacity="0.08"
-                      />
-                    )}
-                    {segments.map((seg, idx) =>
-                      seg.length >= 2 ? (
-                        <polyline
-                          key={idx}
-                          fill="none"
-                          stroke="#34C77B"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          points={seg.map((p) => `${p.x},${p.y}`).join(' ')}
-                        />
-                      ) : null
-                    )}
-                    {calendarDates.map((d, i) => {
-                      const rec = healthHistory.find((h) => h.date === d);
-                      const v = rec?.hrv_last_night;
-                      if (v == null) return null;
-                      const isLow = baselineLow != null && v < baselineLow;
                       return (
-                        <g key={d} className="cursor-pointer" onClick={() => setSelectedDate(d)}>
-                          <title>{`${d}: ${v} ms${isLow ? ' (below baseline)' : ''}`}</title>
-                          <circle
-                            cx={getX(i)}
-                            cy={getY(v)}
-                            r={d === selectedDate ? 5.5 : isLow ? 4.5 : 3}
-                            fill={isLow ? '#F0A535' : '#34C77B'}
-                            stroke="#131316"
-                            strokeWidth="1.5"
-                          />
-                        </g>
+                        <button
+                          key={dateStr}
+                          type="button"
+                          onClick={() => setSelectedDate(dateStr)}
+                          title={
+                            hasSleep
+                              ? `${niceD}: ${hrs.toFixed(1)}h (Score ${rec?.sleep_score ?? '—'})`
+                              : `${niceD}: Not worn`
+                          }
+                          aria-label={
+                            hasSleep
+                              ? `${niceD}: ${hrs.toFixed(1)} hours sleep, score ${rec?.sleep_score ?? 'unavailable'}`
+                              : `${niceD}: No sleep recorded`
+                          }
+                          className="rk-focus group relative flex h-full flex-1 items-end justify-center rounded-t"
+                        >
+                          {hasSleep ? (
+                            <div
+                              className={`flex w-full max-w-[20px] flex-col justify-end overflow-hidden rounded-t transition-opacity duration-150 ease-[var(--ease-rk)] ${
+                                isSelected
+                                  ? 'ring-1 ring-[#ededed]'
+                                  : 'opacity-80 group-hover:opacity-100'
+                              }`}
+                              style={{ height: `${hPct}%` }}
+                            >
+                              <div className="w-full bg-[#d99b38]/80" style={{ height: `${(awake / winS) * 100}%` }} />
+                              <div className="w-full bg-[#4cc38a]/75" style={{ height: `${(rem / winS) * 100}%` }} />
+                              <div className="w-full bg-[#7c93c3]/45" style={{ height: `${(light / winS) * 100}%` }} />
+                              <div className="w-full bg-[#7c93c3]" style={{ height: `${(deep / winS) * 100}%` }} />
+                            </div>
+                          ) : (
+                            <div
+                              className={`h-[2px] w-full max-w-[20px] rounded-sm ${
+                                isSelected ? 'bg-[#ededed]' : 'bg-[rgba(237,237,237,0.12)]'
+                              }`}
+                            />
+                          )}
+                        </button>
                       );
                     })}
-                    {calendarDates.map((d, i) =>
-                      i % 6 === 0 || i === calendarDates.length - 1 ? (
-                        <text key={d} x={getX(i)} y={svgH - 6} textAnchor="middle" fill="#52525B" fontSize="9" fontFamily="monospace">
-                          {d.slice(5)}
-                        </text>
-                      ) : null
-                    )}
-                  </svg>
+                  </div>
+
+                  {/* Weekly X-axis labels cleanly below the h-40 bar area */}
+                  <div className="mt-2 flex items-center justify-between font-mono text-xs tabular-nums text-ink-muted">
+                    {calendarDates
+                      .filter((_, i) => i === 0 || i === 7 || i === 14 || i === 21 || i === calendarDates.length - 1)
+                      .map((d) => (
+                        <span key={d} className={d === selectedDate ? 'font-medium text-ink' : undefined}>
+                          {formatShortDate(d)}
+                        </span>
+                      ))}
+                  </div>
                 </div>
-              );
-            })()}
+              </div>
+            </div>
           </section>
 
           <DailyHealthRollupCard health={health} />
         </div>
       )}
 
-      {/* ── SUB-VIEW 4: FITNESS & GEAR (Readiness, Load, Threshold, Zones, PRs, Shoes) ── */}
+      {/* SUB-VIEW 4: FITNESS & GEAR */}
       {subTab === 'fitness' && (
-        <div className="space-y-10">
+        <div className="rk-fade-in space-y-10">
           {/* Top Metrics */}
-          <section className="grid grid-cols-2 md:grid-cols-4 gap-x-8 gap-y-6">
+          <section className="grid grid-cols-2 gap-x-8 gap-y-6 md:grid-cols-4">
             <div>
-              <div className="text-[11px] text-[#71717A]">VO2 Max</div>
-              <div className="mt-1.5 font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
-                {activeRecord?.vo2max ?? '—'}
+              <div className="text-xs text-ink-muted">VO2 max</div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-3xl font-medium tabular-nums text-ink">
+                  {activeRecord?.vo2max ?? '—'}
+                </span>
+                {activeRecord?.vo2max != null && (
+                  <span className="text-xs text-ink-muted">ml/kg/min</span>
+                )}
               </div>
-              <div className="mt-1 text-xs text-[#34C77B]">
+              <div className={`mt-1 text-xs ${vo2StatusColor(activeRecord?.training_status_phrase)}`}>
                 {activeRecord?.training_status_phrase
                   ? prettyPhrase(activeRecord.training_status_phrase)
                   : activeRecord?.vo2max != null
@@ -1486,30 +2063,34 @@ export function WatchSyncView({
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-[#71717A]">Acute Load (7d)</div>
-              <div className="mt-1.5 font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
+              <div className="text-xs text-ink-muted">Acute load (7d)</div>
+              <div className="mt-2 font-mono text-3xl font-medium tabular-nums text-ink">
                 {activeRecord?.acute_load ?? '—'}
               </div>
-              <div className="mt-1 text-xs text-[#71717A]">
+              <div className="mt-1 font-mono text-xs tabular-nums text-ink-muted">
                 Chronic {activeRecord?.chronic_load ?? '—'}
               </div>
             </div>
             <div>
-              <div className="flex items-center gap-1.5 text-[11px] text-[#71717A]">
-                <span>Workload Ratio (ACWR)</span>
+              <div className="flex items-center gap-2 text-xs text-ink-muted">
+                <span>Workload ratio (ACWR)</span>
                 <MetricInfoPopover metricKey="acwr" iconOnly />
               </div>
-              <div className="mt-1.5 font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
+              <div className="mt-2 font-mono text-3xl font-medium tabular-nums text-ink">
                 {activeRecord?.acwr_ratio != null ? activeRecord.acwr_ratio.toFixed(2) : '—'}
               </div>
-              <div className="mt-1 text-xs text-[#71717A]">Sweet spot 0.8–1.3</div>
+              <div className="mt-1 text-xs tabular-nums text-ink-muted">Sweet spot 0.8–1.3</div>
             </div>
             <div>
-              <div className="text-[11px] text-[#71717A]">Low Aerobic Focus</div>
-              <div className="mt-1.5 font-mono text-3xl font-semibold tabular-nums text-[#F5F5F7]">
+              <div className="text-xs text-ink-muted">Low aerobic focus</div>
+              <div className="mt-2 font-mono text-3xl font-medium tabular-nums text-ink">
                 {lowAerobic != null ? Math.round(lowAerobic) : '—'}
               </div>
-              <div className={`mt-1 text-xs ${isLowShortage ? 'text-[#F0A535]' : 'text-[#34C77B]'}`}>
+              <div
+                className={`mt-1 text-xs tabular-nums ${
+                  lowAerobic == null ? 'text-ink-muted' : isLowShortage ? 'text-amber' : 'text-sage'
+                }`}
+              >
                 {lowAerobic != null
                   ? lowMin != null && lowMax != null
                     ? `Target ${lowMin}–${lowMax}`
@@ -1519,15 +2100,25 @@ export function WatchSyncView({
             </div>
           </section>
 
-          <TrainingReadinessCard health={health} />
+          {hasLoadData && (
+            <section className="border-t border-hairline pt-8">
+              <div className="mb-5">
+                <div className="text-xs font-medium text-ink-muted">4-week load balance</div>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  Vertical tick marks show minimum target thresholds per pathway
+                </p>
+              </div>
+              {renderLoadBars()}
+            </section>
+          )}
+
+          <TrainingReadinessCard health={health} variant="section" />
           <GarminPhysiologyCard health={health} />
 
-          {/* Zones */}
-          <section className="grid grid-cols-1 lg:grid-cols-2 gap-10 border-t border-white/[0.07] pt-7">
+          {/* Zones & Personal Records */}
+          <section className="grid grid-cols-1 gap-10 border-t border-hairline pt-8 lg:grid-cols-2">
             <div>
-              <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                Heart Rate Zones
-              </div>
+              <div className="mb-2 text-xs font-medium text-ink-muted">Heart rate zones</div>
               {health?.hr_zones && health.hr_zones.length > 0 ? (
                 <ZoneRows zones={health.hr_zones} unit="bpm" labeled />
               ) : (
@@ -1544,97 +2135,116 @@ export function WatchSyncView({
                 />
               )}
               {!health?.hr_zones?.length && (
-                <p className="mt-2 text-[11px] text-[#52525B]">Default estimate — connect Garmin to pull your exact zones.</p>
+                <p className="mt-2 text-xs text-ink-muted">
+                  Default estimate — connect Garmin to pull your exact zones
+                </p>
               )}
             </div>
 
-            {/* Personal Records */}
             <div>
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                  Personal Records
-                </span>
-                <Trophy className="h-3.5 w-3.5 text-[#F0A535]" />
-              </div>
+              <div className="mb-2 text-xs font-medium text-ink-muted">Personal records</div>
               {dedupedPrs.length > 0 || health?.longest_run_m != null ? (
-                <div className="divide-y divide-white/[0.06]">
+                <div className="divide-y divide-hairline">
                   {dedupedPrs.map((e) => (
-                    <div key={e.id} className="flex items-center justify-between py-2.5 text-xs">
-                      <div>
-                        <span className="font-medium text-[#F5F5F7]">{e.label}</span>
-                        <span className="ml-2 text-[#52525B] font-mono">{e.date}</span>
+                    <div key={e.id} className="flex items-center justify-between py-3 text-xs">
+                      <div className="min-w-0">
+                        <span className="font-medium text-ink">{e.label}</span>
+                        <span className="ml-2 font-mono tabular-nums text-ink-muted">
+                          {formatShortDate(e.date, true)}
+                        </span>
                       </div>
-                      <div className="font-mono tabular-nums">
-                        <span className="font-semibold text-[#F5F5F7]">{formatTime(e.time_s)}</span>
-                        <span className="ml-2.5 text-[#71717A]">{formatPaceUnit(e.time_s, e.distance_m)}</span>
+                      <div className="shrink-0 font-mono tabular-nums">
+                        <span className="font-medium text-ink">{formatTime(e.time_s)}</span>
+                        <span className="ml-3 text-ink-muted">
+                          {formatPaceUnit(e.time_s, e.distance_m)}
+                        </span>
                       </div>
                     </div>
                   ))}
                   {health?.longest_run_m != null && (
-                    <div className="flex items-center justify-between py-2.5 text-xs">
-                      <div>
-                        <span className="font-medium text-[#F5F5F7]">Longest Run</span>
+                    <div className="flex items-center justify-between py-3 text-xs">
+                      <div className="min-w-0">
+                        <span className="font-medium text-ink">Longest run</span>
                         {health.longest_run_date && (
-                          <span className="ml-2 text-[#52525B] font-mono">{health.longest_run_date}</span>
+                          <span className="ml-2 font-mono tabular-nums text-ink-muted">
+                            {formatShortDate(health.longest_run_date, true)}
+                          </span>
                         )}
                       </div>
-                      <span className="font-mono font-semibold text-[#F5F5F7]">
+                      <span className="font-mono font-medium tabular-nums text-ink">
                         {formatDist(health.longest_run_m)}
                       </span>
                     </div>
                   )}
                 </div>
               ) : (
-                <p className="py-4 text-xs text-[#71717A]">No personal records recorded yet.</p>
+                <p className="py-4 text-xs text-ink-muted">No personal records recorded yet</p>
               )}
             </div>
           </section>
 
           {/* Shoes & Gear */}
-          <section className="border-t border-white/[0.07] pt-7">
-            <div className="mb-4 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#71717A]">
-                Shoe Rotation
-              </span>
+          <section className="border-t border-hairline pt-8">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-baseline gap-3">
+                <span className="text-xs font-medium text-ink-muted">Shoe rotation</span>
+                <span className="font-mono text-xs tabular-nums text-ink-muted">
+                  Ticks at 50% / 80% wear
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={onGoToPredict ?? onGoToAiPlan}
-                className="text-xs font-medium text-[#A1A1AA] hover:text-[#F5F5F7]"
+                className="rk-focus rounded text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:text-ink"
               >
                 Compare shoes in Predict →
               </button>
             </div>
             {activeGearList.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-x-8 gap-y-6">
+              <div className="grid grid-cols-1 gap-x-8 gap-y-6 md:grid-cols-3">
                 {activeGearList.map((g) => {
-                  const pct = Math.min(
-                    100,
-                    g.percent_worn ?? (g.distance_miles / (g.max_distance_miles || 400)) * 100
+                  const pct = Math.max(
+                    0,
+                    Math.min(
+                      100,
+                      g.percent_worn ?? (g.distance_miles / (g.max_distance_miles || 400)) * 100
+                    )
                   );
                   const distVal = unitSystem === 'metric' ? g.distance_miles * 1.609344 : g.distance_miles;
                   const maxVal = unitSystem === 'metric' ? g.max_distance_miles * 1.609344 : g.max_distance_miles;
                   const unitLabel = unitSystem === 'metric' ? 'km' : 'mi';
+                  const barClass = pct >= 80 ? 'bg-danger' : pct >= 50 ? 'bg-amber' : 'bg-sage';
+
                   return (
                     <div key={g.gear_id}>
                       <div className="flex items-baseline justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-[11px] uppercase tracking-wider text-[#71717A]">{g.brand}</div>
-                          <div className="truncate text-sm font-semibold text-[#F5F5F7]">{g.name}</div>
+                          <div className="text-xs text-ink-muted">{g.brand}</div>
+                          <div className="truncate text-sm font-medium text-ink">{g.name}</div>
                         </div>
-                        <span className="font-mono text-xs text-[#A1A1AA] shrink-0">
+                        <span className="shrink-0 font-mono text-xs tabular-nums text-ink-secondary">
                           {distVal.toFixed(0)} / {maxVal.toFixed(0)} {unitLabel}
                         </span>
                       </div>
-                      <div className="mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/[0.08]">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${pct}%`,
-                            backgroundColor: pct >= 80 ? '#FF5A36' : pct >= 50 ? '#F0A535' : '#34C77B',
-                          }}
+                      <div className="relative mt-3 h-1 w-full">
+                        <div className="h-full w-full overflow-hidden rounded bg-[rgba(237,237,237,0.08)]">
+                          <div
+                            className={`h-full w-full origin-left rounded transition-transform duration-300 ease-[var(--ease-rk)] ${barClass}`}
+                            style={{ transform: `scaleX(${pct / 100})` }}
+                          />
+                        </div>
+                        <span
+                          className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#ededed]/35"
+                          style={{ left: '50%' }}
+                          title="50% worn"
+                        />
+                        <span
+                          className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#ededed]/55"
+                          style={{ left: '80%' }}
+                          title="80% worn"
                         />
                       </div>
-                      <div className="mt-1.5 text-[11px] text-[#52525B]">
+                      <div className="mt-2 font-mono text-xs tabular-nums text-ink-muted">
                         {Math.max(0, maxVal - distVal).toFixed(0)} {unitLabel} left · {g.status}
                       </div>
                     </div>
@@ -1642,15 +2252,15 @@ export function WatchSyncView({
                 })}
               </div>
             ) : (
-              <p className="text-xs text-[#71717A]">
-                No shoes synced from Garmin Connect yet. You can compare racing shoes anytime in the Predict tab.
+              <p className="text-xs text-ink-muted">
+                No shoes synced from Garmin yet — compare racing shoes anytime in Predict
               </p>
             )}
           </section>
         </div>
       )}
 
-      {/* ── Slide-Over Run Coaching Debrief Drawer ── */}
+      {/* Slide-Over Run Coaching Debrief Drawer */}
       <RunDetailDrawer
         activity={selectedRun}
         allActivities={runningActivities}

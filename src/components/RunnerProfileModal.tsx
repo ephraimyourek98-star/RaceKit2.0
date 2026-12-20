@@ -1,16 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Check,
-  ChevronRight,
-  Flame,
-  KeyRound,
   Lock,
-  Sparkles,
-  Trophy,
   Unlock,
   User,
   X,
-  Zap,
 } from 'lucide-react';
 import { PredictionEngine } from '../lib/predictionEngine';
 import type { Effort, RunnerProfile, TrainingFocusId } from '../lib/types';
@@ -20,12 +13,14 @@ interface RunnerProfileModalProps {
   onClose: () => void;
   profile: RunnerProfile;
   efforts?: Effort[];
-  onSaveProfile: (updated: RunnerProfile, passcode?: string) => void;
+  onSaveProfile: (updated: RunnerProfile, passcode?: string) => Promise<boolean> | boolean | void;
   isOwnerUnlocked: boolean;
   onToggleOwnerLock: (passcode: string) => Promise<boolean> | boolean;
   /** Display name of the signed-in user (prefills Athlete Name instead of "Guest Runner") */
   signedInName?: string | null;
 }
+
+const MI_TO_KM = 1.609344;
 
 const BENCHMARK_PRESETS = [
   { label: '5K', distM: 5000, defaultMin: 22, defaultSec: 30 },
@@ -37,11 +32,11 @@ const BENCHMARK_PRESETS = [
 ];
 
 const FOCUS_OPTIONS: Array<{ id: TrainingFocusId; title: string; desc: string }> = [
-  { id: 'track_mid', title: 'Track Mid-Distance', desc: '800m / 1600m / Mile speed & aerobic balance' },
-  { id: 'track_long', title: 'Track Long-Distance', desc: '3200m / 5K track endurance & sustained tempo' },
-  { id: 'xc', title: 'Cross Country', desc: '5K / 8K terrain resilience & anaerobic tolerance' },
-  { id: 'half_marathon', title: 'Half Marathon', desc: 'Threshold cruise intervals & long aerobic runs' },
-  { id: 'base_building', title: 'Base Building', desc: 'Pure low-aerobic Zone 2 mitochondrial capacity' },
+  { id: 'track_mid', title: 'Track mid-distance', desc: '800m / 1600m / mile speed and aerobic balance' },
+  { id: 'track_long', title: 'Track long-distance', desc: '3200m / 5K track endurance and sustained tempo' },
+  { id: 'xc', title: 'Cross country', desc: '5K / 8K terrain resilience and anaerobic tolerance' },
+  { id: 'half_marathon', title: 'Half marathon', desc: 'Threshold cruise intervals and long aerobic runs' },
+  { id: 'base_building', title: 'Base building', desc: 'Low-aerobic Zone 2 endurance capacity' },
 ];
 
 export function RunnerProfileModal({
@@ -58,16 +53,14 @@ export function RunnerProfileModal({
   const [name, setName] = useState(
     isPlaceholderName && signedInName ? signedInName : profile.name || 'Runner'
   );
-  // Prefill from the signed-in user's display name whenever the profile still has the guest placeholder
-  useEffect(() => {
-    if (isOpen && isPlaceholderName && signedInName) setName(signedInName);
-  }, [isOpen, isPlaceholderName, signedInName]);
   const [units, setUnits] = useState<'mi' | 'km'>(profile.units || 'mi');
-  const [selectedPresetLabel, setSelectedPresetLabel] = useState(profile.benchmark_label || '5K');
+  const [selectedPresetLabel, setSelectedPresetLabel] = useState<string>(
+    profile.benchmark_label || '5K'
+  );
 
   const initialTimeS = profile.benchmark_time_s || 1350;
   const [min, setMin] = useState(Math.floor(initialTimeS / 60));
-  const [sec, setSec] = useState(initialTimeS % 60);
+  const [sec, setSec] = useState(() => Number((initialTimeS % 60).toFixed(2)));
 
   // Cache user-adjusted or distance-specific times during session
   const [customTimes, setCustomTimes] = useState<Record<string, number>>(() => {
@@ -78,21 +71,6 @@ export function RunnerProfileModal({
     return initial;
   });
 
-  // Re-sync when modal opens or profile changes
-  useEffect(() => {
-    if (isOpen) {
-      const bTime = profile.benchmark_time_s || 1350;
-      const bLabel = profile.benchmark_label || '5K';
-      setSelectedPresetLabel(bLabel);
-      setMin(Math.floor(bTime / 60));
-      setSec(bTime % 60);
-      setCustomTimes((prev) => ({
-        ...prev,
-        [bLabel]: bTime,
-      }));
-    }
-  }, [isOpen, profile.benchmark_time_s, profile.benchmark_label]);
-
   const [weeklyMiles, setWeeklyMiles] = useState(profile.weekly_miles || 25);
   const [primaryFocus, setPrimaryFocus] = useState<TrainingFocusId>(profile.primary_focus || 'track_mid');
 
@@ -100,6 +78,50 @@ export function RunnerProfileModal({
   const [passcode, setPasscode] = useState('');
   const [passcodeError, setPasscodeError] = useState('');
   const [showPasscodeField, setShowPasscodeField] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Reset all fields when modal opens or saved profile changes
+  useEffect(() => {
+    if (!isOpen) return;
+    const nextIsPlaceholder =
+      !profile.name || profile.name === 'Guest Runner' || profile.name === 'Runner';
+    setName(nextIsPlaceholder && signedInName ? signedInName : profile.name || 'Runner');
+    setUnits(profile.units || 'mi');
+    const bTime = profile.benchmark_time_s || 1350;
+    const bLabel = profile.benchmark_label || '5K';
+    setSelectedPresetLabel(bLabel);
+    setMin(Math.floor(bTime / 60));
+    setSec(Number((bTime % 60).toFixed(2)));
+    setCustomTimes(
+      profile.benchmark_label && profile.benchmark_time_s
+        ? { [profile.benchmark_label]: profile.benchmark_time_s }
+        : {}
+    );
+    setWeeklyMiles(profile.weekly_miles || 25);
+    setPrimaryFocus(profile.primary_focus || 'track_mid');
+    setPasscode('');
+    setPasscodeError('');
+    setShowPasscodeField(false);
+    setSaving(false);
+  }, [
+    isOpen,
+    profile.name,
+    profile.units,
+    profile.benchmark_time_s,
+    profile.benchmark_label,
+    profile.weekly_miles,
+    profile.primary_focus,
+    signedInName,
+  ]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   // Compute distance for currently selected preset
   const currentDistM = useMemo(() => {
@@ -128,16 +150,16 @@ export function RunnerProfileModal({
         avg_weekly_miles: weeklyMiles,
       });
       const zones = engine.getTrainingZones();
-      const vdot = engine.effectiveVdot ?? Math.round(54.6);
+      const vdot = engine.effectiveVdot;
       return {
-        vdot: Number(vdot.toFixed(1)),
+        vdot: typeof vdot === 'number' && Number.isFinite(vdot) ? Number(vdot.toFixed(1)) : null,
         easyPace: zones.easy.label,
         thresholdPace: zones.threshold.label,
         intervalPace: zones.interval.label,
       };
     } catch {
       return {
-        vdot: 50.0,
+        vdot: null,
         easyPace: '8:00–8:40/mi',
         thresholdPace: '6:40–6:55/mi',
         intervalPace: '6:05–6:20/mi',
@@ -146,6 +168,9 @@ export function RunnerProfileModal({
   }, [currentDistM, totalSeconds, selectedPresetLabel, weeklyMiles]);
 
   if (!isOpen) return null;
+
+  const formatVolume = (miles: number) =>
+    units === 'km' ? `${Math.round(miles * MI_TO_KM)} km` : `${miles} mi`;
 
   const handleMinChange = (val: number) => {
     const m = Math.max(0, val);
@@ -157,7 +182,8 @@ export function RunnerProfileModal({
   };
 
   const handleSecChange = (val: number) => {
-    const s = Math.min(59, Math.max(0, val));
+    const clamped = Math.min(59.99, Math.max(0, Number.isFinite(val) ? val : 0));
+    const s = Number(clamped.toFixed(2));
     setSec(s);
     setCustomTimes((prev) => ({
       ...prev,
@@ -165,7 +191,7 @@ export function RunnerProfileModal({
     }));
   };
 
-  const handleSelectPreset = (p: typeof BENCHMARK_PRESETS[0]) => {
+  const handleSelectPreset = (p: (typeof BENCHMARK_PRESETS)[0]) => {
     // 1. If previously entered or saved in customTimes for this session:
     let targetSeconds = customTimes[p.label];
 
@@ -232,21 +258,35 @@ export function RunnerProfileModal({
     }));
   };
 
-  const handleUnlockPasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUnlockPasscode = async () => {
     setPasscodeError('');
-    const success = await onToggleOwnerLock(passcode.trim());
-    if (!success) {
-      setPasscodeError('Invalid Owner Passcode. (Passcode required for personal Garmin MCP link)');
-    } else {
-      setPasscode('');
-      setShowPasscodeField(false);
+    try {
+      const success = await onToggleOwnerLock(passcode.trim());
+      if (!success) {
+        setPasscodeError('Invalid owner passcode');
+      } else {
+        setPasscode('');
+        setShowPasscodeField(false);
+      }
+    } catch (err) {
+      setPasscodeError(
+        err instanceof Error && err.message ? err.message : 'Unable to verify owner passcode'
+      );
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const timeFmt = `${min}:${sec.toString().padStart(2, '0')}`;
+    if (saving) return;
+    setPasscodeError('');
+    const trimmedPasscode = passcode.trim();
+    const wholeSec = Math.floor(sec);
+    const frac = Number((sec - wholeSec).toFixed(2));
+    const secFmt =
+      frac > 0
+        ? `${wholeSec.toString().padStart(2, '0')}${frac.toFixed(2).replace(/^0/, '').replace(/0+$/, '')}`
+        : wholeSec.toString().padStart(2, '0');
+    const timeFmt = `${min}:${secFmt}`;
     const updated: RunnerProfile = {
       name: name.trim() || 'Runner',
       units,
@@ -254,106 +294,140 @@ export function RunnerProfileModal({
       benchmark_label: selectedPresetLabel,
       benchmark_time_s: totalSeconds,
       benchmark_time_fmt: timeFmt,
-      vdot: liveFitness.vdot,
+      vdot: liveFitness.vdot ?? profile.vdot ?? 0,
       weekly_miles: weeklyMiles,
       primary_focus: primaryFocus,
       is_owner: isOwnerUnlocked,
       onboarded: true,
     };
-    onSaveProfile(updated, passcode.trim() || undefined);
-    onClose();
+
+    setSaving(true);
+    try {
+      const result = await onSaveProfile(
+        updated,
+        !isOwnerUnlocked && trimmedPasscode ? trimmedPasscode : undefined
+      );
+      if (result === false) {
+        setShowPasscodeField(true);
+        setPasscodeError('Invalid owner passcode');
+        return;
+      }
+      setPasscode('');
+      setShowPasscodeField(false);
+      setPasscodeError('');
+      onClose();
+    } catch {
+      setPasscodeError('Could not save profile');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      {/* iOS Apple Dark Mode Backdrop */}
       <div
-        className="fixed inset-0 bg-black/80 backdrop-blur-md transition-opacity"
-        onClick={profile.onboarded ? onClose : undefined}
+        className="fixed inset-0 bg-black/70 rk-fade-in"
+        onClick={onClose}
         aria-hidden="true"
       />
 
-      {/* Modal Dialog */}
-      <div className="relative z-10 w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-3xl border border-white/10 bg-[#1C1C1E] p-6 text-white shadow-2xl sm:p-8">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-white/10">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0A84FF]/20 text-[#0A84FF]">
-              <User className="h-5 w-5" />
+      <div
+        className="relative z-10 w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-white/[0.08] bg-[#19191b] p-6 text-[#ededed] shadow-[0_16px_48px_rgba(0,0,0,0.45)] rk-rise-in"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="runner-profile-title"
+      >
+        <div className="flex items-start justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#232325] text-[#ededed]">
+              <User className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
             </div>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-white">Runner Profile &amp; Fitness</h2>
-              <p className="text-xs text-[#8E8E93]">Personalized paces, Daniels VDOT, and multi-user preferences</p>
+            <div className="min-w-0">
+              <h2 id="runner-profile-title" className="text-lg font-medium text-[#ededed]">
+                Runner profile and fitness
+              </h2>
+              <p className="text-xs text-[#85858b]">
+                Personalized paces, Daniels VDOT, and profile preferences
+              </p>
             </div>
           </div>
-          {profile.onboarded && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full p-1.5 text-[#8E8E93] hover:bg-white/10 hover:text-white transition-colors"
-              aria-label="Close"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#85858b] hover:bg-[#232325] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
+            aria-label="Close"
+          >
+            <X className="h-4 w-4" strokeWidth={1.5} />
+          </button>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-6">
-          {/* Athlete Name & Units */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2 space-y-1.5">
-              <label htmlFor="runner-name" className="text-xs font-semibold text-[#8E8E93] uppercase tracking-wider">
-                Athlete Name
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-4 items-start">
+            <div className="space-y-1">
+              <label htmlFor="runner-name" className="block text-xs font-medium text-[#a1a1a6]">
+                Athlete name
               </label>
               <input
                 id="runner-name"
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Ephraim, Sarah, Alex"
-                className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3.5 py-2.5 text-sm font-semibold text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                placeholder="Alex"
+                className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] px-3 text-sm font-medium text-[#ededed] placeholder-[#a1a1a6] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
                 required
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[#8E8E93] uppercase tracking-wider">
+
+            <div className="space-y-1">
+              <span id="runner-units-label" className="block text-xs font-medium text-[#a1a1a6]">
                 Units
-              </label>
-              <div className="flex rounded-xl border border-white/10 bg-[#2C2C2E] p-1 text-xs font-semibold">
+              </span>
+              <div
+                className="flex h-10 rounded-xl border border-white/[0.08] bg-[#232325] p-1 gap-1"
+                role="group"
+                aria-labelledby="runner-units-label"
+              >
                 <button
                   type="button"
                   onClick={() => setUnits('mi')}
-                  className={`flex-1 rounded-lg py-1.5 transition-colors ${
-                    units === 'mi' ? 'bg-[#0A84FF] text-white shadow-sm' : 'text-[#8E8E93] hover:text-white'
+                  aria-pressed={units === 'mi'}
+                  className={`flex-1 h-8 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer ${
+                    units === 'mi'
+                      ? 'bg-[#FF5A36] text-[#0f0f10]'
+                      : 'text-[#a1a1a6] hover:text-[#ededed]'
                   }`}
                 >
-                  Miles (mi)
+                  Miles
                 </button>
                 <button
                   type="button"
                   onClick={() => setUnits('km')}
-                  className={`flex-1 rounded-lg py-1.5 transition-colors ${
-                    units === 'km' ? 'bg-[#0A84FF] text-white shadow-sm' : 'text-[#8E8E93] hover:text-white'
+                  aria-pressed={units === 'km'}
+                  className={`flex-1 h-8 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer ${
+                    units === 'km'
+                      ? 'bg-[#FF5A36] text-[#0f0f10]'
+                      : 'text-[#a1a1a6] hover:text-[#ededed]'
                   }`}
                 >
-                  Kilometers (km)
+                  Kilometers
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Benchmark Race / Time Trial Performance */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-[#8E8E93] uppercase tracking-wider flex items-center gap-1.5">
-                <Trophy className="h-3.5 w-3.5 text-[#FF9F0A]" />
-                Recent Benchmark Performance (PR or Time Trial)
-              </label>
-              <span className="text-[11px] text-[#8E8E93]">Calculates your true VDOT &amp; zones</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span id="runner-benchmark-label" className="text-xs font-medium text-[#a1a1a6]">
+                Recent benchmark performance
+              </span>
+              <span className="text-xs text-[#85858b]">Calculates VDOT and zones</span>
             </div>
 
-            {/* Presets Grid */}
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            <div
+              className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+              role="group"
+              aria-labelledby="runner-benchmark-label"
+            >
               {BENCHMARK_PRESETS.map((p) => {
                 const active = selectedPresetLabel === p.label;
                 return (
@@ -361,10 +435,11 @@ export function RunnerProfileModal({
                     key={p.label}
                     type="button"
                     onClick={() => handleSelectPreset(p)}
-                    className={`rounded-xl border py-2 text-center text-xs font-bold transition-all ${
+                    aria-pressed={active}
+                    className={`h-9 rounded-lg border px-2 text-center text-xs font-medium whitespace-nowrap transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer ${
                       active
-                        ? 'border-[#0A84FF] bg-[#0A84FF]/20 text-[#0A84FF]'
-                        : 'border-white/10 bg-[#2C2C2E] text-[#8E8E93] hover:border-white/20 hover:text-white'
+                        ? 'border-[#FF5A36] bg-[#FF5A36]/10 text-[#FF5A36]'
+                        : 'border-white/[0.08] bg-[#232325] text-[#a1a1a6] hover:text-[#ededed]'
                     }`}
                   >
                     {p.label}
@@ -373,95 +448,107 @@ export function RunnerProfileModal({
               })}
             </div>
 
-            {/* Time Inputs */}
-            <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#2C2C2E] p-3">
-              <div className="flex-1 flex items-center gap-2">
-                <span className="text-xs font-semibold text-[#8E8E93]">Time:</span>
-                <div className="flex items-center gap-1.5 font-mono">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#232325] p-3">
+              <div className="flex items-center gap-2">
+                <label htmlFor="runner-benchmark-min" className="text-xs font-medium text-[#a1a1a6]">
+                  Time
+                </label>
+                <div className="flex items-center gap-2 font-mono tabular-nums">
                   <input
+                    id="runner-benchmark-min"
                     type="number"
                     min="1"
                     max="300"
                     value={min}
                     onChange={(e) => handleMinChange(parseInt(e.target.value) || 0)}
-                    className="w-16 rounded-lg border border-white/10 bg-[#1C1C1E] px-2 py-1.5 text-center text-sm font-bold text-white focus:border-[#0A84FF] focus:outline-none"
+                    aria-label="Benchmark minutes"
+                    className="w-16 h-9 rounded-md border border-white/[0.08] bg-[#141415] px-2 text-center text-sm font-medium text-[#ededed] focus:border-[#FF5A36] rk-focus"
                   />
-                  <span className="text-[#8E8E93] font-bold">:</span>
+                  <span className="text-[#a1a1a6]" aria-hidden="true">:</span>
                   <input
+                    id="runner-benchmark-sec"
                     type="number"
                     min="0"
-                    max="59"
-                    value={sec.toString().padStart(2, '0')}
-                    onChange={(e) => handleSecChange(parseInt(e.target.value) || 0)}
-                    className="w-14 rounded-lg border border-white/10 bg-[#1C1C1E] px-2 py-1.5 text-center text-sm font-bold text-white focus:border-[#0A84FF] focus:outline-none"
+                    max="59.99"
+                    step="0.01"
+                    value={Number.isInteger(sec) ? sec.toString().padStart(2, '0') : sec.toString()}
+                    onChange={(e) => handleSecChange(parseFloat(e.target.value) || 0)}
+                    aria-label="Benchmark seconds"
+                    className="w-16 h-9 rounded-md border border-white/[0.08] bg-[#141415] px-2 text-center text-sm font-medium text-[#ededed] focus:border-[#FF5A36] rk-focus"
                   />
                 </div>
-                <span className="text-xs text-[#8E8E93]">(mm:ss)</span>
+                <span className="text-xs font-mono text-[#a1a1a6]">mm:ss</span>
               </div>
 
-              {/* VDOT Badge */}
-              <div className="flex items-center gap-2 rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 px-3 py-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-[#0A84FF]" />
-                <span className="text-xs font-bold text-[#0A84FF] font-mono">
-                  VDOT {liveFitness.vdot}
+              <div className="flex h-9 items-center rounded-md border border-white/[0.08] bg-[#19191b] px-3">
+                <span className="text-xs font-mono tabular-nums font-medium text-[#FF5A36]">
+                  VDOT {liveFitness.vdot !== null ? liveFitness.vdot.toFixed(1) : '—'}
                 </span>
               </div>
             </div>
 
-            {/* Live Calculated Paces Preview */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl border border-white/10 bg-[#2C2C2E]/60 p-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-white/[0.08] bg-[#232325] p-3 text-xs">
               <div>
-                <div className="text-[10px] uppercase font-semibold text-[#8E8E93]">Easy (Zone 2)</div>
-                <div className="mt-0.5 font-mono font-bold text-[#30D158]">{liveFitness.easyPace}</div>
+                <div className="text-xs text-[#a1a1a6]">Easy (Zone 2)</div>
+                <div className="mt-1 font-mono tabular-nums font-medium text-[#4cc38a]">
+                  {liveFitness.easyPace}
+                </div>
               </div>
               <div>
-                <div className="text-[10px] uppercase font-semibold text-[#8E8E93]">Threshold (Tempo)</div>
-                <div className="mt-0.5 font-mono font-bold text-[#FF9F0A]">{liveFitness.thresholdPace}</div>
+                <div className="text-xs text-[#a1a1a6]">Threshold</div>
+                <div className="mt-1 font-mono tabular-nums font-medium text-[#d99b38]">
+                  {liveFitness.thresholdPace}
+                </div>
               </div>
               <div>
-                <div className="text-[10px] uppercase font-semibold text-[#8E8E93]">Interval (VO2)</div>
-                <div className="mt-0.5 font-mono font-bold text-[#FF453A]">{liveFitness.intervalPace}</div>
+                <div className="text-xs text-[#a1a1a6]">Interval (VO2)</div>
+                <div className="mt-1 flex items-center gap-1.5 font-mono tabular-nums font-medium text-[#ededed]">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e5484d]" aria-hidden="true" />
+                  <span>{liveFitness.intervalPace}</span>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Weekly Mileage & Training Focus */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-[#8E8E93] uppercase tracking-wider">
-                  Target Weekly Mileage
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <label htmlFor="runner-weekly-target" className="font-medium text-[#a1a1a6]">
+                  Weekly target
                 </label>
-                <span className="font-mono text-xs font-bold text-white">{weeklyMiles} mi / week</span>
+                <span className="font-mono tabular-nums font-medium text-[#ededed]">
+                  {formatVolume(weeklyMiles)} / week
+                </span>
               </div>
               <input
+                id="runner-weekly-target"
                 type="range"
                 min="10"
                 max="80"
                 step="5"
                 value={weeklyMiles}
                 onChange={(e) => setWeeklyMiles(parseInt(e.target.value) || 25)}
-                className="w-full accent-[#0A84FF] bg-white/10 rounded-lg cursor-pointer h-2"
+                className="racekit-slider w-full cursor-pointer rounded-lg rk-focus"
               />
-              <div className="flex justify-between text-[10px] text-[#8E8E93] font-mono">
-                <span>10 mi</span>
-                <span>35 mi</span>
-                <span>80 mi</span>
+              <div className="flex justify-between text-xs font-mono tabular-nums text-[#85858b]">
+                <span>{formatVolume(10)}</span>
+                <span>{formatVolume(45)}</span>
+                <span>{formatVolume(80)}</span>
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[#8E8E93] uppercase tracking-wider">
-                Primary Focus
+            <div className="space-y-1">
+              <label htmlFor="runner-primary-focus" className="block text-xs font-medium text-[#a1a1a6]">
+                Primary focus
               </label>
               <select
+                id="runner-primary-focus"
                 value={primaryFocus}
                 onChange={(e) => setPrimaryFocus(e.target.value as TrainingFocusId)}
-                aria-label="Primary Focus"
-                className="w-full rounded-xl border border-white/10 bg-[#2C2C2E] px-3 py-2 text-xs font-semibold text-white focus:border-[#0A84FF] focus:outline-none"
+                className="w-full h-10 rounded-lg border border-white/[0.08] bg-[#232325] px-3 text-xs font-medium text-[#ededed] focus:border-[#FF5A36] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus"
               >
                 {FOCUS_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id} className="bg-[#1C1C1E] text-white">
+                  <option key={opt.id} value={opt.id} className="bg-[#19191b] text-[#ededed]">
                     {opt.title}
                   </option>
                 ))}
@@ -469,32 +556,31 @@ export function RunnerProfileModal({
             </div>
           </div>
 
-          {/* Owner Mode / Passcode Section */}
-          <div className="rounded-2xl border border-white/10 bg-[#2C2C2E]/40 p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+          <div className="rounded-xl border border-white/[0.08] bg-[#232325] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
                 {isOwnerUnlocked ? (
-                  <Unlock className="h-4 w-4 text-[#30D158]" />
+                  <Unlock className="h-4 w-4 shrink-0 text-[#a1a1a6] mt-1" strokeWidth={1.5} aria-hidden="true" />
                 ) : (
-                  <Lock className="h-4 w-4 text-[#8E8E93]" />
+                  <Lock className="h-4 w-4 shrink-0 text-[#85858b] mt-1" strokeWidth={1.5} aria-hidden="true" />
                 )}
-                <div>
-                  <div className="text-xs font-bold text-white flex items-center gap-2">
-                    {isOwnerUnlocked ? 'Owner Mode Active' : 'Guest Mode (Safe & Private)'}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#ededed]">
+                    <span>{isOwnerUnlocked ? 'Owner mode active' : 'Guest mode'}</span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      className={`rounded-md px-2 py-1 text-xs font-medium ${
                         isOwnerUnlocked
-                          ? 'bg-[#30D158]/20 text-[#30D158]'
-                          : 'bg-white/10 text-[#8E8E93]'
+                          ? 'bg-[#4cc38a]/10 text-[#4cc38a]'
+                          : 'bg-[#19191b] text-[#a1a1a6]'
                       }`}
                     >
-                      {isOwnerUnlocked ? 'Garmin MCP Synced' : 'Clean Slate'}
+                      {isOwnerUnlocked ? 'Garmin synced' : 'Clean slate'}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[#8E8E93]">
+                  <p className="text-xs text-[#a1a1a6]">
                     {isOwnerUnlocked
-                      ? 'Connected to Garmin watch data. Dover runs and health metrics are unlocked.'
-                      : 'Visitors and guests use their own customized paces and personal watch telemetry.'}
+                      ? 'Connected to synced Garmin activities and recovery metrics'
+                      : 'Uses custom paces and separate profile settings'}
                   </p>
                 </div>
               </div>
@@ -503,26 +589,40 @@ export function RunnerProfileModal({
                 <button
                   type="button"
                   onClick={() => setShowPasscodeField(true)}
-                  className="rounded-xl border border-white/10 bg-[#1C1C1E] px-3 py-1.5 text-xs font-semibold text-[#8E8E93] hover:text-white transition-colors"
+                  className="h-9 shrink-0 rounded-md border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
                 >
-                  Enter Owner Code
+                  Owner passcode
                 </button>
               )}
             </div>
 
             {showPasscodeField && !isOwnerUnlocked && (
-              <div className="pt-2 border-t border-white/10 flex items-center gap-2">
+              <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center gap-2">
+                <label htmlFor="runner-owner-passcode" className="sr-only">
+                  Owner passcode
+                </label>
                 <input
+                  id="runner-owner-passcode"
                   type="password"
                   value={passcode}
-                  onChange={(e) => setPasscode(e.target.value)}
-                  placeholder="Enter 4-digit Owner Passcode"
-                  className="flex-1 rounded-xl border border-white/10 bg-[#1C1C1E] px-3 py-1.5 text-xs font-mono text-white placeholder-[#8E8E93] focus:border-[#0A84FF] focus:outline-none"
+                  onChange={(e) => {
+                    setPasscode(e.target.value);
+                    if (passcodeError) setPasscodeError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleUnlockPasscode();
+                    }
+                  }}
+                  placeholder="Enter owner passcode"
+                  className="flex-1 min-w-[160px] h-9 rounded-md border border-white/[0.08] bg-[#141415] px-3 text-xs font-mono text-[#ededed] placeholder-[#85858b] focus:border-[#FF5A36] rk-focus"
                 />
                 <button
                   type="button"
-                  onClick={handleUnlockPasscode}
-                  className="rounded-xl bg-[#0A84FF] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#0A84FF]/80 transition-colors"
+                  onClick={() => void handleUnlockPasscode()}
+                  className="h-9 rounded-md bg-[#FF5A36] px-3 text-xs font-medium text-[#0f0f10] hover:bg-[#FF5A36]/90 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
                 >
                   Unlock
                 </button>
@@ -530,9 +630,10 @@ export function RunnerProfileModal({
                   type="button"
                   onClick={() => {
                     setShowPasscodeField(false);
+                    setPasscode('');
                     setPasscodeError('');
                   }}
-                  className="rounded-xl px-2 py-1.5 text-xs text-[#8E8E93] hover:text-white"
+                  className="h-9 rounded-md px-3 text-xs font-medium text-[#a1a1a6] hover:text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] rk-focus cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -540,26 +641,30 @@ export function RunnerProfileModal({
             )}
 
             {passcodeError && (
-              <p className="text-[11px] text-[#FF453A] font-semibold">{passcodeError}</p>
+              <div
+                className="flex items-center gap-2 rounded-lg border border-[#e5484d]/40 bg-[#e5484d]/10 px-3 py-2 text-xs font-medium text-[#ededed]"
+                role="alert"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#e5484d]" aria-hidden="true" />
+                <span>{passcodeError}</span>
+              </div>
             )}
           </div>
 
-          {/* Action Buttons */}
-          <div className="pt-2 flex items-center justify-end gap-3">
-            {profile.onboarded && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-xl border border-white/10 px-4 py-2.5 text-xs font-semibold text-[#8E8E93] hover:bg-white/10 hover:text-white transition-colors"
-              >
-                Cancel
-              </button>
-            )}
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-white/[0.08]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-10 rounded-lg border border-white/[0.08] bg-[#232325] px-4 text-xs font-medium text-[#ededed] hover:bg-white/[0.08] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
+            >
+              Cancel
+            </button>
             <button
               type="submit"
-              className="rounded-xl bg-[#0A84FF] px-6 py-2.5 text-xs font-bold text-white hover:bg-[#0A84FF]/80 transition-all shadow-md shadow-[#0A84FF]/20"
+              disabled={saving}
+              className="h-10 rounded-lg bg-[#FF5A36] px-4 text-xs font-medium text-[#0f0f10] hover:bg-[#FF5A36]/90 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] disabled:opacity-60 rk-focus cursor-pointer"
             >
-              {profile.onboarded ? 'Save Changes' : 'Start Training with RaceKit'}
+              {saving ? 'Saving…' : profile.onboarded ? 'Save changes' : 'Finish setup'}
             </button>
           </div>
         </form>

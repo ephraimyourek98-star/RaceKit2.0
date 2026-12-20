@@ -1,17 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   CloudSun,
-  MapPin,
+  Flag,
   Plus,
   RefreshCw,
-  Trophy,
-  Wind,
   X,
 } from 'lucide-react';
 import { ElevationProfileChart } from './TelemetryCharts';
@@ -19,22 +16,63 @@ import { MetricInfoPopover } from './MetricInfoPopover';
 import {
   PRIMARY_DISTANCES,
   PredictionEngine,
-  formatPace,
   formatTime,
   normalizeSurface,
+  parseDistanceMeters,
 } from '../lib/predictionEngine';
-import { PRESET_COURSES, SHOE_DATABASE, SURFACE_OPTIONS } from '../lib/seedData';
+import { PRESET_COURSES } from '../lib/seedData';
+import type {
+  CourseConditions,
+  CoursePreset,
+  Effort,
+  FitnessMetrics,
+  GarminRacePredictions,
+  RacePrediction,
+  RaceWeatherSync,
+  ShoeComparison,
+  ShoeId,
+  SplitStrategy,
+  SurfaceType,
+  TrainingZones,
+} from '../lib/types';
 
 const ADJUSTMENT_LABELS: Record<string, string> = {
   temperature: 'Temperature',
   humidity: 'Humidity',
   wind: 'Wind',
-  elevation: 'Elevation Grade',
+  elevation: 'Elevation grade',
   surface: 'Surface',
-  shoes: 'Shoe / Spikes',
+  shoes: 'Shoe / spikes',
   altitude: 'Altitude',
-  readiness: 'Readiness Gate',
+  readiness: 'Readiness gate',
 };
+
+const READINESS_LABELS: Record<RacePrediction['readiness_status'], string> = {
+  READY: 'Ready',
+  'VOLUME STRETCH': 'Volume stretch',
+  'HIGH BONK RISK': 'High bonk risk',
+};
+
+const SHOE_TAG_LABELS: Record<ShoeComparison['tag'], string> = {
+  OPTIMAL: 'Optimal',
+  VIABLE: 'Viable',
+  'TRAINING HEAVY': 'Training heavy',
+  'SURFACE HAZARD': 'Surface hazard',
+};
+
+const SHOE_CATEGORY_LABELS: Record<'track' | 'xc' | 'road' | 'trainer', string> = {
+  track: 'Track spike',
+  xc: 'XC spike',
+  road: 'Super-shoe / flat',
+  trainer: 'Daily trainer',
+};
+
+interface CustomShoe {
+  shoe_id: string;
+  name: string;
+  category: 'track' | 'xc' | 'road' | 'trainer';
+  weight_g: number;
+}
 
 function getShoeCategory(shoeId: string): 'track' | 'xc' | 'road' | 'trainer' {
   if (['dragonfly_track', 'dragonfly_elite', 'victory_2', 'avanti_tyo', 'fuelcell_sc_ldx'].includes(shoeId)) {
@@ -48,19 +86,6 @@ function getShoeCategory(shoeId: string): 'track' | 'xc' | 'road' | 'trainer' {
   }
   return 'trainer';
 }
-import type {
-  CourseConditions,
-  CoursePreset,
-  Effort,
-  FitnessMetrics,
-  RaceWeatherSync,
-  ShoeId,
-  SplitStrategy,
-  SurfaceType,
-  GarminRacePredictions,
-  TrainingZones,
-  WindDirection,
-} from '../lib/types';
 
 interface RacePredictorViewProps {
   engine: PredictionEngine;
@@ -87,25 +112,22 @@ interface RacePredictorViewProps {
 }
 
 const MODEL_LABELS: Record<string, string> = {
-  calibrated_riegel: 'Calibrated Pete Riegel Curve',
-  critical_speed: "Critical Speed + D' (Monod-Scherrer)",
+  calibrated_riegel: 'Calibrated Pete Riegel curve',
+  critical_speed: "Critical speed + D' (Monod-Scherrer)",
   daniels_vdot: 'Jack Daniels VDOT',
-  standard_riegel: 'Standard Riegel Fallback',
+  standard_riegel: 'Standard Riegel fallback',
 };
 
 const SOURCE_LABELS: Record<RaceWeatherSync['source'], string> = {
-  hourly_forecast: 'Race-Time Hourly Forecast',
-  current: 'Current Conditions',
-  historical_actual: 'Historical Race-Day Weather',
-  historical_reference: 'Seasonal Historical Reference',
+  hourly_forecast: 'Race-time hourly forecast',
+  current: 'Current conditions',
+  historical_actual: 'Historical race-day weather',
+  historical_reference: 'Seasonal historical reference',
 };
 
 export function RacePredictorView({
   engine,
   fitness,
-  zones,
-  efforts,
-  hasSyncedHealth,
   garminPredictions = null,
   selectedDistance,
   selectedCourseId,
@@ -144,11 +166,45 @@ export function RacePredictorView({
   const [customShoeCategory, setCustomShoeCategory] = useState<'track' | 'xc' | 'road' | 'trainer'>('track');
   const [customShoeWeight, setCustomShoeWeight] = useState(135);
 
+  useEffect(() => {
+    if (!showCustomModal && !showAddShoeModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showCustomModal) setShowCustomModal(false);
+        if (showAddShoeModal) setShowAddShoeModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showCustomModal, showAddShoeModal]);
+
   // Load custom races from localStorage
   const [customCourses, setCustomCourses] = useState<CoursePreset[]>(() => {
     try {
       const raw = localStorage.getItem('racekit_custom_courses');
       return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Load custom shoes from localStorage
+  const [customShoes, setCustomShoes] = useState<CustomShoe[]>(() => {
+    try {
+      const raw = localStorage.getItem('racekit_custom_shoes');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (s): s is CustomShoe =>
+              Boolean(s) &&
+              typeof s.shoe_id === 'string' &&
+              typeof s.name === 'string' &&
+              ['track', 'xc', 'road', 'trainer'].includes(s.category) &&
+              typeof s.weight_g === 'number' &&
+              Number.isFinite(s.weight_g)
+          )
+        : [];
     } catch {
       return [];
     }
@@ -180,7 +236,7 @@ export function RacePredictorView({
       day: dayOfWeek,
     });
     onNotify(
-      `Target race pinned: "${activeCourse.name}" (${selectedDistance}) on ${dayOfWeek}. Race week taper auto-applied to schedule!`,
+      `Target race pinned: "${activeCourse.name}" (${selectedDistance}) on ${dayOfWeek}. Race week taper auto-applied to schedule.`,
       'success'
     );
   };
@@ -203,7 +259,7 @@ export function RacePredictorView({
       max_incline_pct: 3.5,
       max_decline_pct: -3.5,
       description: `Custom ${newRaceDist} race at ${newRaceCity || 'local course'}. Surface: ${newRaceSurface}, elevation +${newRaceElev}ft.`,
-      profile: [40, 50, 65, 75, 70, 60, 50, 40],
+      profile: [],
       is_preset: false,
     };
     const updated = [newCourse, ...customCourses];
@@ -230,11 +286,16 @@ export function RacePredictorView({
     });
 
     onNotify(
-      `Custom race added & pinned: "${newCourse.name}" (${newRaceDist}) on ${dayOfWeek}!`,
+      `Custom race added and pinned: "${newCourse.name}" (${newRaceDist}) on ${dayOfWeek}`,
       'success'
     );
     setShowCustomModal(false);
   };
+
+  const selectedDistanceMi = useMemo(
+    () => parseDistanceMeters(selectedDistance) / 1609.344,
+    [selectedDistance]
+  );
 
   const effectiveConditions = useMemo<CourseConditions>(() => {
     const resolvedSurface = normalizeSurface(activeCourse?.surface || conditions.surface);
@@ -252,11 +313,6 @@ export function RacePredictorView({
     [engine, selectedDistance, effectiveConditions]
   );
 
-  const allPredictions = useMemo(
-    () => engine.predictAll(effectiveConditions),
-    [engine, effectiveConditions]
-  );
-
   const splits = useMemo(
     () => engine.generateSplits(prediction, splitStrategy, activeCourse.profile),
     [engine, prediction, splitStrategy, activeCourse.profile]
@@ -267,13 +323,20 @@ export function RacePredictorView({
     [engine, selectedDistance, effectiveConditions]
   );
 
-  const handleSurfaceChange = (surface: SurfaceType) => {
-    const defaultShoe = SURFACE_OPTIONS[surface].default_shoe;
-    onChangeConditions({
-      ...conditions,
-      surface,
-      shoe_type: defaultShoe,
-    });
+  const handleRemoveCustomShoe = (shoeId: string, shoeName: string) => {
+    const updated = customShoes.filter((s) => s.shoe_id !== shoeId);
+    setCustomShoes(updated);
+    try {
+      localStorage.setItem('racekit_custom_shoes', JSON.stringify(updated));
+    } catch {}
+    if (conditions.shoe_type === shoeId) {
+      const fallbackShoe = shoeMatrix[0]?.shoe_id ?? 'streakfly';
+      onChangeConditions({
+        ...conditions,
+        shoe_type: fallbackShoe as ShoeId,
+      });
+    }
+    onNotify(`Removed ${shoeName} from shoe rotation`, 'info');
   };
 
   const handleSyncWeather = async (useRaceSchedule: boolean) => {
@@ -320,7 +383,7 @@ export function RacePredictorView({
       onSyncedWeather(weatherRecord);
 
       onNotify(
-        `Synced ${SOURCE_LABELS[weatherRecord.source]} for ${activeCourse.short_name}: ${nextTemp}°F · ${nextHumid}% RH · ${nextWind} mph ${weatherRecord.wind_compass}.`,
+        `Synced ${SOURCE_LABELS[weatherRecord.source]} for ${activeCourse.short_name}: ${nextTemp}°F · ${nextHumid}% RH · ${nextWind} mph ${weatherRecord.wind_compass}`,
         'success'
       );
     } catch (err) {
@@ -331,51 +394,51 @@ export function RacePredictorView({
   };
 
   return (
-    <div className="space-y-6">
-      {/* ── Top Header & Segmented Distance Control (Apple iOS Style) ── */}
+    <div className="space-y-6 rk-fade-in">
+      {/* Top header and distance selector */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-100">
-              Race Predictor
+            <h1 className="text-2xl sm:text-[28px] font-medium text-[#ededed]">
+              Race predictor
             </h1>
-            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#85858b]">
               <div className="flex items-center gap-1">
-                <span>VDOT {fitness.vo2max ?? 54.6}</span>
+                <span className="tabular-nums">VDOT {fitness.vo2max ?? '—'}</span>
                 <MetricInfoPopover metricKey="vdot" />
               </div>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <div className="flex items-center gap-1">
-                <span>Critical Speed {fitness.critical_speed_pace}</span>
+                <span className="tabular-nums">Critical speed {fitness.critical_speed_pace}</span>
                 <MetricInfoPopover metricKey="cs" />
               </div>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <div className="flex items-center gap-1">
-                <span>D' {fitness.d_prime_m ? `${fitness.d_prime_m}m` : '240m'}</span>
+                <span className="tabular-nums">D&apos; {fitness.d_prime_m ? `${fitness.d_prime_m}m` : '—'}</span>
                 <MetricInfoPopover metricKey="d_prime" />
               </div>
-              <span>·</span>
-              <span>Weather &amp; Course Grade-Adjusted</span>
+              <span aria-hidden="true">·</span>
+              <span>Weather and course grade-adjusted</span>
             </div>
           </div>
-          <span className="rounded-full bg-sky-500/10 border border-sky-500/20 px-3 py-1 text-xs font-mono font-medium text-sky-300">
+          <span className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-3 py-1 font-mono text-xs tabular-nums text-[#a1a1a6]">
             {fitness.fatigue_profile}
           </span>
         </div>
 
-        {/* Clean Distance Pills (proper spacing, no flush collision) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div role="group" aria-label="Race distance" className="flex items-center gap-1 overflow-x-auto pb-1">
           {PRIMARY_DISTANCES.map((dist) => {
             const active = dist === selectedDistance;
             return (
               <button
                 key={dist}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onSelectDistance(dist)}
-                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rk-focus shrink-0 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                   active
-                    ? 'bg-[#F5F5F7] text-[#0A0A0B]'
-                    : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#F5F5F7]'
+                    ? 'bg-[#ededed] text-[#0f0f10]'
+                    : 'text-[#a1a1a6] hover:bg-[#232325] hover:text-[#ededed]'
                 }`}
               >
                 {dist}
@@ -385,37 +448,39 @@ export function RacePredictorView({
         </div>
       </section>
 
-      {/* ── Hero Prediction Card ── */}
-      <section className="rounded-3xl border border-white/[0.07] bg-[#131316] p-6 sm:p-8">
+      {/* Hero prediction card */}
+      <section className="rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-8">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
-              <span>{selectedDistance} Forecast</span>
-              <span>·</span>
-              <span className="text-slate-200">{activeCourse.short_name}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#85858b]">
+              <span>{selectedDistance} forecast</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#ededed]">{activeCourse.short_name}</span>
             </div>
 
-            {/* Hero Timer */}
             <div
-              className="mt-2 font-mono text-5xl sm:text-6xl font-extrabold tracking-tight tabular-nums text-white"
+              className="mt-2 font-mono text-5xl sm:text-6xl font-medium tracking-tight tabular-nums text-[#ededed]"
               data-testid="hero-predicted-time"
             >
               {prediction.time_fmt}
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
-              <span className="rounded-full bg-sky-500/15 border border-sky-500/30 px-3 py-1 font-bold text-sky-300">
+            <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+              <span className="inline-flex items-center gap-2 font-medium text-[#ededed]">
+                <span aria-hidden="true" className="h-[6px] w-[6px] rounded-full bg-[#FF5A36]" />
                 Goal {prediction.pace_per_mile}/mi
               </span>
-              <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 font-semibold text-emerald-300">
+              <span className="inline-flex items-center gap-2 border-l border-[rgba(237,237,237,0.08)] pl-3 text-[#a1a1a6]">
+                <span aria-hidden="true" className="h-[6px] w-[6px] rounded-full bg-[#4cc38a]" />
                 Fast {prediction.fast_fmt}
               </span>
-              <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-3 py-1 font-semibold text-amber-300">
+              <span className="inline-flex items-center gap-2 border-l border-[rgba(237,237,237,0.08)] pl-3 text-[#a1a1a6]">
+                <span aria-hidden="true" className="h-[6px] w-[6px] rounded-full bg-[#d99b38]" />
                 Slow {prediction.slow_fmt}
               </span>
             </div>
 
-            {/* Garmin Watch Benchmark (garmlink_race_predictions_get) vs RaceKit adjusted forecast */}
+            {/* Garmin watch benchmark vs RaceKit adjusted forecast */}
             {(() => {
               if (!garminPredictions) return null;
               const byDist: Record<string, number | null> = {
@@ -431,23 +496,24 @@ export function RacePredictorView({
               const delta = match ? prediction.time_s - match : null;
               return (
                 <div
-                  className="mt-2 flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums"
+                  className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[#85858b]"
                   data-testid="garmin-watch-forecast"
                 >
-                  <span className="rounded-full bg-violet-500/15 border border-violet-500/30 px-3 py-1 font-semibold text-violet-300">
-                    Garmin Watch Forecast{match ? '' : ` (${refLabel})`} {formatTime(refTime)}
+                  <span>
+                    Garmin watch{match ? '' : ` (${refLabel})`}{' '}
+                    <span className="font-mono text-[#ededed]">{formatTime(refTime)}</span>
                   </span>
                   {delta !== null && (
-                    <span className="text-slate-400">
-                      RaceKit is {formatTime(Math.abs(delta))} {delta <= 0 ? 'faster' : 'slower'} after course, weather
-                      &amp; shoe adjustments
+                    <span className="border-l border-[rgba(237,237,237,0.08)] pl-3">
+                      RaceKit is <span className="font-mono text-[#a1a1a6]">{formatTime(Math.abs(delta))}</span>{' '}
+                      {delta <= 0 ? 'faster' : 'slower'} after course, weather, and shoe adjustments
                     </span>
                   )}
                 </div>
               );
             })()}
 
-            {/* Environmental Impact Pill & Transparent Condition Breakdown */}
+            {/* Environmental impact summary and breakdown */}
             {(() => {
               const adjEntries = Object.entries(prediction.adjustments).map(
                 ([k, v]) => [k, Number(v.toFixed(1))] as const
@@ -456,45 +522,55 @@ export function RacePredictorView({
               const displayTotalPct = Number(sumPct.toFixed(1));
 
               return (
-                <div className="mt-4 space-y-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span
-                      className={`rounded-full px-3 py-1 font-semibold border ${
-                        displayTotalPct > 0.05
-                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                          : displayTotalPct < -0.05
-                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                            : 'bg-slate-800 border-slate-700 text-slate-300'
-                      }`}
-                    >
+                <div className="mt-4 space-y-2 border-t border-[rgba(237,237,237,0.08)] pt-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    <span className="inline-flex items-center gap-2 font-medium tabular-nums text-[#ededed]">
+                      <span
+                        aria-hidden="true"
+                        className={`h-[6px] w-[6px] rounded-full ${
+                          displayTotalPct > 0.05
+                            ? 'bg-[#e5484d]'
+                            : displayTotalPct < -0.05
+                              ? 'bg-[#4cc38a]'
+                              : 'bg-[#85858b]'
+                        }`}
+                      />
                       {displayTotalPct > 0.05
-                        ? `+${displayTotalPct.toFixed(1)}% Weather & Course Penalty`
+                        ? `+${displayTotalPct.toFixed(1)}% weather and course penalty`
                         : displayTotalPct < -0.05
-                          ? `${displayTotalPct.toFixed(1)}% Faster from Conditions`
-                          : 'Neutral Environmental Conditions (0.0%)'}
+                          ? `${displayTotalPct.toFixed(1)}% faster from conditions`
+                          : 'Neutral environmental conditions (0.0%)'}
                     </span>
                     {syncedWeather && (
-                      <span className="text-[11px] font-mono text-slate-400">
-                        Based on {syncedWeather.temp_f}°F · {syncedWeather.humidity}% RH · {syncedWeather.wind_mph} mph wind
+                      <span className="font-mono text-xs tabular-nums text-[#85858b]">
+                        {syncedWeather.temp_f}°F · {syncedWeather.humidity}% RH · {syncedWeather.wind_mph} mph wind
                       </span>
                     )}
                   </div>
 
-                  {/* Transparent Visible Breakdown Chips: Shows the exact factors making up the headline % */}
                   {adjEntries.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      {adjEntries.map(([k, v]) => (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+                      {adjEntries.map(([k, v], idx) => (
                         <span
                           key={k}
-                          className={`rounded-lg px-2.5 py-0.5 text-[11px] font-mono font-medium border ${
-                            v < 0
-                              ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
-                              : v > 0
-                                ? 'bg-rose-500/10 border-rose-500/20 text-rose-300'
-                                : 'bg-white/5 border-white/[0.07] text-slate-400'
+                          className={`inline-flex items-center gap-2 ${
+                            idx > 0 ? 'border-l border-[rgba(237,237,237,0.08)] pl-3' : ''
                           }`}
                         >
-                          {ADJUSTMENT_LABELS[k] || k}: {v > 0 ? `+${v.toFixed(1)}%` : `${v.toFixed(1)}%`}
+                          <span
+                            aria-hidden="true"
+                            className={`h-[6px] w-[6px] rounded-full ${
+                              v < 0
+                                ? 'bg-[#4cc38a]'
+                                : v > 0
+                                  ? 'bg-[#e5484d]'
+                                  : 'bg-[#85858b]'
+                            }`}
+                          />
+                          <span className="text-[#85858b]">{ADJUSTMENT_LABELS[k] || k}</span>
+                          <span className={v === 0 ? 'text-[#a1a1a6]' : 'text-[#ededed]'}>
+                            {v > 0 ? `+${v.toFixed(1)}%` : `${v.toFixed(1)}%`}
+                          </span>
                         </span>
                       ))}
                     </div>
@@ -504,41 +580,45 @@ export function RacePredictorView({
             })()}
 
             {prediction.readiness_status !== 'READY' && (
-              <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
-                <strong>{prediction.readiness_status}:</strong> {prediction.readiness_note}
+              <div className="mt-4 rounded-lg border border-[rgba(217,155,56,0.28)] bg-[rgba(217,155,56,0.1)] px-3 py-2 text-xs text-[#d99b38]">
+                <span className="font-medium">{READINESS_LABELS[prediction.readiness_status]}:</span>{' '}
+                {prediction.readiness_note}
               </div>
             )}
           </div>
 
-          {/* Model Ensemble Disclosure */}
-          <div className="w-full lg:w-72 rounded-2xl border border-white/[0.07] bg-[#0D0D10] p-4 text-xs">
+          {/* Model ensemble disclosure */}
+          <div className="w-full lg:w-80 rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#141415] p-4 text-xs">
             <button
               type="button"
+              aria-expanded={showModels}
               onClick={() => setShowModels((v) => !v)}
-              className="flex w-full items-center justify-between font-semibold text-slate-300 hover:text-white transition-colors"
+              className="rk-focus flex w-full items-center justify-between rounded-lg font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] hover:text-[#FF5A36]"
             >
-              <span>Multi-Model Ensemble</span>
-              {showModels ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              <span>Multi-model ensemble</span>
+              {showModels ? (
+                <ChevronUp className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+              )}
             </button>
 
             {showModels && (
-              <div className="mt-3 space-y-2 pt-2 border-t border-white/[0.07]">
+              <div className="mt-3 space-y-2 border-t border-[rgba(237,237,237,0.08)] pt-3">
                 {Object.entries(prediction.models).map(([k, m]) => (
                   <div key={k} className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-slate-400">
-                        {MODEL_LABELS[k] ?? k}
-                      </span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="text-[#a1a1a6]">{MODEL_LABELS[k] ?? k}</span>
                       {k === 'critical_speed' && <MetricInfoPopover metricKey="cs" iconOnly />}
                       {k === 'daniels_vdot' && <MetricInfoPopover metricKey="vdot" iconOnly />}
                     </div>
-                    <span className="shrink-0 font-mono font-bold tabular-nums text-slate-200">{m.time_fmt}</span>
+                    <span className="shrink-0 font-mono font-medium tabular-nums text-[#ededed]">{m.time_fmt}</span>
                   </div>
                 ))}
                 {prediction.volume_penalty_pct > 0 && (
-                  <div className="flex items-center justify-between text-amber-400 font-medium">
-                    <span>Volume Durability</span>
-                    <span className="font-mono tabular-nums">+{prediction.volume_penalty_pct}%</span>
+                  <div className="flex items-center justify-between text-[#d99b38]">
+                    <span>Volume durability</span>
+                    <span className="font-mono font-medium tabular-nums">+{prediction.volume_penalty_pct}%</span>
                   </div>
                 )}
               </div>
@@ -547,42 +627,41 @@ export function RacePredictorView({
         </div>
       </section>
 
-      {/* ── Section 2: Course & Weather Settings (Apple Weather / Health Style) ── */}
+      {/* Course, weather, and shoe rotation */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Course & Weather Widget */}
-        <div className="space-y-4 rounded-3xl border border-white/[0.07] bg-[#131316] p-6 lg:col-span-7 shadow-sm">
+        <div className="space-y-5 rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 lg:col-span-7">
           <div>
-            <div className="flex items-center justify-between">
-              <label htmlFor="course-preset-select" className="text-xs font-semibold text-[#71717A]">
-                Target Course &amp; Race Profile
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="course-preset-select" className="text-xs font-medium text-[#a1a1a6]">
+                Target course and race profile
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCustomModal(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#FF5A36]/15 border border-[#FF5A36]/30 px-2.5 py-1 text-[11px] font-bold text-[#FF8A70] hover:bg-[#FF5A36]/25 transition-colors"
+                  className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 py-2 text-xs font-medium text-[#ededed] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98]"
                 >
-                  <Plus className="h-3 w-3" />
-                  Add Custom Race
+                  <Plus className="h-4 w-4 text-[#a1a1a6]" strokeWidth={1.5} />
+                  Add custom race
                 </button>
                 <button
                   type="button"
                   onClick={handlePinAsTarget}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  className={`rk-focus inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                     isCurrentTargetActive
-                      ? 'bg-[#30D158]/20 border-[#30D158]/40 text-[#30D158]'
-                      : 'bg-[#1A1A1F] border-white/[0.07] text-white hover:bg-white/10'
+                      ? 'border-[rgba(76,195,138,0.28)] bg-[rgba(76,195,138,0.1)] text-[#4cc38a]'
+                      : 'border-[rgba(237,237,237,0.08)] bg-[#232325] text-[#ededed] hover:bg-[rgba(237,237,237,0.12)]'
                   }`}
                 >
                   {isCurrentTargetActive ? (
                     <>
-                      <CheckCircle2 className="h-3 w-3 text-[#30D158]" />
-                      Active Target Race
+                      <CheckCircle2 className="h-4 w-4" strokeWidth={1.5} />
+                      Active target race
                     </>
                   ) : (
                     <>
-                      <Trophy className="h-3 w-3 text-[#FF9F0A]" />
-                      Pin as Target Race
+                      <Flag className="h-4 w-4 text-[#a1a1a6]" strokeWidth={1.5} />
+                      Pin as target race
                     </>
                   )}
                 </button>
@@ -617,18 +696,18 @@ export function RacePredictorView({
                   });
                 }
               }}
-              className="mt-2 w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-xs font-medium text-white focus:border-[#FF5A36] focus:outline-none"
+              className="rk-focus mt-2 w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs font-medium text-[#ededed]"
             >
               {customCourses.length > 0 && (
-                <optgroup label="Custom Races">
+                <optgroup label="Custom races">
                   {customCourses.map((c) => (
                     <option key={c.course_id} value={c.course_id}>
-                      ★ {c.name} ({c.distance_label})
+                      {c.name} ({c.distance_label})
                     </option>
                   ))}
                 </optgroup>
               )}
-              <optgroup label="Championship &amp; Preset Courses">
+              <optgroup label="Preset courses">
                 {PRESET_COURSES.map((c) => (
                   <option key={c.course_id} value={c.course_id}>
                     {c.name}
@@ -636,43 +715,43 @@ export function RacePredictorView({
                 ))}
               </optgroup>
             </select>
-            <p className="mt-1 text-xs text-[#71717A] leading-relaxed">{activeCourse.description}</p>
+            <p className="mt-2 text-xs leading-relaxed text-[#85858b]">{activeCourse.description}</p>
           </div>
 
-          {/* Weather Sync Card */}
-          <div className="rounded-2xl border border-white/[0.07] bg-[#1A1A1F]/60 p-4">
+          {/* Weather sync controls */}
+          <div className="border-t border-[rgba(237,237,237,0.08)] pt-4">
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-[140px] flex-1">
                 <label
                   htmlFor="race-date-input"
-                  className="flex items-center gap-1.5 text-xs font-medium text-slate-400"
+                  className="flex items-center gap-2 text-xs font-medium text-[#a1a1a6]"
                 >
-                  <Calendar className="h-3.5 w-3.5 text-sky-400" />
-                  Race Date
+                  <Calendar className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+                  Race date
                 </label>
                 <input
                   id="race-date-input"
                   type="date"
                   value={raceDate}
                   onChange={(e) => onChangeRaceDate(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090D12] px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="rk-focus mt-2 w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
                 />
               </div>
 
-              <div className="w-[126px]">
+              <div className="w-[132px]">
                 <label
                   htmlFor="race-time-input"
-                  className="flex items-center gap-1.5 text-xs font-medium text-slate-400"
+                  className="flex items-center gap-2 text-xs font-medium text-[#a1a1a6]"
                 >
-                  <Clock className="h-3.5 w-3.5 text-sky-400" />
-                  Start Time
+                  <Clock className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+                  Start time
                 </label>
                 <input
                   id="race-time-input"
                   type="time"
                   value={raceTime}
                   onChange={(e) => onChangeRaceTime(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-700 bg-[#090D12] px-3 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="rk-focus mt-2 w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
                 />
               </div>
 
@@ -680,42 +759,40 @@ export function RacePredictorView({
                 type="button"
                 onClick={() => handleSyncWeather(true)}
                 disabled={weatherLoading || !raceDate}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-all hover:bg-sky-400 disabled:opacity-60 whitespace-nowrap shrink-0 shadow-md shadow-sky-500/20"
+                className="rk-focus inline-flex shrink-0 items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#ededed] whitespace-nowrap transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98] disabled:opacity-50"
               >
                 {weatherLoading ? (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <RefreshCw className="h-4 w-4 animate-spin text-[#a1a1a6]" strokeWidth={1.5} />
                 ) : (
-                  <CloudSun className="h-3.5 w-3.5" />
+                  <CloudSun className="h-4 w-4 text-[#a1a1a6]" strokeWidth={1.5} />
                 )}
-                Sync Race Weather
+                Sync race weather
               </button>
             </div>
 
             {syncedWeather && (
-              <div className="mt-3 pt-3 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-sky-300">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[#a1a1a6]">
                   {SOURCE_LABELS[syncedWeather.source]}: {syncedWeather.condition_label}
                 </span>
-                <span className="font-mono text-slate-300">
-                  {syncedWeather.temp_f}°F · {syncedWeather.humidity}% RH · {syncedWeather.wind_mph} mph {syncedWeather.wind_compass}
+                <span className="font-mono tabular-nums text-[#ededed]">
+                  {syncedWeather.temp_f}°F · {syncedWeather.humidity}% RH · {syncedWeather.wind_mph} mph{' '}
+                  {syncedWeather.wind_compass}
                 </span>
               </div>
             )}
           </div>
 
-          <ElevationProfileChart
-            profile={activeCourse.profile}
-            courseName={activeCourse.short_name}
-            surface={activeCourse.surface}
-            elevationGainFt={activeCourse.elevation_gain_ft}
-          />
-
-          {/* Environmental Sliders */}
-          <div className="grid grid-cols-1 gap-4 pt-1 sm:grid-cols-2">
+          {/* Environmental sliders */}
+          <div className="grid grid-cols-1 gap-4 border-t border-[rgba(237,237,237,0.08)] pt-4 sm:grid-cols-2">
             <div>
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-400">Temperature</span>
-                <span className="font-mono font-bold text-slate-200">{conditions.temperature_f}°F</span>
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="cond-temp" className="text-[#a1a1a6]">
+                  Temperature
+                </label>
+                <span className="font-mono font-medium tabular-nums text-[#ededed]">
+                  {conditions.temperature_f}°F
+                </span>
               </div>
               <input
                 id="cond-temp"
@@ -731,9 +808,13 @@ export function RacePredictorView({
             </div>
 
             <div>
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-400">Humidity</span>
-                <span className="font-mono font-bold text-slate-200">{conditions.humidity_pct}%</span>
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="cond-humidity" className="text-[#a1a1a6]">
+                  Humidity
+                </label>
+                <span className="font-mono font-medium tabular-nums text-[#ededed]">
+                  {conditions.humidity_pct}%
+                </span>
               </div>
               <input
                 id="cond-humidity"
@@ -750,42 +831,44 @@ export function RacePredictorView({
           </div>
         </div>
 
-        {/* Shoe Comparison Matrix (Apple Gear Style) */}
-        <div className="space-y-4 rounded-3xl border border-white/[0.07] bg-[#131316] p-6 lg:col-span-5 shadow-sm">
-          <div className="flex items-center justify-between">
+        {/* Shoe rotation matrix */}
+        <div className="space-y-4 rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 lg:col-span-5">
+          <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-white">Shoe Rotation Matrix</h2>
-              <p className="text-xs text-[#71717A]">Predicted finish per shoe on {activeCourse.short_name}</p>
+              <h2 className="text-sm font-medium text-[#ededed]">Shoe rotation matrix</h2>
+              <p className="mt-1 text-xs text-[#85858b]">
+                Predicted finish per shoe on {activeCourse.short_name}
+              </p>
             </div>
             <button
               type="button"
               onClick={() => setShowAddShoeModal(true)}
-              className="whitespace-nowrap shrink-0 inline-flex items-center gap-1 rounded-full border border-[#FF5A36]/40 bg-[#FF5A36]/10 px-3 py-1 text-xs font-semibold text-[#FF8A70] hover:bg-[#FF5A36]/20 transition-all cursor-pointer"
+              className="rk-focus inline-flex shrink-0 items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 py-2 text-xs font-medium text-[#ededed] whitespace-nowrap transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98]"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add Spike</span>
+              <Plus className="h-4 w-4 text-[#a1a1a6]" strokeWidth={1.5} />
+              <span>Add spike</span>
             </button>
           </div>
 
-          {/* Category Filter Pills */}
-          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-[#1A1A1F]/60 p-1 text-[11px] font-semibold">
+          <div role="group" aria-label="Shoe category" className="flex flex-wrap items-center gap-1 rounded-lg bg-[#141415] p-1 text-xs">
             {(
               [
                 ['all', 'All'],
-                ['track', 'Track Spikes'],
-                ['xc', 'XC Spikes'],
-                ['road', 'Road Racing'],
+                ['track', 'Track spikes'],
+                ['xc', 'XC spikes'],
+                ['road', 'Road racing'],
                 ['trainer', 'Trainers'],
               ] as const
             ).map(([val, label]) => (
               <button
                 key={val}
                 type="button"
+                aria-pressed={shoeFilter === val}
                 onClick={() => setShoeFilter(val)}
-                className={`rounded-lg px-2.5 py-1 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`rk-focus rounded-lg px-3 py-1 font-medium whitespace-nowrap transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                   shoeFilter === val
-                    ? 'bg-[#FF5A36] text-[#0A0A0B] font-semibold'
-                    : 'text-[#71717A] hover:text-white'
+                    ? 'bg-[#232325] text-[#ededed]'
+                    : 'text-[#85858b] hover:text-[#ededed]'
                 }`}
               >
                 {label}
@@ -798,62 +881,134 @@ export function RacePredictorView({
               if (shoeFilter === 'all') return true;
               return getShoeCategory(s.shoe_id) === shoeFilter;
             });
+            const filteredCustomShoes = customShoes.filter((s) => {
+              if (shoeFilter === 'all') return true;
+              return s.category === shoeFilter;
+            });
+
+            if (filteredShoes.length === 0 && filteredCustomShoes.length === 0) {
+              return (
+                <p className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-4 text-center text-xs text-[#85858b]">
+                  No shoes in this category
+                </p>
+              );
+            }
 
             return (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
+                {filteredCustomShoes.map((s) => {
+                  const selected = s.shoe_id === conditions.shoe_type;
+                  const catLabel = SHOE_CATEGORY_LABELS[s.category];
+
+                  return (
+                    <div
+                      key={s.shoe_id}
+                      className={`relative flex w-full items-center justify-between gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] transition-[color,background-color,border-color] duration-150 ease-[var(--ease-rk)] ${
+                        selected
+                          ? 'bg-[#232325]'
+                          : 'bg-[#141415] hover:bg-[#232325]/60'
+                      }`}
+                    >
+                      {selected && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-y-2 left-0 w-[2px] rounded-[4px] bg-[#FF5A36]"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          onChangeConditions({ ...conditions, shoe_type: s.shoe_id as ShoeId })
+                        }
+                        className="rk-focus flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg p-3 pl-4 text-left transition-[transform] duration-150 ease-[var(--ease-rk)] active:scale-[0.98]"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-xs font-medium text-[#ededed]">
+                              {s.name}
+                            </span>
+                            <span className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 py-1 text-xs text-[#a1a1a6]">
+                              {catLabel}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-xs text-[#a1a1a6]">Custom</div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <div className="text-sm font-medium text-[#ededed]">{s.weight_g} g</div>
+                          <div className="text-xs text-[#a1a1a6]">Baseline</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${s.name}`}
+                        onClick={() => handleRemoveCustomShoe(s.shoe_id, s.name)}
+                        className="rk-focus mr-2 shrink-0 rounded-lg p-2 text-[#a1a1a6] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] active:scale-[0.98]"
+                      >
+                        <X className="h-4 w-4" strokeWidth={1.5} />
+                      </button>
+                    </div>
+                  );
+                })}
                 {filteredShoes.map((s) => {
                   const selected = s.shoe_id === conditions.shoe_type;
                   const cat = getShoeCategory(s.shoe_id);
-                  const catLabel =
-                    cat === 'track'
-                      ? 'Track Spike'
-                      : cat === 'xc'
-                        ? 'XC Spike'
-                        : cat === 'road'
-                          ? 'Super-Shoe / Flat'
-                          : 'Daily Trainer';
-                  const catBadgeColor =
-                    cat === 'track'
-                      ? 'bg-[#FF5A36]/15 text-[#FF8A70] border-[#FF5A36]/30'
-                      : cat === 'xc'
-                        ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/30'
-                        : cat === 'road'
-                          ? 'bg-[#BF5AF2]/15 text-[#BF5AF2] border-[#BF5AF2]/30'
-                          : 'bg-white/10 text-[#71717A] border-white/[0.07]';
+                  const catLabel = SHOE_CATEGORY_LABELS[cat];
+
+                  const tagDot =
+                    s.tag === 'OPTIMAL'
+                      ? 'bg-[#4cc38a]'
+                      : s.tag === 'SURFACE HAZARD'
+                        ? 'bg-[#e5484d]'
+                        : s.tag === 'TRAINING HEAVY'
+                          ? 'bg-[#d99b38]'
+                          : 'bg-[#85858b]';
 
                   const tagColor =
                     s.tag === 'OPTIMAL'
-                      ? 'text-[#30D158]'
+                      ? 'text-[#4cc38a]'
                       : s.tag === 'SURFACE HAZARD'
-                        ? 'text-[#FF453A]'
+                        ? 'text-[#ededed]'
                         : s.tag === 'TRAINING HEAVY'
-                          ? 'text-[#FF9F0A]'
-                          : 'text-[#71717A]';
+                          ? 'text-[#d99b38]'
+                          : 'text-[#a1a1a6]';
 
                   return (
                     <button
                       key={s.shoe_id}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => onChangeConditions({ ...conditions, shoe_type: s.shoe_id })}
-                      className={`flex w-full items-center justify-between rounded-2xl border p-3.5 text-left transition-all cursor-pointer ${
+                      className={`rk-focus relative flex w-full items-center justify-between gap-3 rounded-lg border border-[rgba(237,237,237,0.08)] p-3 pl-4 text-left transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                         selected
-                          ? 'border-[#FF5A36]/70 bg-[#FF5A36]/10 shadow-sm'
-                          : 'border-white/[0.07] bg-[#1A1A1F]/60 hover:border-white/20'
+                          ? 'bg-[#232325]'
+                          : 'bg-[#141415] hover:bg-[#232325]/60'
                       }`}
                     >
-                      <div className="min-w-0 pr-2">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-bold text-white truncate">{s.short_label}</span>
-                          <span className={`rounded-md border px-1.5 py-0.5 text-[9px] font-semibold ${catBadgeColor}`}>
+                      {selected && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-y-2 left-0 w-[2px] rounded-[4px] bg-[#FF5A36]"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-xs font-medium text-[#ededed]">
+                            {s.short_label}
+                          </span>
+                          <span className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 py-1 text-xs text-[#a1a1a6]">
                             {catLabel}
                           </span>
                         </div>
-                        <div className={`mt-0.5 text-[11px] font-semibold ${tagColor}`}>{s.tag}</div>
+                        <div className={`mt-1 flex items-center gap-2 text-xs ${tagColor}`}>
+                          <span aria-hidden="true" className={`h-[6px] w-[6px] rounded-full ${tagDot}`} />
+                          <span>{SHOE_TAG_LABELS[s.tag]}</span>
+                        </div>
                       </div>
-                      <div className="text-right font-mono tabular-nums shrink-0">
-                        <div className="text-sm font-bold text-white">{s.time_fmt}</div>
-                        <div className="text-[11px] text-[#71717A]">
-                          {s.delta_s === 0 ? 'Fastest' : `+${s.delta_s}s`}
+                      <div className="shrink-0 text-right font-mono tabular-nums">
+                        <div className="text-sm font-medium text-[#ededed]">{s.time_fmt}</div>
+                        <div className="text-xs text-[#a1a1a6]">
+                          {s.delta_s === 0 ? 'Fastest' : `+${s.delta_s}s vs fastest`}
                         </div>
                       </div>
                     </button>
@@ -865,99 +1020,131 @@ export function RacePredictorView({
         </div>
       </section>
 
-      {/* ── Section 3: Race Pacing Splits (Apple Workout Splits Style) ── */}
-      <section className="rounded-3xl border border-white/[0.07] bg-[#131316] p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
+      {/* Full-width course elevation profile */}
+      <section>
+        <ElevationProfileChart
+          profile={activeCourse.profile}
+          courseName={activeCourse.short_name}
+          surface={activeCourse.surface}
+          elevationGainFt={activeCourse.elevation_gain_ft}
+          distanceLabel={selectedDistance}
+          distanceMi={selectedDistanceMi}
+        />
+      </section>
+
+      {/* Race pacing splits table */}
+      <section className="rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgba(237,237,237,0.08)] pb-4">
           <div>
-            <h2 className="text-sm font-bold text-slate-100">Race Pacing Splits &amp; Strategy</h2>
-            <p className="text-xs text-slate-400">Target pacing grade-adjusted to {activeCourse.short_name} elevation profile</p>
+            <h2 className="text-sm font-medium text-[#ededed]">Race pacing splits and strategy</h2>
+            <p className="mt-1 text-xs text-[#85858b]">
+              Target pacing grade-adjusted to {activeCourse.short_name} elevation profile
+            </p>
           </div>
           <select
             aria-label="Split pacing strategy"
             value={splitStrategy}
             onChange={(e) => setSplitStrategy(e.target.value as SplitStrategy)}
-            className="rounded-xl border border-slate-700 bg-[#090D12] px-3 py-1.5 text-xs font-semibold text-sky-400 focus:border-sky-500 focus:outline-none"
+            className="rk-focus rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 py-2 text-xs font-medium text-[#ededed]"
           >
-            <option value="course_gap">Course Grade-Adjusted (GAP)</option>
-            <option value="negative">Negative Split (-2%)</option>
-            <option value="even">Even Split</option>
+            <option value="course_gap">Course grade-adjusted (GAP)</option>
+            <option value="negative">Negative split (−2%)</option>
+            <option value="even">Even split</option>
           </select>
         </div>
 
-        <div className="mt-4 divide-y divide-slate-800/60">
-          {splits.map((s) => (
-            <div key={s.label} className="py-3 flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="font-bold text-sm text-slate-100">{s.label}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">{s.cue}</div>
-              </div>
-              <div className="flex items-center gap-4 text-right font-mono tabular-nums">
-                <div>
-                  <div className="text-xs text-slate-400">Split</div>
-                  <div className="font-bold text-sm text-slate-200">{s.segment_time_fmt}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-400">Elapsed</div>
-                  <div className="font-bold text-sm text-sky-300">{s.cumulative_time_fmt}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-400">Pace</div>
-                  <div className="font-bold text-sm text-emerald-400">{s.pace_per_mile}/mi</div>
-                </div>
-              </div>
-            </div>
-          ))}
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full min-w-[520px] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-[rgba(237,237,237,0.08)] text-xs font-normal text-[#85858b]">
+                <th scope="col" className="py-2 pr-4 font-normal">Segment</th>
+                <th scope="col" className="py-2 pl-4 text-right font-normal">Split</th>
+                <th scope="col" className="py-2 pl-6 text-right font-normal">Elapsed</th>
+                <th scope="col" className="py-2 pl-6 text-right font-normal">Pace</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[rgba(237,237,237,0.08)]">
+              {splits.map((s) => (
+                <tr key={s.label}>
+                  <td className="py-3 pr-4 align-top">
+                    <div className="text-sm font-medium text-[#ededed]">{s.label}</div>
+                    <div className="mt-1 text-xs text-[#85858b]">{s.cue}</div>
+                  </td>
+                  <td className="py-3 pl-4 text-right align-top font-mono text-sm font-medium tabular-nums text-[#ededed] whitespace-nowrap">
+                    {s.segment_time_fmt}
+                  </td>
+                  <td className="py-3 pl-6 text-right align-top font-mono text-sm tabular-nums text-[#a1a1a6] whitespace-nowrap">
+                    {s.cumulative_time_fmt}
+                  </td>
+                  <td className="py-3 pl-6 text-right align-top font-mono text-sm font-medium tabular-nums text-[#ededed] whitespace-nowrap">
+                    {s.pace_per_mile}/mi
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 
-      {/* ── Custom Race Builder Modal ── */}
+      {/* Custom race builder modal */}
       {showCustomModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="fixed inset-0 bg-black/80 backdrop-blur-md"
+            className="fixed inset-0 bg-black/70 rk-fade-in"
             onClick={() => setShowCustomModal(false)}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-full max-w-lg rounded-3xl border border-white/[0.07] bg-[#131316] p-6 text-white shadow-2xl sm:p-7">
-            <div className="flex items-center justify-between pb-4 border-b border-white/[0.07]">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#FF5A36]/20 text-[#FF8A70]">
-                  <Trophy className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white tracking-tight">Add Custom Race</h3>
-                  <p className="text-xs text-[#71717A]">Define target race name, distance, date &amp; surface</p>
-                </div>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="custom-race-modal-title"
+            className="rk-rise-in relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 text-[#ededed] shadow-[0_16px_48px_rgba(0,0,0,0.45)]"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-[rgba(237,237,237,0.08)] pb-4">
+              <div>
+                <h3 id="custom-race-modal-title" className="text-base font-medium text-[#ededed]">
+                  Add custom race
+                </h3>
+                <p className="mt-1 text-xs text-[#85858b]">
+                  Define target race name, distance, date, and surface
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCustomModal(false)}
-                className="rounded-full p-1.5 text-[#71717A] hover:bg-white/10 hover:text-white"
+                aria-label="Close dialog"
+                className="rk-focus shrink-0 rounded-lg p-2 text-[#85858b] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] active:scale-[0.98]"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
             </div>
 
             <form onSubmit={handleSaveCustomRace} className="mt-5 space-y-4">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-[#71717A]">Race Name</label>
+              <div className="space-y-2">
+                <label htmlFor="custom-race-name" className="block text-xs font-medium text-[#a1a1a6]">
+                  Race name
+                </label>
                 <input
+                  id="custom-race-name"
                   type="text"
                   value={newRaceName}
                   onChange={(e) => setNewRaceName(e.target.value)}
-                  placeholder="e.g. Run for Pie 5K, Turkey Trot 5K, Boston Marathon"
-                  className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
+                  placeholder="Run for Pie 5K"
+                  className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs text-[#ededed] placeholder-[#85858b]"
                   required
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#71717A]">Distance</label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label htmlFor="custom-race-dist" className="block text-xs font-medium text-[#a1a1a6]">
+                    Distance
+                  </label>
                   <select
+                    id="custom-race-dist"
                     value={newRaceDist}
                     onChange={(e) => setNewRaceDist(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs text-[#ededed]"
                   >
                     <option value="5K">5K (3.1 mi)</option>
                     <option value="10K">10K (6.2 mi)</option>
@@ -969,83 +1156,98 @@ export function RacePredictorView({
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#71717A]">Surface</label>
+                <div className="space-y-2">
+                  <label htmlFor="custom-race-surface" className="block text-xs font-medium text-[#a1a1a6]">
+                    Surface
+                  </label>
                   <select
+                    id="custom-race-surface"
                     value={newRaceSurface}
                     onChange={(e) => setNewRaceSurface(e.target.value as SurfaceType)}
-                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-semibold text-white focus:border-[#FF5A36] focus:outline-none"
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs text-[#ededed]"
                   >
-                    <option value="road">Road / Paved</option>
-                    <option value="track">Track (All-Weather)</option>
-                    <option value="xc">Cross Country / Grass</option>
-                    <option value="trail">Trail / Dirt</option>
+                    <option value="road">Road / paved</option>
+                    <option value="track">Track (all-weather)</option>
+                    <option value="xc">Cross country / grass</option>
+                    <option value="trail">Trail / dirt</option>
                     <option value="gravel">Gravel</option>
                   </select>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#71717A]">Race Date</label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label htmlFor="custom-race-date" className="block text-xs font-medium text-[#a1a1a6]">
+                    Race date
+                  </label>
                   <input
+                    id="custom-race-date"
                     type="date"
                     value={newRaceDate}
                     onChange={(e) => setNewRaceDate(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-mono text-white focus:border-[#FF5A36] focus:outline-none"
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
                     required
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#71717A]">Start Time</label>
+                <div className="space-y-2">
+                  <label htmlFor="custom-race-time" className="block text-xs font-medium text-[#a1a1a6]">
+                    Start time
+                  </label>
                   <input
+                    id="custom-race-time"
                     type="time"
                     value={newRaceTime}
                     onChange={(e) => setNewRaceTime(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-mono text-white focus:border-[#FF5A36] focus:outline-none"
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#71717A]">Elevation Gain (ft)</label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label htmlFor="custom-race-elev" className="block text-xs font-medium text-[#a1a1a6]">
+                    Elevation gain (ft)
+                  </label>
                   <input
+                    id="custom-race-elev"
                     type="number"
                     min="0"
                     max="5000"
                     value={newRaceElev}
-                    onChange={(e) => setNewRaceElev(parseInt(e.target.value) || 0)}
-                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs font-mono text-white focus:border-[#FF5A36] focus:outline-none"
+                    onChange={(e) => setNewRaceElev(parseInt(e.target.value, 10) || 0)}
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[#71717A]">Location / City</label>
+                <div className="space-y-2">
+                  <label htmlFor="custom-race-city" className="block text-xs font-medium text-[#a1a1a6]">
+                    Location / city
+                  </label>
                   <input
+                    id="custom-race-city"
                     type="text"
                     value={newRaceCity}
                     onChange={(e) => setNewRaceCity(e.target.value)}
-                    placeholder="e.g. Glasgow, DE"
-                    className="w-full rounded-xl border border-white/[0.07] bg-[#1A1A1F] px-3 py-2 text-xs text-white focus:border-[#FF5A36] focus:outline-none"
+                    placeholder="Glasgow, DE"
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs text-[#ededed] placeholder-[#85858b]"
                   />
                 </div>
               </div>
 
-              <div className="pt-3 flex items-center justify-end gap-3 border-t border-white/[0.07]">
+              <div className="flex items-center justify-end gap-3 border-t border-[rgba(237,237,237,0.08)] pt-4">
                 <button
                   type="button"
                   onClick={() => setShowCustomModal(false)}
-                  className="rounded-xl border border-white/[0.07] px-4 py-2 text-xs font-semibold text-[#71717A] hover:text-white"
+                  className="rk-focus rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#ededed] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-full bg-[#FF5A36] px-5 py-2 text-xs font-semibold text-[#0A0A0B] hover:opacity-90 transition-opacity"
+                  className="rk-focus rounded-lg bg-[#FF5A36] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-[opacity,transform] duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
                 >
-                  Save &amp; Set as Target Race
+                  Save and set as target race
                 </button>
               </div>
             </form>
@@ -1053,102 +1255,137 @@ export function RacePredictorView({
         </div>
       )}
 
-      {/* ── Custom Spike / Shoe Builder Modal ── */}
+      {/* Custom spike / shoe builder modal */}
       {showAddShoeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="relative w-full max-w-md rounded-3xl border border-white/[0.07] bg-[#131316] p-6 shadow-2xl text-white"
+            className="fixed inset-0 bg-black/70 rk-fade-in"
+            onClick={() => setShowAddShoeModal(false)}
+            aria-hidden="true"
+          />
+          <div
             role="dialog"
             aria-modal="true"
+            aria-labelledby="add-shoe-modal-title"
+            className="rk-rise-in relative z-10 w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 text-[#ededed] shadow-[0_16px_48px_rgba(0,0,0,0.45)]"
           >
-            <button
-              type="button"
-              onClick={() => setShowAddShoeModal(false)}
-              className="absolute right-5 top-5 rounded-full p-1.5 text-[#71717A] hover:text-white hover:bg-white/10 transition-colors"
-              aria-label="Close dialog"
-            >
-              <X className="h-5 w-5" />
-            </button>
-
-            <h3 className="text-base font-bold text-white mb-1">Add Spike / Racing Shoe</h3>
-            <p className="text-xs text-[#71717A] mb-4">
-              Add your personal track spikes, XC spikes, or road racing shoes to the comparison rotation.
-            </p>
+            <div className="flex items-start justify-between gap-4 border-b border-[rgba(237,237,237,0.08)] pb-4">
+              <div>
+                <h3 id="add-shoe-modal-title" className="text-base font-medium text-[#ededed]">
+                  Add spike / racing shoe
+                </h3>
+                <p className="mt-1 text-xs text-[#85858b]">
+                  Add personal track spikes, XC spikes, or road racing shoes to the comparison rotation
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddShoeModal(false)}
+                aria-label="Close dialog"
+                className="rk-focus shrink-0 rounded-lg p-2 text-[#85858b] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] active:scale-[0.98]"
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!customShoeName.trim()) return;
-                const newShoeId = `custom_${customShoeName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+                const trimmedName = customShoeName.trim();
+                if (!trimmedName) return;
+                const slug = trimmedName
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, '_')
+                  .replace(/^_|_$/g, '');
+                const newShoeId = `custom_${slug || 'shoe'}`;
+                const weightG = Number.isFinite(customShoeWeight)
+                  ? Math.max(80, Math.min(450, Math.round(customShoeWeight)))
+                  : 135;
+                const nextShoe: CustomShoe = {
+                  shoe_id: newShoeId,
+                  name: trimmedName,
+                  category: customShoeCategory,
+                  weight_g: weightG,
+                };
+                const updated = [nextShoe, ...customShoes.filter((s) => s.shoe_id !== newShoeId)];
+                setCustomShoes(updated);
+                try {
+                  localStorage.setItem('racekit_custom_shoes', JSON.stringify(updated));
+                } catch {}
                 onChangeConditions({
                   ...conditions,
                   shoe_type: newShoeId as ShoeId,
                 });
-                onNotify(`Added ${customShoeName} to shoe rotation.`, 'success');
+                onNotify(`Added ${trimmedName} to shoe rotation`, 'success');
                 setShowAddShoeModal(false);
                 setCustomShoeName('');
               }}
-              className="space-y-4 text-xs"
+              className="mt-5 space-y-4 text-xs"
             >
-              <div>
-                <label className="block text-[11px] font-semibold text-[#71717A] mb-1">
-                  Shoe / Spike Model
+              <div className="space-y-2">
+                <label htmlFor="custom-shoe-name" className="block text-xs font-medium text-[#a1a1a6]">
+                  Shoe / spike model
                 </label>
                 <input
+                  id="custom-shoe-name"
                   type="text"
                   required
-                  placeholder="e.g. Brooks Wire 8 or Puma evoSPEED"
+                  placeholder="Brooks Wire 8"
                   value={customShoeName}
                   onChange={(e) => setCustomShoeName(e.target.value)}
-                  className="w-full rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-white placeholder-[#8E8E93] focus:border-[#FF5A36] focus:outline-none font-medium"
+                  className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs text-[#ededed] placeholder-[#85858b]"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#71717A] mb-1">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label htmlFor="custom-shoe-category" className="block text-xs font-medium text-[#a1a1a6]">
                     Category
                   </label>
                   <select
+                    id="custom-shoe-category"
                     value={customShoeCategory}
-                    onChange={(e) => setCustomShoeCategory(e.target.value as any)}
-                    className="w-full rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-white focus:border-[#FF5A36] focus:outline-none font-semibold"
+                    onChange={(e) =>
+                      setCustomShoeCategory(e.target.value as 'track' | 'xc' | 'road' | 'trainer')
+                    }
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 text-xs text-[#ededed]"
                   >
-                    <option value="track">Track Spike</option>
-                    <option value="xc">Cross Country Spike</option>
-                    <option value="road">Road Super-Shoe / Flat</option>
-                    <option value="trainer">Daily Trainer</option>
+                    <option value="track">Track spike</option>
+                    <option value="xc">Cross country spike</option>
+                    <option value="road">Road super-shoe / flat</option>
+                    <option value="trainer">Daily trainer</option>
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#71717A] mb-1">
+                <div className="space-y-2">
+                  <label htmlFor="custom-shoe-weight" className="block text-xs font-medium text-[#a1a1a6]">
                     Weight (grams)
                   </label>
                   <input
+                    id="custom-shoe-weight"
                     type="number"
                     min="80"
                     max="450"
                     value={customShoeWeight}
                     onChange={(e) => setCustomShoeWeight(Number(e.target.value))}
-                    className="w-full rounded-2xl border border-white/[0.07] bg-[#1A1A1F] px-3.5 py-2.5 text-white focus:border-[#FF5A36] focus:outline-none font-mono font-medium"
+                    className="rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
                   />
                 </div>
               </div>
 
-              <div className="pt-2 flex gap-3">
+              <div className="flex items-center justify-end gap-3 border-t border-[rgba(237,237,237,0.08)] pt-4">
                 <button
                   type="button"
                   onClick={() => setShowAddShoeModal(false)}
-                  className="flex-1 rounded-2xl border border-white/[0.07] bg-[#1A1A1F] py-2.5 text-xs font-semibold text-[#71717A] hover:text-white cursor-pointer"
+                  className="rk-focus rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#ededed] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 rounded-full bg-[#FF5A36] py-2.5 text-xs font-semibold text-[#0A0A0B] hover:opacity-90 transition-opacity cursor-pointer"
+                  className="rk-focus rounded-lg bg-[#FF5A36] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-[opacity,transform] duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
                 >
-                  Add to Rotation
+                  Add to rotation
                 </button>
               </div>
             </form>

@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  BatteryCharging,
   CalendarDays,
-  CheckCircle2,
   Gauge,
-  Link2,
   Menu,
   MessageSquareText,
   RefreshCw,
-  User,
   Watch,
   X,
 } from 'lucide-react';
@@ -21,7 +17,6 @@ import { RunnerProfileModal } from './components/RunnerProfileModal';
 import { TrainingPlanView } from './components/TrainingPlanView';
 import { WatchSyncView } from './components/WatchSyncView';
 import { PredictionEngine, normalizeSurface } from './lib/predictionEngine';
-import { PhysiologyEngine, fitCriticalSpeed } from './lib/physiologyEngine';
 import {
   getCurrentUser,
   signOutUser,
@@ -165,7 +160,7 @@ export default function App() {
       benchmark_label: '5K',
       benchmark_time_s: 1144.75,
       benchmark_time_fmt: '19:05',
-      vdot: 54.6,
+      vdot: isOwnerUnlocked ? 54.6 : 0,
       weekly_miles: 25,
       primary_focus: 'track_mid',
       is_owner: isOwnerUnlocked,
@@ -393,7 +388,7 @@ export default function App() {
       id: 'welcome',
       role: 'assistant',
       content:
-        'Ready to tailor workouts, pace targets, and race tapers from your verified Garmin Connect history and ground-truth recovery metrics. Ask me to create a targeted session or adjust your schedule anytime.',
+        'Ask for a targeted workout, pace check, or run debrief using your synced runs, PRs, and recovery metrics.',
       timestamp: 'Ready',
     },
   ]);
@@ -404,12 +399,34 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeTab]);
 
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    const timerId = toastTimersRef.current.get(id);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-1), { id, message, tone }]);
-    window.setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
+    toastTimersRef.current.set(id, timerId);
   }, []);
 
   // Re-verify any previously saved owner passcode against the server on mount
@@ -436,7 +453,7 @@ export default function App() {
   }, []);
 
   const handleToggleOwnerLock = useCallback(
-    async (code: string): Promise<boolean> => {
+    async (code: string, options?: { silent?: boolean }): Promise<boolean> => {
       const trimmed = code.trim();
       if (!trimmed) return false;
       try {
@@ -452,13 +469,21 @@ export default function App() {
         try {
           localStorage.setItem('racekit_owner_passcode', trimmed);
         } catch {}
-        setRunnerProfile((prev) => ({
-          ...prev,
-          is_owner: true,
-          onboarded: true,
-          name: prev.name === 'Runner' || prev.name === 'Guest Runner' ? 'Ephraim' : prev.name,
-        }));
-        notify('Owner Mode Unlocked!', 'success');
+        setRunnerProfile((prev) => {
+          const next = {
+            ...prev,
+            is_owner: true,
+            onboarded: true,
+            name: prev.name === 'Runner' || prev.name === 'Guest Runner' ? 'Ephraim' : prev.name,
+          };
+          try {
+            localStorage.setItem('racekit_runner_profile', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+        if (!options?.silent) {
+          notify('Owner mode unlocked', 'success');
+        }
         return true;
       } catch {
         return false;
@@ -521,15 +546,10 @@ export default function App() {
     setActivities([]);
     setEfforts([]);
     void clearGarmlinkClientState(true);
-    notify('Returned to Guest Mode. Personal Garmin data locked.', 'info');
+    notify('Guest mode active; personal Garmin data locked', 'info');
   }, [clearGarmlinkClientState, currentUser, notify]);
 
   const isAthleteActive = Boolean(isOwnerUnlocked || currentUser || demoMode);
-  const resolvedBodyBattery =
-    health?.body_battery ??
-    health?.bb_highest ??
-    health?.bb_at_wake ??
-    null;
 
   const handleExploreDemo = useCallback(() => {
     setDemoMode(true);
@@ -578,7 +598,7 @@ export default function App() {
       });
     }
     setHealthHistory(sampleHist);
-    notify('Sample athlete loaded. Click any run to open its coaching debrief.', 'info');
+    notify('Sample athlete loaded. Select any run for its coaching debrief', 'info');
   }, [notify]);
 
   const handleExitDemo = useCallback(() => {
@@ -589,7 +609,7 @@ export default function App() {
       setEfforts([]);
       setHealthHistory([]);
     }
-    notify('Exited sample preview.', 'info');
+    notify('Exited sample preview', 'info');
   }, [isOwnerUnlocked, currentUser, notify]);
 
   const runnerEfforts = useMemo(() => {
@@ -904,7 +924,7 @@ export default function App() {
           notify(
             `Live Garmlink sync: ${syncedActs.length} activities, ${liveHistory.length} nights of sleep/HRV${
               data.health?.readiness ? ', readiness' : ''
-            }${data.health?.garmin_race_predictions ? ', race forecast' : ''} (${toolsCalled.length} endpoints).`,
+            }${data.health?.garmin_race_predictions ? ', race forecast' : ''} (${toolsCalled.length} endpoints)`,
             'success'
           );
           if (data.refresh_in_progress) {
@@ -912,11 +932,11 @@ export default function App() {
           }
           const nonRefreshWarnings = warnings.filter((w) => !/background refresh/i.test(w));
           if (nonRefreshWarnings.length > 0) {
-            notify(`${nonRefreshWarnings.length} Garmlink endpoint(s) had warnings (see banner).`, 'info');
+            notify(`${nonRefreshWarnings.length} Garmlink endpoint(s) had warnings (see banner)`, 'info');
           }
         } else if (isConnected && syncSource === 'local_bridge') {
           notify(
-            `Loaded ${syncedActs.length} runs from local Garmin cache (not live Garmlink).`,
+            `Loaded ${syncedActs.length} runs from local Garmin cache (not live Garmlink)`,
             'info'
           );
         } else if (data.session_expired) {
@@ -1104,7 +1124,7 @@ export default function App() {
       activeOAuthStateRef.current = data.state ?? null;
       popup.location.href = data.auth_url;
       setGarmlink((prev) => ({ ...prev, syncing: false }));
-      notify('Complete sign-in in the Garmlink window — RaceKit will sync automatically.', 'info');
+      notify('Complete sign-in in the Garmlink window — RaceKit will sync automatically', 'info');
 
       if (data.state && data.poll_token) {
         const flowState = data.state;
@@ -1174,7 +1194,7 @@ export default function App() {
 
   const handleDisconnectGarmlink = async () => {
     await clearGarmlinkClientState(true);
-    notify('Disconnected Garmlink MCP session.', 'info');
+    notify('Disconnected Garmlink MCP session', 'info');
   };
 
   // Derived prediction engine & fitness metrics (uses REAL synced activity volume when present)
@@ -1347,7 +1367,7 @@ export default function App() {
           [planFocus]: nextForFocus,
         };
       });
-      notify(`Reset ${normDay} back to plan default.`, 'info');
+      notify(`Reset ${normDay} to plan default`, 'info');
     },
     [planFocus, todayName, currentUser, notify]
   );
@@ -1375,7 +1395,7 @@ export default function App() {
           adaptation_reason: `Athlete converted ${normDay} from Rest Day to 4.0 mi Easy Run.`,
         };
         applyDayWorkoutOverride(normDay, runWorkout);
-        notify(`${normDay} changed from Rest to 4.0 mi Easy Run.`, 'success');
+        notify(`${normDay} changed from rest to 4.0 mi easy run`, 'success');
       } else {
         const restWorkout: DailyWorkout = {
           day: normDay,
@@ -1396,7 +1416,7 @@ export default function App() {
           adaptation_reason: `Athlete set ${normDay} as Rest Day.`,
         };
         applyDayWorkoutOverride(normDay, restWorkout);
-        notify(`${normDay} set to Rest Day.`, 'info');
+        notify(`${normDay} set to rest day`, 'info');
       }
     },
     [todayName, zones, applyDayWorkoutOverride, notify]
@@ -1452,7 +1472,7 @@ export default function App() {
         );
         return { ...prev, [targetFocus]: preservedPinned };
       });
-      notify(`Generated remaining-week plan: ${sliced.title} (${sliced.weekly_mileage} mi remaining).`, 'success');
+      notify(`Generated week plan: ${sliced.title} (${sliced.weekly_mileage} mi remaining)`, 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate AI plan';
       setAiPlanError(msg);
@@ -1521,7 +1541,7 @@ export default function App() {
         };
       }
       applyDayWorkoutOverride(resolvedWorkout.day, resolvedWorkout);
-      notify(`Updated ${resolvedWorkout.day}: ${resolvedWorkout.name} (${resolvedWorkout.distance_miles} mi).`, 'success');
+      notify(`Updated ${resolvedWorkout.day}: ${resolvedWorkout.name} (${resolvedWorkout.distance_miles} mi)`, 'success');
     } catch {
       const parsedLocal = parseDayTargetedPrompt(goalPrompt, requestedNormDay, zones);
       const fallbackWorkout: DailyWorkout = {
@@ -1542,7 +1562,7 @@ export default function App() {
         adaptation_reason: parsedLocal.reason,
       };
       applyDayWorkoutOverride(fallbackWorkout.day, fallbackWorkout);
-      notify(`Updated ${fallbackWorkout.day}: ${fallbackWorkout.name} (${fallbackWorkout.distance_miles} mi).`, 'success');
+      notify(`Updated ${fallbackWorkout.day}: ${fallbackWorkout.name} (${fallbackWorkout.distance_miles} mi)`, 'success');
     } finally {
       setAiWorkoutLoading(false);
       setAiWorkoutDay(null);
@@ -1689,6 +1709,15 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileNavOpen]);
+
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Watch }> = [
     { id: 'watch', label: 'Today', icon: Watch },
     { id: 'plan', label: 'Plan', icon: CalendarDays },
@@ -1699,8 +1728,25 @@ export default function App() {
   const activeBreadcrumb =
     navItems.find((n) => n.id === activeTab)?.label ?? 'Today';
 
+  const accountLabel = currentUser
+    ? currentUser.name
+    : isOwnerUnlocked
+      ? 'Ephraim'
+      : demoMode
+        ? 'Sample athlete'
+        : 'Guest';
+  const accountRole = currentUser
+    ? currentUser.is_demo
+      ? 'Demo'
+      : 'Athlete'
+    : isOwnerUnlocked
+      ? 'Owner'
+      : demoMode
+        ? 'Sample'
+        : 'Guest';
+
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-[#F5F5F7]">
+    <div className="min-h-screen bg-[#141415] text-[#ededed]">
       {/* Toast Notifications */}
       {toasts.length > 0 && (
         <div
@@ -1710,22 +1756,34 @@ export default function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto flex items-start justify-between gap-2.5 rounded-2xl border px-4 py-2.5 text-xs font-medium shadow-2xl backdrop-blur-xl ${
+              className={`rk-rise-in pointer-events-auto flex items-start justify-between gap-3 rounded-xl border bg-[#232325] px-4 py-3 text-xs font-normal shadow-[0_8px_24px_rgba(0,0,0,0.4)] ${
                 t.tone === 'success'
-                  ? 'border-[#34C77B]/30 bg-[#131316]/95 text-[#34C77B]'
+                  ? 'border-[#4cc38a]/30 text-[#ededed]'
                   : t.tone === 'error'
-                    ? 'border-[#FF5A36]/35 bg-[#131316]/95 text-[#FF8A70]'
-                    : 'border-white/[0.12] bg-[#131316]/95 text-[#F5F5F7]'
+                    ? 'border-[#e5484d]/35 text-[#ededed]'
+                    : 'border-white/[0.08] text-[#ededed]'
               }`}
             >
-              <span>{t.message}</span>
+              <div className="flex items-start gap-2">
+                <span
+                  aria-hidden="true"
+                  className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                    t.tone === 'success'
+                      ? 'bg-[#4cc38a]'
+                      : t.tone === 'error'
+                        ? 'bg-[#e5484d]'
+                        : 'bg-[#85858b]'
+                  }`}
+                />
+                <span className="leading-5">{t.message}</span>
+              </div>
               <button
                 type="button"
-                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                onClick={() => dismissToast(t.id)}
                 aria-label="Dismiss notification"
-                className="shrink-0 rounded p-0.5 opacity-60 transition-opacity hover:opacity-100"
+                className="rk-focus shrink-0 rounded-md p-1 text-[#85858b] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#ededed]"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
             </div>
           ))}
@@ -1734,10 +1792,10 @@ export default function App() {
 
       <div className="flex min-h-screen">
         {/* Desktop Sidebar */}
-        <aside className="hidden w-56 shrink-0 flex-col border-r border-white/[0.06] bg-[#0C0C0E] lg:flex">
-          <div className="flex h-14 items-center gap-2 px-5">
+        <aside className="hidden w-60 shrink-0 flex-col border-r border-white/[0.08] bg-[#0f0f10] lg:flex">
+          <div className="flex h-14 items-center gap-2 px-4">
             <span className="h-2 w-2 rounded-full bg-[#FF5A36]" aria-hidden="true" />
-            <span className="font-display text-[17px] font-bold tracking-tight text-[#F5F5F7] whitespace-nowrap">
+            <span className="text-base font-semibold text-[#ededed] whitespace-nowrap">
               RaceKit
             </span>
           </div>
@@ -1750,14 +1808,19 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
+                  className={`rk-focus flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] whitespace-nowrap ${
                     active
-                      ? 'bg-white/[0.08] text-[#F5F5F7]'
-                      : 'text-[#71717A] hover:bg-white/[0.04] hover:text-[#D4D4D8]'
+                      ? 'bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                      : 'text-[#a1a1a6] hover:bg-white/[0.04] hover:text-[#ededed]'
                   }`}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#FF5A36]' : 'text-[#52525B]'}`} />
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${active ? 'text-[#ededed]' : 'text-[#85858b]'}`}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
                   <span>{item.label}</span>
                 </button>
               );
@@ -1768,22 +1831,20 @@ export default function App() {
           <button
             type="button"
             onClick={() => setProfileModalOpen(true)}
-            className="w-full border-t border-white/[0.06] px-5 py-4 text-left text-xs transition-colors hover:bg-white/[0.03]"
+            className="rk-focus w-full border-t border-white/[0.08] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
           >
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-[#F5F5F7] truncate">
-                {currentUser ? currentUser.name : isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample Athlete' : 'Guest'}
-              </span>
-              <span className="text-[10px] font-medium uppercase tracking-wider text-[#71717A]">
-                {currentUser ? (currentUser.is_demo ? 'Demo' : 'Athlete') : isOwnerUnlocked ? 'Owner' : demoMode ? 'Sample' : 'Guest'}
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-[#ededed]">{accountLabel}</span>
+              <span className="shrink-0 font-mono text-xs text-[#85858b]">{accountRole}</span>
             </div>
-            <div className="mt-1.5 font-mono text-[11px] tabular-nums text-[#71717A]">
-              {isAthleteActive ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}` : 'Profile & Zones'}
+            <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+              {isAthleteActive
+                ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}`
+                : 'Profile and zones'}
             </div>
             {isAthleteActive && (
-              <div className="mt-1 font-mono text-[11px] tabular-nums text-[#52525B]">
-                {selectedDistance} · <span className="text-[#A1A1AA]">{activePrediction.time_fmt}</span>
+              <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                {selectedDistance} · <span className="text-[#a1a1a6]">{activePrediction.time_fmt}</span>
               </div>
             )}
           </button>
@@ -1793,25 +1854,28 @@ export default function App() {
         {mobileNavOpen && (
           <div className="fixed inset-0 z-40 flex lg:hidden">
             <div
-              className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/70 rk-fade-in"
               onClick={() => setMobileNavOpen(false)}
               aria-hidden="true"
             />
-            <aside className="relative z-10 flex w-60 flex-col border-r border-white/[0.08] bg-[#0C0C0E]">
-              <div className="flex h-14 items-center justify-between px-5">
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="Navigation menu"
+              className="rk-drawer-in relative z-10 flex w-60 flex-col border-r border-white/[0.08] bg-[#0f0f10]"
+            >
+              <div className="flex h-14 items-center justify-between px-4">
                 <div className="flex items-center gap-2">
                   <span className="h-2 w-2 rounded-full bg-[#FF5A36]" aria-hidden="true" />
-                  <span className="font-display text-[17px] font-bold tracking-tight text-[#F5F5F7]">
-                    RaceKit
-                  </span>
+                  <span className="text-base font-semibold text-[#ededed]">RaceKit</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMobileNavOpen(false)}
                   aria-label="Close navigation menu"
-                  className="rounded-lg p-1.5 text-[#71717A] hover:bg-white/[0.06] hover:text-white"
+                  className="rk-focus rounded-lg p-2 text-[#85858b] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#ededed]"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-4 w-4" strokeWidth={1.5} />
                 </button>
               </div>
               <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Mobile navigation">
@@ -1822,17 +1886,22 @@ export default function App() {
                     <button
                       key={item.id}
                       type="button"
+                      aria-current={active ? 'page' : undefined}
                       onClick={() => {
                         setActiveTab(item.id);
                         setMobileNavOpen(false);
                       }}
-                      className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
+                      className={`rk-focus flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] whitespace-nowrap ${
                         active
-                          ? 'bg-white/[0.08] text-[#F5F5F7]'
-                          : 'text-[#71717A] hover:bg-white/[0.04] hover:text-[#D4D4D8]'
+                          ? 'bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                          : 'text-[#a1a1a6] hover:bg-white/[0.04] hover:text-[#ededed]'
                       }`}
                     >
-                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#FF5A36]' : 'text-[#52525B]'}`} />
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${active ? 'text-[#ededed]' : 'text-[#85858b]'}`}
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
                       <span>{item.label}</span>
                     </button>
                   );
@@ -1844,94 +1913,92 @@ export default function App() {
                   setMobileNavOpen(false);
                   setProfileModalOpen(true);
                 }}
-                className="w-full border-t border-white/[0.06] px-5 py-4 text-left text-xs hover:bg-white/[0.03]"
+                className="rk-focus w-full border-t border-white/[0.08] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-[#F5F5F7]">
-                    {currentUser ? currentUser.name : isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample Athlete' : 'Guest'}
-                  </span>
-                  <span className="text-[10px] font-medium uppercase tracking-wider text-[#71717A]">
-                    {currentUser ? (currentUser.is_demo ? 'Demo' : 'Athlete') : isOwnerUnlocked ? 'Owner' : demoMode ? 'Sample' : 'Guest'}
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-[#ededed]">{accountLabel}</span>
+                  <span className="shrink-0 font-mono text-xs text-[#85858b]">{accountRole}</span>
                 </div>
-                <div className="mt-1 font-mono text-[11px] tabular-nums text-[#71717A]">
-                  {isAthleteActive ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}` : 'Profile & Zones'}
+                <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                  {isAthleteActive
+                    ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}`
+                    : 'Profile and zones'}
                 </div>
+                {isAthleteActive && (
+                  <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                    {selectedDistance} · <span className="text-[#a1a1a6]">{activePrediction.time_fmt}</span>
+                  </div>
+                )}
               </button>
             </aside>
           </div>
         )}
 
         {/* Main Workspace Column */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#0A0A0B]">
-          {/* Single Slim Top Bar — zero redundant telemetry pill clutter */}
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.06] bg-[#0A0A0B]/85 px-4 backdrop-blur-xl lg:px-10">
-            <div className="flex items-center gap-3 min-w-0">
+        <div className="flex min-w-0 flex-1 flex-col bg-[#141415]">
+          {/* Single Slim Top Bar */}
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#141415] px-4 lg:px-8">
+            <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
                 aria-label="Open navigation menu"
-                className="rounded-lg p-1.5 text-[#A1A1AA] hover:bg-white/[0.06] lg:hidden"
+                className="rk-focus rounded-lg p-2 text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#ededed] lg:hidden"
               >
-                <Menu className="h-4 w-4" />
+                <Menu className="h-4 w-4" strokeWidth={1.5} />
               </button>
-              <div className="flex items-center gap-2 text-[13px] truncate">
-                <span className="font-medium text-[#71717A] whitespace-nowrap sm:inline hidden">
+              <div className="flex items-center gap-2 truncate text-sm">
+                <span className="hidden whitespace-nowrap font-normal text-[#85858b] sm:inline">
                   RaceKit
                 </span>
-                <span className="hidden text-white/15 sm:inline" aria-hidden="true">/</span>
-                <span className="font-semibold text-[#F5F5F7] truncate">{activeBreadcrumb}</span>
+                <span className="hidden text-[#85858b]/60 sm:inline" aria-hidden="true">/</span>
+                <span className="truncate font-medium text-[#ededed]">{activeBreadcrumb}</span>
                 {demoMode && (
                   <button
                     type="button"
                     onClick={handleExitDemo}
-                    className="ml-2 hidden sm:inline-flex items-center gap-1 rounded-full bg-[#F0A535]/15 px-2.5 py-0.5 text-[10px] font-semibold text-[#F0A535] hover:bg-[#F0A535]/25"
+                    className="rk-focus ml-2 hidden h-7 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] sm:inline-flex"
                   >
-                    Sample · Exit
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]" aria-hidden="true" />
+                    <span>Sample mode · Exit</span>
                   </button>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex shrink-0 items-center gap-2">
               {/* Single Watch Status Control */}
               {garmlink.syncing ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-[#F5F5F7] whitespace-nowrap">
-                  <RefreshCw className="h-3 w-3 animate-spin text-[#FF5A36]" />
-                  <span>Syncing…</span>
+                <span className="inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#ededed] whitespace-nowrap">
+                  <RefreshCw className="h-4 w-4 animate-spin text-[#a1a1a6]" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Syncing</span>
                 </span>
               ) : garmlink.connected && garmlink.tools_discovered.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab('watch');
-                    void syncFromGarmlink();
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#131316] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] transition-colors hover:border-white/20 hover:text-white whitespace-nowrap"
+                  onClick={() => void syncFromGarmlink()}
+                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] whitespace-nowrap"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#34C77B]" />
-                  <span>Sync Watch</span>
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#4cc38a]" aria-hidden="true" />
+                  <span>Sync watch</span>
                 </button>
               ) : garmlink.error ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab('watch');
-                    void syncFromGarmlink();
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#F0A535]/30 bg-[#F0A535]/10 px-3 py-1.5 text-xs font-medium text-[#F0A535] hover:bg-[#F0A535]/20 whitespace-nowrap"
+                  onClick={() => void syncFromGarmlink()}
+                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-[#d99b38]/30 bg-[#d99b38]/10 px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#d99b38]/20 whitespace-nowrap"
                 >
-                  <AlertCircle className="h-3 w-3" />
-                  <span>Retry Sync</span>
+                  <AlertCircle className="h-4 w-4 text-[#d99b38]" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Retry sync</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setActiveTab('watch')}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#131316] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition-colors hover:border-white/20 hover:text-[#F5F5F7] whitespace-nowrap"
+                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] hover:text-[#ededed] whitespace-nowrap"
                 >
-                  <Watch className="h-3 w-3" />
-                  <span>Connect Watch</span>
+                  <Watch className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} aria-hidden="true" />
+                  <span>Connect watch</span>
                 </button>
               )}
 
@@ -1939,13 +2006,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#131316] py-1 pr-3 pl-1 text-xs font-medium text-[#D4D4D8] transition-colors hover:border-white/20 hover:text-white whitespace-nowrap"
+                className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] whitespace-nowrap"
               >
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white/[0.1] text-[10px] font-semibold text-[#F5F5F7]">
+                <span className="flex h-5 w-5 items-center justify-center rounded bg-[#232325] font-mono text-xs text-[#a1a1a6]">
                   {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : isOwnerUnlocked ? 'E' : demoMode ? 'S' : 'G'}
                 </span>
                 <span className="hidden sm:inline">
-                  {currentUser?.name || (isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample' : 'Sign In')}
+                  {currentUser?.name || (isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample' : 'Sign in')}
                 </span>
               </button>
 
@@ -1953,8 +2020,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleLockGuestMode}
-                  title="Lock Owner Mode and return to Guest Mode"
-                  className="rounded-full border border-white/[0.08] bg-[#131316] px-3 py-1.5 text-xs font-medium text-[#71717A] transition-colors hover:text-[#F5F5F7]"
+                  title="Lock owner mode and return to guest mode"
+                  className="rk-focus inline-flex h-8 items-center rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] hover:text-[#ededed]"
                 >
                   Lock
                 </button>
@@ -1963,7 +2030,7 @@ export default function App() {
           </header>
 
           {/* Main Content Viewport */}
-          <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-8 lg:px-10 lg:py-10">
+          <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 lg:px-8 lg:py-8">
             {activeTab === 'watch' && (
               <WatchSyncView
                 garmlink={garmlink}
@@ -1986,7 +2053,7 @@ export default function App() {
                 }
                 onClearActivities={() => {
                   setActivities([]);
-                  notify('Cleared synced watch activities.', 'info');
+                  notify('Cleared synced watch activities', 'info');
                 }}
                 onUpdateHealth={setHealth}
                 onGoToAiPlan={() => setActiveTab('plan')}
@@ -2031,13 +2098,13 @@ export default function App() {
                   setAiGeneratedPlan(null);
                   setTargetRace(race);
                   notify(
-                    `Race-week taper scheduled for ${race.name} (${race.dist}) on ${race.day}.`,
+                    `Race-week taper scheduled for ${race.name} (${race.dist}) on ${race.day}`,
                     'success'
                   );
                 }}
                 onClearTargetRace={() => {
                   setTargetRace(null);
-                  notify('Cleared race-week taper.', 'info');
+                  notify('Cleared race-week taper', 'info');
                 }}
                 onResetToBasePlan={() => {
                   setAiGeneratedPlan(null);
@@ -2047,7 +2114,7 @@ export default function App() {
                     [planFocus]: {},
                   }));
                   setAiPlanError(null);
-                  notify('Restored base weekly template.', 'info');
+                  notify('Restored base weekly template', 'info');
                 }}
                 onOpenCoachForWorkout={(prompt) => {
                   setCoachDraft(prompt);
@@ -2109,15 +2176,22 @@ export default function App() {
         efforts={runnerEfforts}
         isOwnerUnlocked={isOwnerUnlocked}
         onToggleOwnerLock={handleToggleOwnerLock}
-        onSaveProfile={(updated, enteredPasscode) => {
-          setRunnerProfile(updated);
-          try {
-            localStorage.setItem('racekit_runner_profile', JSON.stringify(updated));
-          } catch {}
+        onSaveProfile={async (updated, enteredPasscode) => {
           if (enteredPasscode) {
-            handleToggleOwnerLock(enteredPasscode);
+            const unlocked = await handleToggleOwnerLock(enteredPasscode, { silent: true });
+            if (!unlocked) {
+              return false;
+            }
           }
-          notify(`Profile updated for ${updated.name}. Training zones and VDOT refreshed!`, 'success');
+          const finalProfile: RunnerProfile = enteredPasscode
+            ? { ...updated, is_owner: true, onboarded: true }
+            : updated;
+          setRunnerProfile(finalProfile);
+          try {
+            localStorage.setItem('racekit_runner_profile', JSON.stringify(finalProfile));
+          } catch {}
+          notify(`Profile updated for ${finalProfile.name}`, 'success');
+          return true;
         }}
         signedInName={currentUser?.name || currentUser?.email?.split('@')[0] || null}
       />
@@ -2139,7 +2213,7 @@ export default function App() {
           const userTelemetry = loadUserTelemetry(user.id);
           if (userTelemetry?.health) setHealth(userTelemetry.health);
           if (userTelemetry?.activities && userTelemetry.activities.length > 0) setActivities(userTelemetry.activities);
-          notify(`Welcome back, ${user.name}! Your isolated runner profile is active.`, 'success');
+          notify(`Signed in as ${user.name}`, 'success');
           void syncFromGarmlink();
         }}
         onSignOut={async () => {
@@ -2179,7 +2253,7 @@ export default function App() {
             half_marathon: {},
             base_building: {},
           });
-          notify('Signed out successfully. All personal telemetry cleared.', 'info');
+          notify('Signed out and cleared local telemetry', 'info');
         }}
       />
 
@@ -2199,15 +2273,18 @@ export default function App() {
             day: 'Thursday',
           });
           if (data.initialEffort) {
-            setEfforts((prev) => [data.initialEffort!, ...prev]);
-            saveUserPRs(data.user.id, [data.initialEffort!, ...efforts]);
+            setEfforts((prev) => {
+              const next = [data.initialEffort!, ...prev];
+              saveUserPRs(data.user.id, next);
+              return next;
+            });
           }
           saveUserTargetRace(data.user.id, {
             name: data.targetRaceName,
             dist: data.targetRaceDist,
             day: 'Thursday',
           });
-          notify(`Welcome, ${data.user.name}! Goal race set to ${data.targetRaceName}.`, 'success');
+          notify(`Profile ready for ${data.user.name}. Target race: ${data.targetRaceName}`, 'success');
         }}
       />
     </div>

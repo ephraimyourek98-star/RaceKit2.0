@@ -116,64 +116,69 @@ export function formatPace(secPerMile: number | null | undefined): string {
 // ── Condition Adjustment Functions (% change: + slower, - faster) ──────────
 
 export function temperatureAdjustment(tempF: number, distanceM: number): number {
+  const t = Number.isFinite(tempF) ? tempF : 55;
+  const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 5000;
   // Optimal distance running temperature window is 40°F–55°F (0.0% penalty)
-  if (tempF >= 40 && tempF <= 55) {
+  if (t >= 40 && t <= 55) {
     return 0.0;
   }
-  if (tempF < 40) {
+  if (t < 40) {
     // Cool/cold temps (30°F–39°F) carry minimal penalty: ~0.1%–0.3% (+1–4s on 5K, not +10s)
-    if (tempF < 20) {
-      return 0.5 + (20 - tempF) * 0.06;
+    if (t < 20) {
+      return 0.5 + (20 - t) * 0.06;
     }
-    return (40 - tempF) * 0.025; // at 32°F: (40-32)*0.025 = +0.20%
+    return (40 - t) * 0.025; // at 32°F: (40-32)*0.025 = +0.20%
   }
   // Warm/Hot conditions (>55°F)
-  const excess = tempF - 55;
+  const excess = t - 55;
   const baseRate =
-    distanceM <= 1650
+    d <= 1650
       ? 0.06
-      : distanceM <= 5000
+      : d <= 5000
         ? 0.08
-        : distanceM <= 10000
+        : d <= 10000
           ? 0.14
-          : distanceM <= 21097
+          : d <= 21097
             ? 0.22
             : 0.30;
   const linearPenalty = excess * baseRate;
-  const extremeHeat = Math.max(0, tempF - 80);
-  const nonLinearPenalty = 0.015 * extremeHeat * extremeHeat * (distanceM <= 5000 ? 1.0 : 1.2);
+  const extremeHeat = Math.max(0, t - 80);
+  const nonLinearPenalty = 0.015 * extremeHeat * extremeHeat * (d <= 5000 ? 1.0 : 1.2);
   return linearPenalty + nonLinearPenalty;
 }
 
 export function humidityAdjustment(humidityPct: number, tempF: number): number {
+  const h = Number.isFinite(humidityPct) ? Math.max(0, Math.min(100, humidityPct)) : 50;
+  const t = Number.isFinite(tempF) ? tempF : 55;
   // High humidity does NOT impair cooling below 60°F (evaporation is not heat-limiting in cold air)
-  if (tempF < 60 || humidityPct < 50) return 0.0;
-  const excessHumid = humidityPct - 50;
-  const excessTemp = tempF - 60;
+  if (t < 60 || h < 50) return 0.0;
+  const excessHumid = h - 50;
+  const excessTemp = t - 60;
   const baseInter = excessHumid * excessTemp * 0.0018;
-  if (tempF > 80 && humidityPct > 70) {
-    const surge = ((tempF - 80) / 20) * ((humidityPct - 70) / 30) * 5.0;
+  if (t > 80 && h > 70) {
+    const surge = ((t - 80) / 20) * ((h - 70) / 30) * 5.0;
     return baseInter + surge;
   }
   return baseInter;
 }
 
 export function windAdjustment(windMph: number, direction: WindDirection): number {
-  if (windMph < 2) return 0.0;
+  const w = Number.isFinite(windMph) && windMph > 0 ? windMph : 0;
+  if (w < 2) return 0.0;
   if (direction === 'head') {
     // Pure headwind capped and scaled realistically (~1.5%–2.8% for 15–22 mph)
-    return Math.min(0.08 * windMph + 0.0018 * windMph * windMph, 4.5);
+    return Math.min(0.08 * w + 0.0018 * w * w, 4.5);
   }
   if (direction === 'tail') {
     // Tailwind benefit (-0.5% to -1.2%)
-    return Math.max(-(0.035 * windMph + 0.0004 * windMph * windMph), -1.5);
+    return Math.max(-(0.035 * w + 0.0004 * w * w), -1.5);
   }
   if (direction === 'cross') {
-    return 0.03 * windMph + 0.0008 * windMph * windMph;
+    return 0.03 * w + 0.0008 * w * w;
   }
   // Loop / Out-and-Back (Mixed): headwind is partially offset by tailwind/sheltered segments
   // (+0.3% to +1.0% for 15–22 mph, e.g. ~3–11s on 18:30 5K)
-  return 0.025 * windMph + 0.0007 * windMph * windMph;
+  return 0.025 * w + 0.0007 * w * w;
 }
 
 export function elevationAdjustment(
@@ -182,14 +187,17 @@ export function elevationAdjustment(
   distanceM: number,
   surface?: SurfaceType
 ): number {
-  if (distanceM <= 0) return 0.0;
-  if (surface === 'track' || (gainFt <= 0 && (!lossFt || lossFt <= 0))) return 0.0;
-  const gainM = gainFt * 0.3048;
-  const lossM = (lossFt ?? gainFt) * 0.3048;
-  const distanceFactor = Math.pow(5000 / distanceM, 0.4);
+  const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 0;
+  const gain = Number.isFinite(gainFt) && gainFt > 0 ? gainFt : 0;
+  const loss = lossFt != null && Number.isFinite(lossFt) && lossFt > 0 ? lossFt : 0;
+  if (d <= 0) return 0.0;
+  if (surface === 'track' || (gain <= 0 && loss <= 0)) return 0.0;
+  const gainM = gain * 0.3048;
+  const lossM = (lossFt != null && Number.isFinite(lossFt) ? Math.max(0, lossFt) : gain) * 0.3048;
+  const distanceFactor = Math.pow(5000 / d, 0.4);
   const climbPenalty = (gainM / 100) * 3.6;
   const descentRecovery = (lossM / 100) * 1.9;
-  const lossPerKm = lossM / (distanceM / 1000);
+  const lossPerKm = lossM / (d / 1000);
   const brakingPenalty = lossPerKm > 25 ? Math.min((lossPerKm - 25) * 0.02, 1.2) : 0;
   return Math.max((climbPenalty - descentRecovery + brakingPenalty) * distanceFactor, -4.5);
 }
@@ -217,8 +225,8 @@ export function normalizeSurface(surface: string | undefined | null): SurfaceTyp
   return 'road';
 }
 
-export function shoeAdjustment(shoe: ShoeId, surface: SurfaceType): number {
-  if (String(shoe).startsWith('custom_')) return 0;
+export function shoeAdjustment(shoe: ShoeId | 'neutral', surface: SurfaceType): number {
+  if (shoe === 'neutral' || String(shoe).startsWith('custom_')) return 0;
   const norm = normalizeSurface(surface);
   if (norm === 'track') {
     const map: Record<string, number> = {
@@ -284,11 +292,13 @@ export function shoeAdjustment(shoe: ShoeId, surface: SurfaceType): number {
 }
 
 export function altitudeAdjustment(altitudeFt: number, distanceM: number): number {
-  const altitudeM = altitudeFt * 0.3048;
+  const alt = Number.isFinite(altitudeFt) ? altitudeFt : 0;
+  const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 5000;
+  const altitudeM = alt * 0.3048;
   if (altitudeM < 500) return 0.0;
   const penaltyPer1000 = altitudeM < 1500 ? 2.0 : altitudeM < 2500 ? 4.0 : 6.5;
   const base = ((altitudeM - 500) / 1000) * penaltyPer1000;
-  const factor = distanceM > 21000 ? 1.4 : distanceM > 10000 ? 1.2 : 1.0;
+  const factor = d > 21000 ? 1.4 : d > 10000 ? 1.2 : 1.0;
   return base * factor;
 }
 
@@ -339,16 +349,21 @@ export class PredictionEngine {
   effectiveVdot: number | null = null;
   vdotSource: 'race_pr' | 'garmin_race_prediction' | 'garmin_vo2max' | null = null;
   garminPredictions: { time_5k_s?: number | null; time_10k_s?: number | null } | null = null;
+  applyVolumePenalty: boolean;
 
   constructor(
     efforts: Effort[],
     vo2max: number | null = null,
     volume: VolumeProfile = { longest_run_miles: 8.91, avg_weekly_miles: 17.1 },
     recencyHalflifeDays = 60,
-    garminPredictions: { time_5k_s?: number | null; time_10k_s?: number | null } | null = null
+    garminPredictions: { time_5k_s?: number | null; time_10k_s?: number | null } | null = null,
+    options?: { applyVolumePenalty?: boolean }
   ) {
     this.garminPredictions = garminPredictions;
-    this.efforts = [...efforts].sort((a, b) => a.distance_m - b.distance_m);
+    this.applyVolumePenalty = options?.applyVolumePenalty ?? true;
+    this.efforts = [...efforts]
+      .filter((e) => Number.isFinite(e.distance_m) && e.distance_m > 0 && Number.isFinite(e.time_s) && e.time_s > 0)
+      .sort((a, b) => a.distance_m - b.distance_m);
     this.vo2max = vo2max;
     this.volume = volume;
     this.recencyHalflifeDays = recencyHalflifeDays;
@@ -403,45 +418,47 @@ export class PredictionEngine {
     if (csEfforts.length >= 2) {
       const weights = csEfforts.map((e) => this.recencyWeight(e.date));
       const wSum = weights.reduce((acc, w) => acc + w, 0);
-      const tBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.time_s, 0) / wSum;
-      const dBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.distance_m, 0) / wSum;
+      if (wSum > 0) {
+        const tBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.time_s, 0) / wSum;
+        const dBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.distance_m, 0) / wSum;
 
-      const covTd = csEfforts.reduce(
-        (acc, e, i) => acc + weights[i] * (e.time_s - tBar) * (e.distance_m - dBar),
-        0
-      );
-      const varT = csEfforts.reduce(
-        (acc, e, i) => acc + weights[i] * (e.time_s - tBar) ** 2,
-        0
-      );
+        const covTd = csEfforts.reduce(
+          (acc, e, i) => acc + weights[i] * (e.time_s - tBar) * (e.distance_m - dBar),
+          0
+        );
+        const varT = csEfforts.reduce(
+          (acc, e, i) => acc + weights[i] * (e.time_s - tBar) ** 2,
+          0
+        );
 
-      if (varT > 0) {
-        let cs = covTd / varT;
-        let dPrime = dBar - cs * tBar;
+        if (varT > 0) {
+          let cs = covTd / varT;
+          let dPrime = dBar - cs * tBar;
 
-        if (this.fiveKEffort) {
-          const v5k = this.fiveKEffort.distance_m / this.fiveKEffort.time_s;
-          const maxSustainableCs = v5k * (this.volume.avg_weekly_miles < 25 ? 0.86 : 0.9);
-          if (cs > maxSustainableCs) {
-            cs = maxSustainableCs;
-            if (this.mileEffort) {
-              dPrime = Math.max(50, this.mileEffort.distance_m - cs * this.mileEffort.time_s);
+          if (this.fiveKEffort) {
+            const v5k = this.fiveKEffort.distance_m / this.fiveKEffort.time_s;
+            const maxSustainableCs = v5k * (this.volume.avg_weekly_miles < 25 ? 0.86 : 0.9);
+            if (cs > maxSustainableCs) {
+              cs = maxSustainableCs;
+              if (this.mileEffort) {
+                dPrime = Math.max(50, this.mileEffort.distance_m - cs * this.mileEffort.time_s);
+              }
             }
           }
-        }
 
-        if (cs > 2.5 && cs < 6.0 && dPrime > 50 && dPrime < 800) {
-          this.cs = cs;
-          this.dPrime = dPrime;
-          const ssTot = csEfforts.reduce(
-            (acc, e, i) => acc + weights[i] * (e.distance_m - dBar) ** 2,
-            0
-          );
-          const ssRes = csEfforts.reduce(
-            (acc, e, i) => acc + weights[i] * (e.distance_m - (cs * e.time_s + dPrime)) ** 2,
-            0
-          );
-          this.csR2 = ssTot > 0 ? 1 - ssRes / ssTot : 0.99;
+          if (cs > 2.5 && cs < 6.0 && dPrime > 50 && dPrime < 800) {
+            this.cs = cs;
+            this.dPrime = dPrime;
+            const ssTot = csEfforts.reduce(
+              (acc, e, i) => acc + weights[i] * (e.distance_m - dBar) ** 2,
+              0
+            );
+            const ssRes = csEfforts.reduce(
+              (acc, e, i) => acc + weights[i] * (e.distance_m - (cs * e.time_s + dPrime)) ** 2,
+              0
+            );
+            this.csR2 = ssTot > 0 ? 1 - ssRes / ssTot : 0.99;
+          }
         }
       }
     } else if (csEfforts.length === 1) {
@@ -612,7 +629,7 @@ export class PredictionEngine {
     if (daniels !== null && daniels > 5) rawModels.daniels_vdot = daniels;
 
     if (Object.keys(rawModels).length === 0) {
-      rawModels.standard_riegel = 300 * (distanceM / 1600);
+      rawModels.standard_riegel = 300 * Math.pow(distanceM / 1600, 1.06);
     }
 
     const weightMap: Record<string, number> =
@@ -635,26 +652,29 @@ export class PredictionEngine {
     const ratio = distMi / Math.max(longestMi, 1.0);
 
     const longPenalty =
-      ratio > 1.05 ? Math.min(40, 14 * Math.pow(ratio - 1.0, 1.35)) : 0;
+      this.applyVolumePenalty && ratio > 1.05 ? Math.min(40, 14 * Math.pow(ratio - 1.0, 1.35)) : 0;
     const targetMpw =
       distMi <= 3.1 ? 15 : distMi <= 6.2 ? 25 : distMi <= 13.1 ? 35 : 50;
     const volPenalty =
-      weeklyMi < targetMpw && distMi > 5.0
+      this.applyVolumePenalty && weeklyMi < targetMpw && distMi > 5.0
         ? Math.min(25, ((targetMpw - weeklyMi) / targetMpw) * 22 * (distMi / 26.2))
         : 0;
     const volumePenaltyPct = Number((longPenalty + volPenalty).toFixed(1));
     const realisticS = theoreticalS * (1 + volumePenaltyPct / 100);
 
     let readinessStatus: RacePrediction['readiness_status'] = 'READY';
-    let readinessNote = 'Fully supported by current weekly volume and long run base.';
-    if (ratio <= 1.05 && distMi <= 6.2) {
-      readinessStatus = 'READY';
-    } else if (ratio <= 1.6 && distMi <= 14.0) {
-      readinessStatus = 'VOLUME STRETCH';
-      readinessNote = `Distance (${distMi.toFixed(1)} mi) exceeds your ${longestMi.toFixed(1)} mi long run. Late aerobic fade expected.`;
-    } else {
-      readinessStatus = 'HIGH BONK RISK';
-      readinessNote = `Aerobic base deficit: longest run is ${longestMi.toFixed(1)} mi on ${weeklyMi.toFixed(0)} mpw (vs ${targetMpw}+ mpw recommended). Glycogen depletion will force pace collapse.`;
+    let readinessNote = 'Standard physiological prediction.';
+    if (this.applyVolumePenalty) {
+      readinessNote = 'Fully supported by current weekly volume and long run base.';
+      if (ratio <= 1.05 && distMi <= 6.2) {
+        readinessStatus = 'READY';
+      } else if (ratio <= 1.6 && distMi <= 14.0) {
+        readinessStatus = 'VOLUME STRETCH';
+        readinessNote = `Distance (${distMi.toFixed(1)} mi) exceeds your ${longestMi.toFixed(1)} mi long run. Late aerobic fade expected.`;
+      } else {
+        readinessStatus = 'HIGH BONK RISK';
+        readinessNote = `Aerobic base deficit: longest run is ${longestMi.toFixed(1)} mi on ${weeklyMi.toFixed(0)} mpw (vs ${targetMpw}+ mpw recommended). Glycogen depletion will force pace collapse.`;
+      }
     }
 
     const vals = Object.values(rawModels);
@@ -968,6 +988,7 @@ export class PredictionEngine {
     });
 
     const sumRaw = rawTimes.reduce((a, b) => a + b, 0);
+    if (sumRaw <= 0) return [];
     const scale = totalS / sumRaw;
     let cumT = 0;
 

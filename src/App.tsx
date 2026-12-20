@@ -2126,26 +2126,8 @@ export default function App() {
 
             {activeTab === 'predictor' && (
               <RacePredictorView
-                engine={engine}
-                fitness={fitness}
-                zones={zones}
-                efforts={runnerEfforts}
-                hasSyncedHealth={Boolean(health)}
-                garminPredictions={health?.garmin_race_predictions ?? null}
                 selectedDistance={selectedDistance}
-                selectedCourseId={selectedCourseId}
-                conditions={conditions}
-                raceDate={raceDate}
-                raceTime={raceTime}
-                syncedWeather={syncedWeather}
-                targetRace={targetRace}
                 onSelectDistance={setSelectedDistance}
-                onSelectCourse={handleSelectCourse}
-                onSetTargetRace={setTargetRace}
-                onChangeConditions={setConditions}
-                onChangeRaceDate={setRaceDate}
-                onChangeRaceTime={setRaceTime}
-                onSyncedWeather={setSyncedWeather}
                 onNotify={notify}
               />
             )}

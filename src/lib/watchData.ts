@@ -933,7 +933,19 @@ function findPrRows(obj: unknown, depth = 0): unknown[] | null {
     }
     return null;
   }
-  for (const val of Object.values(obj as Record<string, unknown>)) {
+  const rec = obj as Record<string, unknown>;
+  if (Array.isArray(rec.snapshots) && rec.snapshots.length > 0) {
+    const snaps = sortRowsDesc(
+      rec.snapshots.filter(
+        (s): s is Record<string, unknown> => Boolean(s) && typeof s === 'object' && !Array.isArray(s)
+      )
+    );
+    const first = snaps[0] ?? rec.snapshots[0];
+    if (first && typeof first === 'object' && Array.isArray((first as Record<string, unknown>).data)) {
+      return (first as Record<string, unknown>).data as unknown[];
+    }
+  }
+  for (const val of Object.values(rec)) {
     if (val && typeof val === 'object') {
       const found = findPrRows(val, depth + 1);
       if (found) return found;
@@ -985,6 +997,18 @@ export function normalizeGarmlinkPrs(raw: unknown): Effort[] {
     const item = rows[i];
     if (!item || typeof item !== 'object') continue;
     const r = item as Record<string, unknown>;
+    const rawStatus = r.status;
+    if (rawStatus !== undefined && rawStatus !== null && String(rawStatus).trim() !== '') {
+      if (String(rawStatus).toUpperCase().trim() !== 'ACCEPTED') continue;
+    }
+    const rawActType = r.activityType ?? r.activity_type;
+    if (rawActType !== undefined && rawActType !== null && String(rawActType).trim() !== '') {
+      const typeStr =
+        typeof rawActType === 'object'
+          ? String((rawActType as Record<string, unknown>).typeKey ?? (rawActType as Record<string, unknown>).name ?? '')
+          : String(rawActType);
+      if (typeStr && !isRunningActivityType(typeStr)) continue;
+    }
     const typeId = toFiniteNumber(r.typeId ?? r.type_id);
     let distM: number | null = null;
     let label = '';
@@ -1017,9 +1041,20 @@ export function normalizeGarmlinkPrs(raw: unknown): Effort[] {
 
     const timeS = toFiniteNumber(r.value ?? r.value_raw ?? r.prValue ?? r.time_s);
     if (distM && timeS && timeS > 30) {
-      const dateRaw = String(
-        r.actStartDateTimeInGMTFormatted ?? r.prStartTimeGmtFormatted ?? r.date_gmt ?? r.date ?? ''
+      let dateRaw = String(
+        r.activityStartDateTimeLocalFormatted ??
+          r.actStartDateTimeInGMTFormatted ??
+          r.prStartTimeGmtFormatted ??
+          r.date_gmt ??
+          r.date ??
+          ''
       );
+      if (!dateRaw) {
+        const tsMs = toFiniteNumber(r.prStartTimeLocal ?? r.prStartTimeGmt);
+        if (tsMs !== null && tsMs > 946_684_800_000) {
+          dateRaw = new Date(tsMs).toISOString();
+        }
+      }
       out.push({
         id: `gm-pr-${label.toLowerCase().replace(/\s+/g, '-')}`,
         distance_m: distM,

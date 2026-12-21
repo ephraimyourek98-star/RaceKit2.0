@@ -559,9 +559,10 @@ export class PredictionEngine {
   /**
    * Constrained weighted least-squares fit of t(d) = (d - D') / CS:
    * - D' clamped strictly to [120, 300] meters
-   * - CS never slower than the fastest >=5K anchor's speed
-   * - When only aerobic (>=3500m) anchors exist and CS hits the >=5K floor (D' unidentifiable),
-   *   anchor D' to the distance-runner median (200m) so short-distance extrapolations remain physiological.
+   * - When only long aerobic anchors (>=3500m) exist, floor CS at the fastest >=5K anchor speed
+   *   and pin D' to the distance-runner median (200m) when unconstrained CS hits the floor.
+   * - Recent PR Ceiling Rule: never allow the fitted CS+D' curve to predict slower than any
+   *   accepted PR anchor within the last 180 days.
    */
   private fitConstrainedCriticalSpeed() {
     const csEfforts = this.efforts.filter(
@@ -579,12 +580,14 @@ export class PredictionEngine {
     const wSum = weights.reduce((acc, w) => acc + w, 0);
     if (!Number.isFinite(wSum) || wSum <= 0) return;
 
-    // CS floor: never slower than the fastest >=5K anchor's speed
+    // Only enforce the >=5K speed floor during fitting when no short (<3500m) anchor identifies D'
     let minCs = 2.2;
-    for (const e of this.efforts) {
-      if (e.distance_m >= 4900) {
-        const v = e.distance_m / e.time_s;
-        if (Number.isFinite(v) && v > minCs) minCs = v;
+    if (minD >= 3500) {
+      for (const e of this.efforts) {
+        if (e.distance_m >= 4900) {
+          const v = e.distance_m / e.time_s;
+          if (Number.isFinite(v) && v > minCs) minCs = v;
+        }
       }
     }
     const maxCs = 6.8;
@@ -630,11 +633,19 @@ export class PredictionEngine {
 
     if (!Number.isFinite(bestSse) || !Number.isFinite(bestCs) || bestCs <= 0) return;
 
-    // If only >=3500m anchors exist and unconstrained CS fell below the >=5K floor,
-    // D' cannot be uniquely identified from the slope — pin D' to human distance median (200m).
     if (minD >= 3500 && hitFloor) {
       bestCs = minCs;
       bestDPrime = D_PRIME_PRIOR_M;
+    }
+
+    // Recent PR Ceiling Rule: raise CS if needed so (pr.d - D') / CS <= pr.t for every recent accepted PR
+    for (const pr of this.efforts) {
+      if (pr.kind !== 'pr') continue;
+      if (pr.distance_m <= bestDPrime) continue;
+      const reqCs = (pr.distance_m - bestDPrime) / pr.time_s;
+      if (Number.isFinite(reqCs) && reqCs > bestCs) {
+        bestCs = Math.min(maxCs, reqCs);
+      }
     }
 
     this.cs = bestCs;
@@ -894,6 +905,12 @@ export class PredictionEngine {
       if (!raw) continue;
       let t = raw.timeS;
       if (label === '800m') t = Math.max(MIN_800M_TIME_S, t);
+      // Recent PR Ceiling Rule: never predict slower than an accepted recent PR at matching distance
+      for (const pr of this.efforts) {
+        if (pr.kind === 'pr' && Math.abs(pr.distance_m - d) / d <= 0.02) {
+          t = Math.min(t, pr.time_s);
+        }
+      }
       entries.push({ label, d, timeS: t, models: raw.models, margin: raw.margin });
     }
 

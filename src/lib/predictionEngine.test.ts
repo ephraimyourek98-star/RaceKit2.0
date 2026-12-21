@@ -6,6 +6,7 @@ import {
   extractAnchorEfforts,
   formatTime,
 } from './predictionEngine';
+import { normalizeGarmlinkPrs } from './watchData';
 import type { WatchActivity } from './types';
 
 const FIXED_NOW = Date.parse('2026-12-20T12:00:00Z');
@@ -72,7 +73,7 @@ test('CS + D-prime constrained WLS recovers exact parameters when unbounded and 
   assert.equal(predMile.volume_penalty_pct, 0);
   assert.equal(predMile.adjustment_pct, 0);
 
-  // Bounded case (Mile + 5K): CS must never be slower than 5K speed, D' stays in [120, 300]
+  // Mile + 5K with exact hyperbolic inputs: recovers true CS and D' cleanly within [120, 300]
   const fiveKD = 5000;
   const fiveKT = (fiveKD - trueDPrime) / trueCs;
   const boundedEngine = PredictionEngine.fromGarmlink({
@@ -100,12 +101,75 @@ test('CS + D-prime constrained WLS recovers exact parameters when unbounded and 
     nowMs: FIXED_NOW,
   });
   const boundedSummary = boundedEngine.getSummary();
-  assert.ok(boundedSummary.cs_mps !== null && boundedSummary.cs_mps >= fiveKD / fiveKT - 0.001);
+  assert.ok(boundedSummary.cs_mps !== null && Math.abs(boundedSummary.cs_mps - trueCs) < 0.01);
   assert.ok(
     boundedSummary.d_prime_m !== null &&
       boundedSummary.d_prime_m >= 120 &&
       boundedSummary.d_prime_m <= 300
   );
+});
+
+test('Regression: accepted Garmlink PRs (1K 197.74s, Mile 318.88s, 5K 1144.75s) + 8076m/1939s obey Recent PR Ceiling Rule', () => {
+  const prs = normalizeGarmlinkPrs({
+    snapshots: [
+      {
+        captured_on: '2026-12-20',
+        data: [
+          { typeId: 1, value: 197.74, status: 'ACCEPTED', activityType: 'running', activityStartDateTimeLocalFormatted: '2026-11-19T16:10:00' },
+          { typeId: 2, value: 318.88, status: 'ACCEPTED', activityType: 'running', activityStartDateTimeLocalFormatted: '2026-11-19T16:10:00' },
+          { typeId: 3, value: 1144.75, status: 'ACCEPTED', activityType: 'running', prStartTimeGmtFormatted: '2026-11-26T13:30:00' },
+          { typeId: 4, value: 2100.0, status: 'REJECTED', activityType: 'running', activityStartDateTimeLocalFormatted: '2026-11-20T10:00:00' },
+        ],
+      },
+    ],
+  });
+
+  // Only ACCEPTED running PRs survive (typeId 4 REJECTED must be filtered out)
+  assert.equal(prs.length, 3);
+  assert.deepEqual(
+    prs.map((p) => p.label),
+    ['1K', '1 Mile', '5K']
+  );
+
+  const engine = PredictionEngine.fromGarmlink({
+    activities: [
+      makeActivity({
+        id: 'run-8076',
+        name: 'Threshold 5 miler',
+        date: '2026-12-19',
+        distance_m: 8076,
+        duration_s: 1939,
+        avg_hr: 178,
+        max_hr: 192,
+      }),
+    ],
+    personalRecords: prs,
+    vo2max: 53.6,
+    volume4w: { avg_weekly_miles: 28, longest_run_miles: 9.5 },
+    nowMs: FIXED_NOW,
+  });
+
+  const summary = engine.getSummary();
+  assert.ok(summary.d_prime_m !== null && summary.d_prime_m >= 120 && summary.d_prime_m <= 300);
+
+  const all = engine.predictAll();
+  const byLabel = new Map(all.map((p) => [p.distance_label, p]));
+  const p800 = byLabel.get('800m')!;
+  const pMile = byLabel.get('Mile')!;
+  const p5k = byLabel.get('5K')!;
+  const p10k = byLabel.get('10K')!;
+
+  assert.ok(pMile.time_s <= 319, `Mile was ${pMile.time_fmt} (${pMile.time_s}s)`);
+  assert.ok(p800.time_s >= 120 && p800.time_s <= 148, `800m was ${p800.time_fmt} (${p800.time_s}s)`);
+  assert.ok(p5k.time_s <= 1145, `5K was ${p5k.time_fmt} (${p5k.time_s}s)`);
+  assert.ok(p10k.time_s <= 2460, `10K was ${p10k.time_fmt} (${p10k.time_s}s)`);
+
+  for (let i = 1; i < all.length; i++) {
+    assert.ok(
+      all[i].pace_per_mile_s > all[i - 1].pace_per_mile_s,
+      `Pace not monotonic: ${all[i - 1].distance_label}=${all[i - 1].pace_per_mile} vs ${all[i].distance_label}=${all[i].pace_per_mile}`
+    );
+  }
 });
 
 test('Regression: 350m rep + stale 3.42 m/s LT + 19:04 5K PR + 8.08km/32:19 yields physiological monotonic predictions', () => {

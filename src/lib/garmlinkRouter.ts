@@ -954,6 +954,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
             res.json({
               activities: localData.activities,
               prs: localData.prs,
+              personal_records: localData.prs,
               gear: localData.gear,
               health: localData.health,
               health_history: localData.health_history,
@@ -972,6 +973,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         res.json({
           activities: [],
           prs: [],
+          personal_records: [],
           gear: [],
           health: null,
           health_history: [],
@@ -1049,6 +1051,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       res.json({
         activities: syncResult.activities,
         prs: syncResult.prs,
+        personal_records: syncResult.prs,
         gear: syncResult.gear,
         health: syncResult.health,
         health_history: syncResult.health_history,

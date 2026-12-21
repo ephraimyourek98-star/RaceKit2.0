@@ -270,7 +270,7 @@ test('buildStrengthPrompt prescribes high-effort hypertrophy & speed directly fr
     equipment: ['Dumbbells', 'Bodyweight'],
     strengthHistory: [{ exercise: 'Dumbbell Bench Press', last_weight_lbs: 30, last_date: '2026-12-18' }],
     recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: upperExercises }],
-    todayPractice: { practice_tier: 'rest', already_lifted_today: false },
+    todayPractice: { date: '2026-12-19', practice_tier: 'rest', already_lifted_today: false },
     todayRun: null,
     readiness: { score: 75, acwr_ratio: 1.0 },
     weeklySplitCounts: { upper: 2, legs: 0, core: 0 },
@@ -284,7 +284,7 @@ test('buildStrengthPrompt prescribes high-effort hypertrophy & speed directly fr
     equipment: ['Dumbbells', 'Bodyweight'],
     strengthHistory: [],
     recentSessions: [{ date: '2026-12-19', name: 'Leg Day', exercises: ['Bulgarian Split Squat', 'Romanian Deadlift'] }],
-    todayPractice: { practice_tier: 'easy', already_lifted_today: false },
+    todayPractice: { date: '2026-12-20', practice_tier: 'easy', already_lifted_today: false },
     todayRun: { distance_mi: 3.0, intensity: 'easy' },
     readiness: { score: 35, acwr_ratio: 1.05 },
     weeklySplitCounts: { upper: 0, legs: 2, core: 0 },
@@ -292,4 +292,42 @@ test('buildStrengthPrompt prescribes high-effort hypertrophy & speed directly fr
   assert.equal(easyDay.targetMinutes, 45);
   assert.match(easyDay.recommendedSplit, /Upper Body Hypertrophy/i);
   assert.match(easyDay.systemPrompt, /45-50 min/i);
+});
+
+test('analyzeTodayPractice and buildStrengthPrompt dynamically detect missed_yesterday and prescribe makeup volume', async () => {
+  const { analyzeTodayPractice } = await import('./strengthPrescription');
+  // Last lift was 2 days ago (2026-12-18), nothing lifted yesterday (2026-12-19) -> missed_yesterday = true
+  const practiceMissed = analyzeTodayPractice(
+    [
+      { id: 'r1', name: 'Easy Run', date: '2026-12-20', activity_type: 'running', distance_m: 4828, duration_s: 1450, avg_hr: 144 },
+    ] as any,
+    [
+      {
+        activity_id: 's1',
+        name: 'Upper Lift',
+        date: '2026-12-18',
+        duration_s: 1800,
+        sets: [{ exercise: 'Dumbbell Bench Press', set_number: 1, reps: 10, weight_lbs: 30, duration_s: 40 }],
+      },
+    ],
+    '2026-12-20'
+  );
+  assert.equal(practiceMissed.lifted_yesterday, false);
+  assert.equal(practiceMissed.days_since_last_lift, 2);
+  assert.equal(practiceMissed.missed_yesterday, true);
+  assert.equal(practiceMissed.overdue_split, 'legs');
+
+  const makeupPrompt = buildStrengthPrompt({
+    equipment: ['Dumbbells', 'Bodyweight'],
+    strengthHistory: [{ exercise: 'Dumbbell Bench Press', last_weight_lbs: 30, last_date: '2026-12-18' }],
+    recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: ['Dumbbell Bench Press'] }],
+    todayPractice: practiceMissed,
+    todayRun: practiceMissed.today_run,
+    readiness: { score: 75, acwr_ratio: 1.0 },
+  });
+  assert.match(makeupPrompt.recommendedSplit, /Makeup/i);
+  assert.ok(makeupPrompt.targetMinutes >= 50);
+  const parsed = JSON.parse(makeupPrompt.userPrompt) as Record<string, unknown>;
+  assert.equal(parsed.missed_yesterday, true);
+  assert.equal(parsed.days_since_last_lift, 2);
 });

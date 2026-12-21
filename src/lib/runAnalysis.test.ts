@@ -98,6 +98,8 @@ test('analyzeRun classifies track interval workouts as Track Intervals (hard) in
   assert.equal(d.categoryLabel, 'Track Intervals');
   assert.equal(d.filterGroup, 'hard');
   assert.match(d.headline, /12 fast reps/i);
+  assert.match(d.headline, /\/mi/);
+  assert.match(d.headline, /5,120 m/);
   assert.equal(formatTrainingEffectLabel('ANAEROBIC_CAPACITY'), 'Anaerobic Capacity');
   assert.equal(formatTrainingEffectLabel('VO2_MAX'), 'VO2 Max');
 });

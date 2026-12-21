@@ -80,7 +80,7 @@ export function RacePredictorView({
   const summary = useMemo(() => engine.getSummary(), [engine]);
   const predictions = useMemo(() => engine.predictAll(), [engine]);
 
-  const milePred = predictions.find((p) => p.distance_label === 'Mile') ?? null;
+  const milePred = predictions.find((p) => p.distance_label === '1600m') ?? null;
   const fiveKPred = predictions.find((p) => p.distance_label === '5K') ?? null;
 
   const syncedDate = useMemo(() => {
@@ -210,21 +210,21 @@ export function RacePredictorView({
           {milePred && (
             <button
               type="button"
-              onClick={() => onSelectDistance('Mile')}
+              onClick={() => onSelectDistance('1600m')}
               className="rk-focus group text-left"
             >
               <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
                 <span
                   aria-hidden="true"
                   className={`h-1.5 w-1.5 rounded-full ${
-                    selectedDistance === 'Mile' ? 'bg-[#1A9FFF]' : 'bg-white/[0.2]'
+                    selectedDistance === '1600m' ? 'bg-[#1A9FFF]' : 'bg-white/[0.2]'
                   }`}
                 />
-                Mile
+                1600m
               </div>
               <div
                 className="mt-1 font-mono text-4xl font-semibold tracking-tight tabular-nums text-[#F8FAFC] transition-colors group-hover:text-white"
-                data-testid={selectedDistance === 'Mile' ? 'hero-predicted-time' : undefined}
+                data-testid={selectedDistance === '1600m' ? 'hero-predicted-time' : undefined}
               >
                 {milePred.time_fmt}
               </div>
@@ -341,7 +341,7 @@ export function RacePredictorView({
                   <td
                     className="py-3.5 px-4 text-right font-mono text-base font-medium tabular-nums text-[#F8FAFC] whitespace-nowrap"
                     data-testid={
-                      active && pred.distance_label !== 'Mile' && pred.distance_label !== '5K'
+                      active && pred.distance_label !== '1600m' && pred.distance_label !== '5K'
                         ? 'hero-predicted-time'
                         : undefined
                     }

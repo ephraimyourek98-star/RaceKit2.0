@@ -22,7 +22,7 @@ import {
 } from './GarminLiveCards';
 import { RunDetailDrawer } from './RunDetailDrawer';
 import { formatTime } from '../lib/predictionEngine';
-import { analyzeRun } from '../lib/runAnalysis';
+import { analyzeRun, formatTrackMeters, isTrackWorkoutActivity } from '../lib/runAnalysis';
 import { isRunningActivityType } from '../lib/watchData';
 import type { GarmlinkGearItem, GarmlinkHistoryDay } from '../lib/watchData';
 import type {
@@ -321,7 +321,7 @@ function HrvTrendChart({
                 textAnchor="end"
                 fill="#94A3B8"
                 fontSize="12"
-                fontFamily="JetBrains Mono, SF Mono, Menlo, monospace"
+                fontFamily="Inter, system-ui, sans-serif"
               >
                 {tick}
               </text>
@@ -468,7 +468,7 @@ function HrvTrendChart({
                 textAnchor={anchor}
                 fill="#94A3B8"
                 fontSize="12"
-                fontFamily="JetBrains Mono, SF Mono, Menlo, monospace"
+                fontFamily="Inter, system-ui, sans-serif"
               >
                 {formatShortDate(d)}
               </text>
@@ -529,7 +529,7 @@ export function WatchSyncView({
 }: WatchSyncViewProps) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [subTab, setSubTab] = useState<SubTab>('today');
-  const [unitSystem, setUnitSystem] = useState<UnitSystem>('us');
+  const unitSystem: UnitSystem = 'us';
   const [selectedDate, setSelectedDate] = useState<string>(
     () => health?.date ?? new Date().toISOString().slice(0, 10)
   );
@@ -739,22 +739,22 @@ export function WatchSyncView({
   const sleepSpo2 = activeRecord?.spo2_avg ?? (isLatestRecord ? liveSpo2 : null);
 
   const formatDist = (distM: number) =>
-    unitSystem === 'metric' ? `${(distM / 1000).toFixed(2)} km` : `${(distM / 1609.344).toFixed(2)} mi`;
+    `${(distM / 1609.344).toFixed(2)} mi`;
 
   const formatPaceUnit = (durationS: number, distM: number) => {
     if (distM <= 10 || durationS <= 0) return '—';
-    const denom = unitSystem === 'metric' ? distM / 1000 : distM / 1609.344;
+    const denom = distM / 1609.344;
     const paceS = durationS / denom;
     const m = Math.floor(paceS / 60);
     const s = Math.round(paceS % 60);
     const sec = s === 60 ? 0 : s;
     const min = s === 60 ? m + 1 : m;
-    return `${min}:${sec.toString().padStart(2, '0')}${unitSystem === 'metric' ? '/km' : '/mi'}`;
+    return `${min}:${sec.toString().padStart(2, '0')}/mi`;
   };
 
   const formatElev = (gainFt?: number | null) => {
     if (gainFt == null || Number.isNaN(gainFt) || gainFt <= 0) return '—';
-    return unitSystem === 'metric' ? `+${Math.round(gainFt * 0.3048)} m` : `+${Math.round(gainFt)} ft`;
+    return `+${Math.round(gainFt)} ft`;
   };
 
   const runningActivities = useMemo(
@@ -843,7 +843,7 @@ export function WatchSyncView({
         } ms baseline) — favor Zone 2 or rest`
       : `Snapshot from ${formatShortDate(activeRecord?.date ?? health.date, true)}${
           runningActivities.length > 0 ? ` · ${runningActivities.length} runs synced` : ''
-        }${isDemoMode ? ' · Sample preview' : ''}`;
+        }`;
 
   const navTabs: Array<{ id: SubTab; label: string }> = [
     { id: 'today', label: 'Today' },
@@ -922,7 +922,7 @@ export function WatchSyncView({
         {/* Mobile compact distance + pace */}
         <div className="flex shrink-0 items-center gap-3 sm:hidden">
           <div className="text-right font-mono tabular-nums">
-            <div className="text-sm font-medium text-ink">{formatDist(activity.distance_m)}</div>
+            <div className="text-sm font-medium text-ink">{isTrackWorkoutActivity(activity) ? formatTrackMeters(activity.distance_m) : formatDist(activity.distance_m)}</div>
             <div className="text-xs text-ink-secondary">
               {formatPaceUnit(activity.duration_s, activity.distance_m)}
             </div>
@@ -1135,34 +1135,7 @@ export function WatchSyncView({
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {/* Unit Switch */}
-          <div
-            className="inline-flex items-center rounded-lg border border-hairline bg-surface p-1 text-xs font-medium"
-            role="group"
-            aria-label="Distance units"
-          >
-            <button
-              type="button"
-              onClick={() => setUnitSystem('us')}
-              aria-pressed={unitSystem === 'us'}
-              className={`rk-focus rounded px-3 py-1 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
-                unitSystem === 'us' ? 'bg-surface-raised text-ink' : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              mi
-            </button>
-            <button
-              type="button"
-              onClick={() => setUnitSystem('metric')}
-              aria-pressed={unitSystem === 'metric'}
-              className={`rk-focus rounded px-3 py-1 transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
-                unitSystem === 'metric' ? 'bg-surface-raised text-ink' : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              km
-            </button>
-          </div>
-
-          {!garmlink.connected && (
+{!garmlink.connected && (
             <button
               type="button"
               onClick={onConnectGarmlink}
@@ -1301,18 +1274,7 @@ export function WatchSyncView({
                 <Link2 className="h-4 w-4" strokeWidth={1.5} />
                 <span>Connect Garmin</span>
               </button>
-              {onExploreDemo && (
-                <button
-                  type="button"
-                  onClick={onExploreDemo}
-                  data-testid="explore-demo-btn"
-                  className="rk-focus inline-flex items-center gap-2 rounded-lg border border-hairline bg-surface-raised px-5 py-2 text-xs font-medium text-ink transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[rgba(237,237,237,0.12)] active:scale-[0.98]"
-                >
-                  <Activity className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
-                  <span>Explore sample data</span>
-                </button>
-              )}
-            </div>
+</div>
           </div>
         </section>
       )}
@@ -2162,10 +2124,10 @@ export function WatchSyncView({
                     0,
                     Math.min(100, (g.distance_miles / limitMi) * 100)
                   );
-                  const distVal = unitSystem === 'metric' ? g.distance_miles * 1.609344 : g.distance_miles;
-                  const maxVal = unitSystem === 'metric' ? limitMi * 1.609344 : limitMi;
-                  const remVal = unitSystem === 'metric' ? remainingMi * 1.609344 : remainingMi;
-                  const unitLabel = unitSystem === 'metric' ? 'km' : 'mi';
+                  const distVal = g.distance_miles;
+                  const maxVal = limitMi;
+                  const remVal = remainingMi;
+                  const unitLabel = 'mi';
                   const barClass = pct >= 80 ? 'bg-danger' : pct >= 50 ? 'bg-amber' : 'bg-sage';
                   const showBrand = !isUnknownGearLabel(g.brand);
                   const showStatus = !isUnknownGearLabel(g.status);

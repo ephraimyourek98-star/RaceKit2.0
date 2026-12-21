@@ -126,7 +126,7 @@ export function AiCoachView({
   };
   const marathonPred = predictions.find((p) => p.distance_label === 'Marathon');
   const tenKPred = predictions.find((p) => p.distance_label === '10K');
-  const milePred = predictions.find((p) => p.distance_label === 'Mile');
+  const milePred = predictions.find((p) => p.distance_label === '1600m' || p.distance_label === 'Mile');
   const rep400Label =
     milePred && milePred.time_s > 0
       ? fmtSplitMmSs(Math.max(40, milePred.time_s / 4 - 4))

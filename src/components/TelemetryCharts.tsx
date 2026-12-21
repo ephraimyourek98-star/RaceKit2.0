@@ -805,11 +805,13 @@ function buildLinearPath(pts: Array<{ x: number; y: number }>): string {
 export function ActivityTelemetryCharts({
   timeseries,
   distanceMi,
-  useMetric = false,
+  distanceM,
+  isTrack = false,
 }: {
   timeseries: ActivityTimeseriesPoint[];
   distanceMi: number;
-  useMetric?: boolean;
+  distanceM?: number;
+  isTrack?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const gradPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -831,21 +833,17 @@ export function ActivityTelemetryCharts({
     return () => ro.disconnect();
   }, []);
 
-  const totalDist = useMetric ? distanceMi * 1.609344 : distanceMi;
-  const distUnit = useMetric ? 'km' : 'mi';
+  const resolvedDistM = distanceM != null && distanceM > 0 ? distanceM : distanceMi * 1609.344;
 
   const paceSeries = timeseries
     .filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi > 180 && p.pace_s_per_mi < 1080)
-    .map((p) => ({
-      frac: p.frac,
-      v: useMetric ? p.pace_s_per_mi! / 1.609344 : p.pace_s_per_mi!,
-    }));
+    .map((p) => ({ frac: p.frac, v: p.pace_s_per_mi! }));
   const hrSeries = timeseries
     .filter((p) => p.hr !== null)
     .map((p) => ({ frac: p.frac, v: p.hr! }));
   const elevSeries = timeseries
     .filter((p) => p.altitude_ft !== null)
-    .map((p) => ({ frac: p.frac, v: useMetric ? p.altitude_ft! * 0.3048 : p.altitude_ft! }));
+    .map((p) => ({ frac: p.frac, v: p.altitude_ft! }));
   const cadenceSeries = timeseries
     .filter((p) => p.cadence != null && Number.isFinite(p.cadence) && p.cadence > 0)
     .map((p) => ({ frac: p.frac, v: p.cadence! < 120 ? p.cadence! * 2 : p.cadence! }));
@@ -946,7 +944,11 @@ export function ActivityTelemetryCharts({
             >
               <span style={{ color }}>{opts.fmt(hoverPt.v)}{unit}</span>
               <span className="mx-1 text-[#94A3B8]">·</span>
-              <span className="text-[#CBD5E1]">{(hoverPt.frac * totalDist).toFixed(2)} {distUnit}</span>
+              <span className="text-[#CBD5E1]">
+                {isTrack
+                  ? `${Math.round(hoverPt.frac * resolvedDistM).toLocaleString('en-US')} m`
+                  : `${(hoverPt.frac * distanceMi).toFixed(2)} mi`}
+              </span>
             </div>
           )}
 
@@ -1035,7 +1037,7 @@ export function ActivityTelemetryCharts({
   return (
     <div ref={containerRef} className="space-y-3">
       {hasPace &&
-        renderSeries('pace', 'Pace', useMetric ? '/km' : '/mi', '#1A9FFF', paceSeries, {
+        renderSeries('pace', 'Pace', '/mi', '#1A9FFF', paceSeries, {
           invert: true,
           fmt: formatPaceShort,
         })}
@@ -1052,7 +1054,7 @@ export function ActivityTelemetryCharts({
           fmt: (v) => String(Math.round(v)),
         })}
       {hasElev &&
-        renderSeries('elev', 'Elevation', useMetric ? ' m' : ' ft', '#22C55E', elevSeries, {
+        renderSeries('elev', 'Elevation', ' ft', '#22C55E', elevSeries, {
           fmt: (v) => String(Math.round(v)),
         })}
     </div>

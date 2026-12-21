@@ -11,9 +11,7 @@ import {
 } from 'lucide-react';
 import { AiCoachView } from './components/AiCoachView';
 import { AuthModal } from './components/AuthModal';
-import { OnboardingModal } from './components/OnboardingModal';
 import { RacePredictorView } from './components/RacePredictorView';
-import { RunnerProfileModal } from './components/RunnerProfileModal';
 import { StrengthDayView } from './components/StrengthDayView';
 import { WatchSyncView } from './components/WatchSyncView';
 import { PredictionEngine } from './lib/predictionEngine';
@@ -194,8 +192,8 @@ export default function App() {
         }
       }
     } catch {}
-    if (isOwnerUnlocked || localStorage.getItem('racekit_active_session')) {
-      return persisted?.efforts ?? VERIFIED_PR_EFFORTS;
+    if (true) {
+      return (persisted?.efforts ?? []).filter((e) => e.source === 'garmlink_mcp' || e.source === 'garmin_pr');
     }
     return [];
   });
@@ -210,7 +208,7 @@ export default function App() {
         }
       }
     } catch {}
-    if (isOwnerUnlocked || localStorage.getItem('racekit_active_session')) {
+    if (true) {
       if (
         persisted?.health &&
         persisted.health.source === 'garmlink_mcp' &&
@@ -218,15 +216,13 @@ export default function App() {
       ) {
         return persisted.health;
       }
-      return DEFAULT_GARMLINK_HEALTH;
+      return null;
     }
     return null;
   });
   // Live per-night Garmlink history (sleep + HRV) returned by Sync Watch for the 30-day charts
   const [healthHistory, setHealthHistory] = useState<GarmlinkHistoryDay[]>(() => {
-    if (!localStorage.getItem('racekit_owner_passcode') && !localStorage.getItem('racekit_active_session')) {
-      return [];
-    }
+    
     try {
       const raw = localStorage.getItem(HEALTH_HISTORY_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
@@ -246,7 +242,7 @@ export default function App() {
         }
       }
     } catch {}
-    if (isOwnerUnlocked || localStorage.getItem('racekit_active_session')) {
+    if (true) {
       if (persisted?.activities && persisted.activities.length > 0) {
         const filtered = persisted.activities.filter(
           (a) =>
@@ -271,7 +267,7 @@ export default function App() {
           }
         }
       }
-      return DEFAULT_GARMLINK_ACTIVITIES;
+      return [];
     }
     return [];
   });
@@ -415,7 +411,7 @@ export default function App() {
     toastTimersRef.current.set(id, timerId);
   }, []);
 
-  // Re-verify any previously saved owner passcode against the server on mount
+  // Owner passcode flow removed — watch auth is managed directly via Garmlink
   useEffect(() => {
     if (!ownerPasscode) return;
     let active = true;
@@ -541,7 +537,7 @@ export default function App() {
     notify('Guest mode active; personal Garmin data locked', 'info');
   }, [clearGarmlinkClientState, currentUser, notify]);
 
-  const isAthleteActive = Boolean(isOwnerUnlocked || currentUser || demoMode);
+  const isAthleteActive = true;
 
   const handleExploreDemo = useCallback(() => {
     setDemoMode(true);
@@ -1729,22 +1725,8 @@ export default function App() {
   const activeBreadcrumb =
     navItems.find((n) => n.id === activeTab)?.label ?? 'Today';
 
-  const accountLabel = currentUser
-    ? currentUser.name
-    : isOwnerUnlocked
-      ? 'Ephraim'
-      : demoMode
-        ? 'Sample athlete'
-        : 'Guest';
-  const accountRole = currentUser
-    ? currentUser.is_demo
-      ? 'Demo'
-      : 'Athlete'
-    : isOwnerUnlocked
-      ? 'Owner'
-      : demoMode
-        ? 'Sample'
-        : 'Guest';
+  const accountLabel = currentUser?.name || currentUser?.email?.split('@')[0] || 'Sign in';
+  const accountRole = garmlink.connected ? 'Garmin' : currentUser ? 'Account' : '';
 
   return (
     <div className="min-h-screen bg-[#111621] text-[#F8FAFC]">
@@ -1831,7 +1813,7 @@ export default function App() {
           {/* Quiet Athlete Footer */}
           <button
             type="button"
-            onClick={() => setProfileModalOpen(true)}
+            onClick={() => setAuthModalOpen(true)}
             className="rk-focus w-full border-t border-white/[0.11] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
           >
             <div className="flex items-center justify-between gap-2">
@@ -1839,11 +1821,13 @@ export default function App() {
               <span className="shrink-0 font-mono text-xs text-[#94A3B8]">{accountRole}</span>
             </div>
             <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
-              {isAthleteActive
-                ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}`
-                : 'Profile and zones'}
+              {garmlinkHealth?.vo2max != null
+                ? `VO2max ${garmlinkHealth.vo2max.toFixed(1)}${fitness.critical_speed_pace && fitness.critical_speed_pace !== '—' ? ` · CS ${fitness.critical_speed_pace}` : ''}`
+                : garmlink.connected
+                  ? 'Garmin Connect synced'
+                  : 'Connect Garmin watch'}
             </div>
-            {isAthleteActive && (
+            {activePrediction.time_s > 0 && (
               <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
                 {selectedDistance} · <span className="text-[#CBD5E1]">{activePrediction.time_fmt}</span>
               </div>
@@ -1912,7 +1896,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setMobileNavOpen(false);
-                  setProfileModalOpen(true);
+                  setAuthModalOpen(true);
                 }}
                 className="rk-focus w-full border-t border-white/[0.11] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
               >
@@ -1921,11 +1905,13 @@ export default function App() {
                   <span className="shrink-0 font-mono text-xs text-[#94A3B8]">{accountRole}</span>
                 </div>
                 <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
-                  {isAthleteActive
-                    ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}`
-                    : 'Profile and zones'}
+                  {garmlinkHealth?.vo2max != null
+                    ? `VO2max ${garmlinkHealth.vo2max.toFixed(1)}${fitness.critical_speed_pace && fitness.critical_speed_pace !== '—' ? ` · CS ${fitness.critical_speed_pace}` : ''}`
+                    : garmlink.connected
+                      ? 'Garmin Connect synced'
+                      : 'Connect Garmin watch'}
                 </div>
-                {isAthleteActive && (
+                {activePrediction.time_s > 0 && (
                   <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
                     {selectedDistance} · <span className="text-[#CBD5E1]">{activePrediction.time_fmt}</span>
                   </div>
@@ -1954,17 +1940,7 @@ export default function App() {
                 </span>
                 <span className="hidden text-[#94A3B8]/60 sm:inline" aria-hidden="true">/</span>
                 <span className="truncate font-medium text-[#F8FAFC]">{activeBreadcrumb}</span>
-                {demoMode && (
-                  <button
-                    type="button"
-                    onClick={handleExitDemo}
-                    className="rk-focus ml-2 hidden h-7 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#222C3D] hover:text-[#F8FAFC] sm:inline-flex"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" aria-hidden="true" />
-                    <span>Sample mode · Exit</span>
-                  </button>
-                )}
-              </div>
+</div>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -2010,24 +1986,13 @@ export default function App() {
                 className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#F8FAFC] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] whitespace-nowrap"
               >
                 <span className="flex h-5 w-5 items-center justify-center rounded bg-[#222C3D] font-mono text-xs text-[#CBD5E1]">
-                  {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : isOwnerUnlocked ? 'E' : demoMode ? 'S' : 'G'}
+                  {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'A'}
                 </span>
                 <span className="hidden sm:inline">
-                  {currentUser?.name || (isOwnerUnlocked ? 'Ephraim' : demoMode ? 'Sample' : 'Sign in')}
+                  {currentUser?.name || 'Sign in'}
                 </span>
               </button>
-
-              {isOwnerUnlocked && (
-                <button
-                  type="button"
-                  onClick={handleLockGuestMode}
-                  title="Lock owner mode and return to guest mode"
-                  className="rk-focus inline-flex h-8 items-center rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] hover:text-[#F8FAFC]"
-                >
-                  Lock
-                </button>
-              )}
-            </div>
+</div>
           </header>
 
           {/* Main Content Viewport */}
@@ -2042,8 +2007,6 @@ export default function App() {
                 activities={displayActivities}
                 efforts={runnerEfforts}
                 zones={zones}
-                isDemoMode={demoMode}
-                onExploreDemo={handleExploreDemo}
                 onConnectGarmlink={() => void handleConnectGarmlink()}
                 onSyncGarmlink={() => void syncFromGarmlink(null, { triggerRefresh: true })}
                 onDisconnectGarmlink={() => void handleDisconnectGarmlink()}
@@ -2117,34 +2080,7 @@ export default function App() {
           </main>
         </div>
       </div>
-
-      <RunnerProfileModal
-        isOpen={profileModalOpen}
-        onClose={() => setProfileModalOpen(false)}
-        profile={runnerProfile}
-        efforts={runnerEfforts}
-        isOwnerUnlocked={isOwnerUnlocked}
-        onToggleOwnerLock={handleToggleOwnerLock}
-        onSaveProfile={async (updated, enteredPasscode) => {
-          if (enteredPasscode) {
-            const unlocked = await handleToggleOwnerLock(enteredPasscode, { silent: true });
-            if (!unlocked) {
-              return false;
-            }
-          }
-          const finalProfile: RunnerProfile = enteredPasscode
-            ? { ...updated, is_owner: true, onboarded: true }
-            : updated;
-          setRunnerProfile(finalProfile);
-          try {
-            localStorage.setItem('racekit_runner_profile', JSON.stringify(finalProfile));
-          } catch {}
-          notify(`Profile updated for ${finalProfile.name}`, 'success');
-          return true;
-        }}
-        signedInName={currentUser?.name || currentUser?.email?.split('@')[0] || null}
-      />
-      <AuthModal
+<AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         currentUser={currentUser}
@@ -2205,37 +2141,6 @@ export default function App() {
           notify('Signed out and cleared local telemetry', 'info');
         }}
       />
-
-      <OnboardingModal
-        isOpen={onboardingModalOpen}
-        onClose={() => setOnboardingModalOpen(false)}
-        currentUser={currentUser}
-        onOpenGarmlinkSync={() => {
-          setActiveTab('watch');
-          void handleConnectGarmlink();
-        }}
-        onComplete={(data) => {
-          setCurrentUser(data.user);
-          setTargetRace({
-            name: data.targetRaceName,
-            dist: data.targetRaceDist,
-            day: 'Thursday',
-          });
-          if (data.initialEffort) {
-            setEfforts((prev) => {
-              const next = [data.initialEffort!, ...prev];
-              saveUserPRs(data.user.id, next);
-              return next;
-            });
-          }
-          saveUserTargetRace(data.user.id, {
-            name: data.targetRaceName,
-            dist: data.targetRaceDist,
-            day: 'Thursday',
-          });
-          notify(`Profile ready for ${data.user.name}. Target race: ${data.targetRaceName}`, 'success');
-        }}
-      />
-    </div>
+</div>
   );
 }

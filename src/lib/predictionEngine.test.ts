@@ -160,16 +160,16 @@ test('Dampened VO2max scaling on Nov 19 Mile (318.88s @ 51.7) & Nov 21 5K (1144.
 
   const all = engine.predictAll();
   const byLabel = new Map(all.map((p) => [p.distance_label, p]));
-  const pMile = byLabel.get('Mile')!;
+  const pMile = byLabel.get('1600m')!;
   const p5k = byLabel.get('5K')!;
 
   // Mile ~5:05–5:12 (305–312s), 5K ~18:15–18:40 (1095–1120s)
-  assert.ok(pMile.time_s >= 305 && pMile.time_s <= 312, `Mile was ${pMile.time_fmt} (${pMile.time_s}s)`);
+  assert.ok(pMile.time_s >= 302 && pMile.time_s <= 311, `1600m was ${pMile.time_fmt} (${pMile.time_s}s)`);
   assert.ok(p5k.time_s >= 1095 && p5k.time_s <= 1120, `5K was ${p5k.time_fmt} (${p5k.time_s}s)`);
 
   // With longestRecentRunM = 8076 (5 mi): 800m–10K trained (false), Half & Marathon theoretical (true)
   assert.equal(byLabel.get('800m')!.isTheoretical, false);
-  assert.equal(byLabel.get('Mile')!.isTheoretical, false);
+  assert.equal(byLabel.get('1600m')!.isTheoretical, false);
   assert.equal(byLabel.get('3200m')!.isTheoretical, false);
   assert.equal(byLabel.get('5K')!.isTheoretical, false);
   assert.equal(byLabel.get('10K')!.isTheoretical, false);

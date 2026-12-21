@@ -13,7 +13,6 @@ import {
   signInWithEmailPassword,
   signInWithGoogle,
   signUpWithEmailPassword,
-  startDemoModeSession,
   type UserProfile,
 } from '../lib/supabaseClient';
 
@@ -106,14 +105,7 @@ export function AuthModal({
       setLoading(false);
     }
   };
-
-  const handleDemoMode = () => {
-    const demo = startDemoModeSession();
-    onUserAuthenticated(demo);
-    onClose();
-  };
-
-  return (
+return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-black/70 rk-fade-in"
@@ -159,13 +151,7 @@ export function AuthModal({
                   {currentUser.is_demo ? 'Sample account' : 'Signed-in runner'}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[#CBD5E1]">Weekly target</span>
-                <span className="font-mono tabular-nums font-medium text-[#F8FAFC]">
-                  {currentUser.weekly_target_miles} mpw
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-3">
+<div className="flex items-center justify-between gap-3">
                 <span className="text-[#CBD5E1]">Data isolation</span>
                 <span className="font-medium text-[#22C55E]">Private sandbox</span>
               </div>
@@ -228,7 +214,7 @@ export function AuthModal({
                 <p className="text-xs text-[#CBD5E1] leading-relaxed">
                   Add <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">VITE_SUPABASE_URL</code> and{' '}
                   <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">VITE_SUPABASE_ANON_KEY</code> to{' '}
-                  <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">.env</code> to enable Google OAuth and email accounts, or try sample data below
+                  <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">.env</code> to enable Google OAuth and email accounts
                 </p>
               </div>
             )}
@@ -418,17 +404,7 @@ export function AuthModal({
                 </span>
               )}
             </div>
-
-            <div className="pt-3 border-t border-white/[0.11]">
-              <button
-                type="button"
-                onClick={handleDemoMode}
-                className="w-full h-10 inline-flex items-center justify-center rounded-lg border border-white/[0.11] bg-[#222C3D] px-4 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.08] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] rk-focus cursor-pointer"
-              >
-                Try sample data
-              </button>
-            </div>
-          </div>
+</div>
         )}
       </div>
     </div>

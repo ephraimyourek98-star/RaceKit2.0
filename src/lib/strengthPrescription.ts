@@ -338,7 +338,8 @@ export function analyzeTodayPractice(
   const missedYesterday =
     !alreadyLiftedToday &&
     !liftedYesterday &&
-    (daysSinceLastLift === null || daysSinceLastLift >= 2);
+    daysSinceLastLift !== null &&
+    daysSinceLastLift >= 2;
 
   let overdueSplit: 'upper' | 'legs' | 'balanced' | null = null;
   if (missedYesterday) {
@@ -508,10 +509,15 @@ export function buildStrengthPrompt(input: BuildStrengthPromptInput): {
       : lastSession.date
         ? diffDaysBetween(lastSession.date, todayDateStr)
         : null;
+  const liftedYesterdayFromRecent =
+    lastSession.date !== null &&
+    diffDaysBetween(lastSession.date, todayDateStr) === 1;
   const missedYesterday =
-    input.todayPractice?.missed_yesterday !== undefined
+    !alreadyLiftedToday &&
+    !liftedYesterdayFromRecent &&
+    (input.todayPractice?.missed_yesterday !== undefined
       ? Boolean(input.todayPractice.missed_yesterday)
-      : !alreadyLiftedToday && daysSinceLastLift !== null && daysSinceLastLift >= 2;
+      : daysSinceLastLift !== null && daysSinceLastLift >= 2);
   const overdueSplit = input.todayPractice?.overdue_split ?? null;
 
   let recommendedSplit: string;

@@ -29,7 +29,7 @@ export const STANDARD_DISTANCES: Record<string, number> = {
 
 export const PRIMARY_DISTANCES = [
   '800m',
-  'Mile',
+  '1600m',
   '3200m',
   '5K',
   '10K',

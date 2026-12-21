@@ -58,6 +58,8 @@ export interface StrengthDayViewProps {
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
+const DEFAULT_EQUIPMENT_TAGS = ['Bodyweight', 'Dumbbells'];
+
 const QUICK_EQUIPMENT_PRESETS = [
   'Bodyweight',
   'Dumbbells',
@@ -75,7 +77,9 @@ function loadEquipment(userKey: string): EquipmentState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<EquipmentState>;
       return {
-        tags: Array.isArray(parsed.tags) ? parsed.tags.map(String).filter(Boolean) : ['Bodyweight'],
+        tags: Array.isArray(parsed.tags)
+          ? parsed.tags.map(String).filter(Boolean)
+          : [...DEFAULT_EQUIPMENT_TAGS],
         notes: typeof parsed.notes === 'string' ? parsed.notes : '',
       };
     }
@@ -92,7 +96,7 @@ function loadEquipment(userKey: string): EquipmentState {
   } catch {
     // ignore storage errors
   }
-  return { tags: ['Bodyweight'], notes: '' };
+  return { tags: [...DEFAULT_EQUIPMENT_TAGS], notes: '' };
 }
 
 function saveEquipment(userKey: string, state: EquipmentState) {
@@ -348,20 +352,17 @@ export function StrengthDayView({
 
         <div className="flex flex-wrap items-center gap-2">
           {equipment.tags.map((tag) => (
-            <span
+            <button
               key={tag}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#141415] px-2.5 py-1 text-xs text-[#ededed]"
+              type="button"
+              aria-pressed="true"
+              aria-label={`Remove ${tag}`}
+              onClick={() => handleRemoveTag(tag)}
+              className="rk-focus inline-flex items-center gap-1.5 rounded-md border border-[#FF5A36]/55 bg-[#FF5A36]/14 px-2.5 py-1 text-xs font-medium text-[#ededed] transition-colors hover:border-[#FF5A36]/80 hover:bg-[#FF5A36]/20"
             >
-              {tag}
-              <button
-                type="button"
-                aria-label={`Remove ${tag}`}
-                onClick={() => handleRemoveTag(tag)}
-                className="text-[#85858b] hover:text-[#ededed]"
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-              </button>
-            </span>
+              <span>{tag}</span>
+              <X className="h-3.5 w-3.5 text-[#FF5A36]" strokeWidth={1.75} />
+            </button>
           ))}
         </div>
 
@@ -372,8 +373,9 @@ export function StrengthDayView({
             <button
               key={preset}
               type="button"
+              aria-pressed="false"
               onClick={() => handleAddEquipment(preset)}
-              className="rk-focus inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.12] px-2 py-1 text-xs text-[#85858b] transition-colors hover:border-white/[0.25] hover:text-[#ededed]"
+              className="rk-focus inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.12] bg-transparent px-2.5 py-1 text-xs text-[#85858b] transition-colors hover:border-white/[0.25] hover:text-[#ededed]"
             >
               <Plus className="h-3 w-3" strokeWidth={1.5} />
               {preset}

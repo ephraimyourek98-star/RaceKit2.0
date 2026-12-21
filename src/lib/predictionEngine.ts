@@ -660,11 +660,15 @@ export class PredictionEngine {
   }
 
   private isDistanceTheoretical(distanceM: number): boolean {
-    if (this.longestRecentRunM !== null && this.longestRecentRunM > 0) {
-      return distanceM > this.longestRecentRunM * 2;
+    if (
+      this.longestRecentRunM !== null &&
+      this.longestRecentRunM > 0 &&
+      distanceM > this.longestRecentRunM * 2
+    ) {
+      return true;
     }
     const weeklyMi = this.volume?.avg_weekly_miles;
-    if (weeklyMi != null && Number.isFinite(weeklyMi) && weeklyMi < 20 && distanceM > 10_000) {
+    if (weeklyMi != null && Number.isFinite(weeklyMi) && weeklyMi < 20 && distanceM >= 21_097) {
       return true;
     }
     return false;
@@ -735,7 +739,7 @@ export class PredictionEngine {
       volume_penalty_pct: 0,
       readiness_status: isTheoretical ? 'VOLUME STRETCH' : 'READY',
       readiness_note: isTheoretical
-        ? 'Theoretical ceiling — exceeds 2x longest recent run.'
+        ? 'Theoretical — exceeds 2x longest recent run or low weekly volume for 13.1+ mi.'
         : 'Log-log power law prediction.',
       models: {
         power_law: {

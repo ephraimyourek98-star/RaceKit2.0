@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   buildGarminWorkoutJson,
   buildGarminWorkoutTcx,
+  computeGearRemainingMiles,
   computeVolumeFromActivities,
   degreesToCompass,
   describeWmoWeather,
   extractGpxDownloadUrl,
+  isUnknownGearLabel,
   normalizeGarmlinkActivities,
   normalizeGarmlinkActivityDetail,
+  normalizeGarmlinkGear,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
   parseGpxRouteTrack,
@@ -283,4 +286,41 @@ test('parseGpxRouteTrack preserves 6-decimal coordinates and downsamples while k
     }),
     'https://example.com/run.gpx'
   );
+});
+
+test('computeGearRemainingMiles, isUnknownGearLabel, and normalizeGarmlinkGear handle remaining miles and Unknown labels', () => {
+  assert.equal(computeGearRemainingMiles(360, 400), 40);
+  assert.equal(computeGearRemainingMiles(420, 400), 0);
+  assert.equal(isUnknownGearLabel('Unknown'), true);
+  assert.equal(isUnknownGearLabel('Unknown Shoes'), true);
+  assert.equal(isUnknownGearLabel('Active'), false);
+
+  const gear = normalizeGarmlinkGear({
+    gear: [
+      {
+        uuid: 'g1',
+        name: 'Daily Trainer',
+        make: 'Unknown Shoes',
+        model: 'Unknown',
+        status: 'Unknown',
+        distance_km: 360 * 1.609344,
+        garmin_limit_km: 400 * 1.609344,
+      },
+    ],
+  });
+  assert.equal(gear.length, 1);
+  assert.equal(gear[0].brand, '');
+  assert.equal(gear[0].model, '');
+  assert.equal(isUnknownGearLabel(gear[0].status), true);
+  assert.equal(computeGearRemainingMiles(gear[0].distance_miles, gear[0].max_distance_miles), 40);
+
+  const detail = normalizeGarmlinkActivityDetail(
+    {},
+    { cadence: [88, 178], power: [295, 310] },
+    '999'
+  );
+  assert.equal(detail.timeseries[0].cadence, 176);
+  assert.equal(detail.timeseries[1].cadence, 178);
+  assert.equal(detail.timeseries[0].power_w, 295);
+  assert.equal(detail.timeseries[1].power_w, 310);
 });

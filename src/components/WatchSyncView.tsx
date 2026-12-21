@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  computeGearRemainingMiles,
+  isUnknownGearLabel,
+} from '../lib/watchData';
+import {
   Activity,
   AlertCircle,
   ChevronRight,
@@ -2203,23 +2207,25 @@ export function WatchSyncView({
             {activeGearList.length > 0 ? (
               <div className="grid grid-cols-1 gap-x-8 gap-y-6 md:grid-cols-3">
                 {activeGearList.map((g) => {
+                  const limitMi = g.max_distance_miles > 0 ? g.max_distance_miles : 400;
+                  const remainingMi = computeGearRemainingMiles(g.distance_miles, limitMi);
                   const pct = Math.max(
                     0,
-                    Math.min(
-                      100,
-                      g.percent_worn ?? (g.distance_miles / (g.max_distance_miles || 400)) * 100
-                    )
+                    Math.min(100, (g.distance_miles / limitMi) * 100)
                   );
                   const distVal = unitSystem === 'metric' ? g.distance_miles * 1.609344 : g.distance_miles;
-                  const maxVal = unitSystem === 'metric' ? g.max_distance_miles * 1.609344 : g.max_distance_miles;
+                  const maxVal = unitSystem === 'metric' ? limitMi * 1.609344 : limitMi;
+                  const remVal = unitSystem === 'metric' ? remainingMi * 1.609344 : remainingMi;
                   const unitLabel = unitSystem === 'metric' ? 'km' : 'mi';
                   const barClass = pct >= 80 ? 'bg-danger' : pct >= 50 ? 'bg-amber' : 'bg-sage';
+                  const showBrand = !isUnknownGearLabel(g.brand);
+                  const showStatus = !isUnknownGearLabel(g.status);
 
                   return (
                     <div key={g.gear_id}>
                       <div className="flex items-baseline justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs text-ink-muted">{g.brand}</div>
+                          {showBrand && <div className="text-xs text-ink-muted">{g.brand}</div>}
                           <div className="truncate text-sm font-medium text-ink">{g.name}</div>
                         </div>
                         <span className="shrink-0 font-mono text-xs tabular-nums text-ink-secondary">
@@ -2245,7 +2251,7 @@ export function WatchSyncView({
                         />
                       </div>
                       <div className="mt-2 font-mono text-xs tabular-nums text-ink-muted">
-                        {Math.max(0, maxVal - distVal).toFixed(0)} {unitLabel} left · {g.status}
+                        {remVal.toFixed(0)} {unitLabel} left{showStatus ? ` · ${g.status}` : ''}
                       </div>
                     </div>
                   );

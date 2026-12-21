@@ -2226,22 +2226,29 @@ app.post('/api/ai/coach', async (req: Request, res: Response) => {
       }
     }
 
-    // Active Target Race from context
-    const targetRace = (context?.target_race as any) || (context?.current_plan as any)?.target_race || null;
-    const targetRaceStr = targetRace?.name
-      ? `- Target Race: ${targetRace.name} (${targetRace.dist || '5K'}) scheduled on ${targetRace.day || 'Thursday'}.`
-      : '- Target Race: No target race currently scheduled.';
+    // Only include an upcoming race when backed by a real future Garmlink event
+    const rawTargetRace = (context?.target_race as any) || null;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const hasVerifiedFutureRace = Boolean(
+      rawTargetRace?.name &&
+        rawTargetRace?.source === 'garmlink_event' &&
+        typeof rawTargetRace?.date === 'string' &&
+        rawTargetRace.date >= todayIso
+    );
+    const targetRace = hasVerifiedFutureRace ? rawTargetRace : null;
+    const targetRaceStr = targetRace
+      ? `- Upcoming Garmlink Race Event: ${targetRace.name} (${targetRace.dist || targetRace.distance || 'distance unspecified'}) on ${targetRace.date}.`
+      : '- Upcoming Races: None synced. Do NOT assume or invent any upcoming race or date.';
 
-    // Check for casual greeting & explicit schedule modification intent
+    const sanitizedContext: Record<string, unknown> = { ...(context ?? {}) };
+    delete sanitizedContext.current_plan;
+    delete sanitizedContext.training_plan;
+    if (!hasVerifiedFutureRace) {
+      delete sanitizedContext.target_race;
+    }
+
+    // Check for casual greeting
     const isCasualGreeting = /^(hi|hello|hey|yo|howdy|sup|good morning|good afternoon|good evening|what's up|whats up)[!.,? ]*$/i.test(message.trim());
-    const isScheduleChangeRequest =
-      !isCasualGreeting &&
-      /\b(change|modify|update|make|replace|swap|set|turn|convert|switch|put|remove|skip|delete|add|give|need|want|no\s+rest|zero\s+rest|0\s+rest|every\s*day)\b/i.test(
-        message
-      ) &&
-      /\b(monday|mon|tuesday|tues?|wednesday|wed|thursday|thu(?:rs?)?|friday|fri|saturday|sat|sunday|sun|today|tomorrow|workout|schedule|plan|day|rest|tempo|threshold|interval|track|speed|long\s+run|recovery|easy|cross[\s-]*train|cycl(?:e|ing)|bike|swim|strength|race|pie|5k|10k|miles?|mi\b)\b/i.test(
-        message
-      );
 
     const systemInstruction = `You are the RaceKit AI Running Coach — an elite collegiate middle-distance & cross-country running coach working directly with athlete ${athleteName}.
 
@@ -2267,11 +2274,11 @@ ${verifiedHealth ? `=== LATEST WATCH RECOVERY & TRAINING LOAD ===
 === LIVE GARMIN METRICS (SYNCED THIS SESSION — USE THESE EXACT VALUES) ===
 ${buildLiveMetricsSummary(context?.health, context?.fitness, context?.prs)}
 
-=== ACTIVE TARGET RACE & SCHEDULE CONTEXT ===
+=== UPCOMING RACES ===
 ${targetRaceStr}
 
-=== ATHLETE STATE & PLANNED WORKOUTS (FROM RACEKIT APP) ===
-${JSON.stringify(context ?? {}, null, 2)}
+=== ATHLETE CONTEXT (FROM RACEKIT APP) ===
+${JSON.stringify(sanitizedContext, null, 2)}
 ${
   hasGarmlink && discoveredTools.length > 0
     ? `\nConnected Garmlink MCP Tools Available via query_garmlink_mcp:\n${discoveredTools
@@ -2284,9 +2291,9 @@ ${
 === COACHING DIRECTIVES ===
 1. CASUAL GREETING RULE: If the user sends a greeting (like "hi", "hello", "hey", "good morning"), respond warmly, conversationally, and concisely in 1–2 friendly sentences as their personal running coach (e.g. "${greetingSalutation} Ready to dial in today's training? How are your legs feeling?"). NEVER address the athlete as "Runner" or say "Hey Runner!". DO NOT dump unprompted statistics, metric dumps, or past activity lists on a simple greeting!
 2. STRICT DATA TRUTH: Only reference runs, PRs, and health metrics that are explicitly listed above. Never invent fake past workouts or fake recovery numbers.
-3. PRE-RACE TAPER: 1 day before any race must NEVER be a hard workout (strictly Pre-Race Shakeout 2.0 mi + 4x100m strides or Rest). 1 day after must be a Recovery Flush (2.0 mi) or Rest.
-4. WORKOUT CREATION: Use replace_workout_day or schedule_race_taper whenever the user asks to modify a workout, add a race, or adjust the plan. Ensure race workouts include warmup and cooldown distances in the description and mileage.
-5. Keep coaching advice sharp, practical, and conversational with exact pace ranges from their VDOT zones.
+3. UPCOMING RACES: ONLY reference an upcoming race if it appears above as a verified future Garmlink event or was explicitly stated by the user in this conversation. NEVER invent race names, dates, or days of the week.
+4. NO LEGACY PLAN EDITS: There is no weekly running plan editor in RaceKit. Never claim to edit, update, or lock workouts into tomorrow's plan or a training schedule. Give practical workout and pacing advice directly in chat.
+5. Keep coaching advice sharp, practical, and conversational with exact pace ranges from their synced pace zones and PRs.
 6. ADAPTIVE RECOVERY GUIDANCE (ATHLETE WANTS TO RUN):
 - NEVER tell the athlete they "cannot run" or forbid them from running if they want to run today.
 - When the athlete's Overnight HRV is below baseline or their 7-day average (or recovery markers are subdued):
@@ -2309,9 +2316,9 @@ ${
     const clientToolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const garmlinkCallsExecuted: string[] = [];
 
-    // 1. Try Groq FIRST (ultra-fast ~1s generation with llama-3.3-70b-versatile / qwen)
+    // 1. Primary multi-provider LLM router (Groq gpt-oss / Gemini 3+ / OpenRouter failover)
     try {
-      const groqMessages: GroqChatMessage[] = [
+      const llmMessages: GroqChatMessage[] = [
         { role: 'system', content: systemInstruction },
         ...recentHistory.map((h) => ({
           role: h.role === 'user' ? ('user' as const) : ('assistant' as const),
@@ -2319,29 +2326,21 @@ ${
         })),
         { role: 'user', content: message.trim() },
       ];
-      const groqRes = await callGroqChat(groqMessages, {
-        timeoutMs: 8000,
-        tools: isCasualGreeting ? undefined : toolsList,
+      const llmRes = await callMultiProviderLlm(llmMessages, {
+        timeoutMs: 12_000,
+        temperature: 0.4,
+        maxTokens: 2048,
       });
-      if (groqRes) {
-        if (groqRes.text) {
-          finalReply = groqRes.text.trim();
-        }
-        if (groqRes.tool_calls && groqRes.tool_calls.length > 0) {
-          for (const tc of groqRes.tool_calls) {
-            clientToolCalls.push(tc);
-          }
-        }
-        if (finalReply || clientToolCalls.length > 0) {
-          modelUsed = groqRes.modelUsed;
-        }
+      if (llmRes?.text?.trim()) {
+        finalReply = llmRes.text.trim();
+        modelUsed = `${llmRes.provider}/${llmRes.model}`;
       }
-    } catch (groqErr) {
-      console.warn('[AI Coach] Primary Groq call failed, trying backup chain:', groqErr);
+    } catch (llmErr) {
+      console.warn('[AI Coach] Multi-provider LLM call failed, trying fallback:', llmErr);
     }
 
-    // 2. Try Gemini/Gemma models with function-calling tools if Groq was unavailable
-    if (!finalReply && clientToolCalls.length === 0) {
+    // 2. Live Garmlink MCP tool-calling fallback only when primary router returned nothing and Garmlink is linked
+    if (!finalReply && hasGarmlink) {
       try {
         const ai = getGeminiClient();
         const { response: response1, modelUsed: used1 } = await generateWithRetry(
@@ -2350,7 +2349,7 @@ ${
             contents: contents as GenerateContentParameters['contents'],
             config: {
               systemInstruction,
-              tools: [{ functionDeclarations: toolsList }],
+              tools: [{ functionDeclarations: [GARMLINK_QUERY_TOOL] }],
             },
           },
           undefined,
@@ -2467,7 +2466,7 @@ ${
               ] as GenerateContentParameters['contents'],
               config: {
                 systemInstruction,
-                tools: [{ functionDeclarations: toolsList }],
+                tools: [{ functionDeclarations: [GARMLINK_QUERY_TOOL] }],
               },
             };
             try {
@@ -2489,209 +2488,26 @@ ${
       }
     }
 
-    // 3. Deterministic schedule-tool synthesis & offline coach fallback:
-    // Ensures schedule changes (single-day edits AND "no rest days") emit real tool calls even when an LLM only returned prose text.
-    if ((!finalReply || isScheduleChangeRequest) && clientToolCalls.length === 0) {
-      const hadModelReply = Boolean(finalReply);
-      if (!hadModelReply) modelUsed = 'local-engine';
+    // 3. Clean offline coach fallback (never invents races or edits deleted plans)
+    if (!finalReply) {
+      modelUsed = 'local-engine';
       const lower = message.toLowerCase();
-      const contextToday = normalizeDayName(String(context?.today || getTodayDayName()), getTodayDayName());
-      const contextZones = buildSafeZones(context?.zones);
-      const wantsNoRestCoach =
-        /\b(no\s+rest(?:\s+days?)?|remove\s+(?:all\s+)?rest|replace\s+(?:all\s+)?rest|zero\s+rest|0\s+rest|no\s+off\s+days?|no\s+days?\s+off|run\s+every\s*day)\b/i.test(
-          lower
-        );
 
-      const currentSchedRaw = Array.isArray((context as any)?.current_plan?.schedule)
-        ? ((context as any).current_plan.schedule as DailyWorkout[])
-        : Array.isArray((context as any)?.training_plan?.schedule)
-          ? ((context as any).training_plan.schedule as DailyWorkout[])
-          : generateTrainingPlan(
-              ((context as any)?.current_plan?.focus_id || (context as any)?.training_plan?.focus_id || 'track_mid') as TrainingFocusId,
-              contextZones,
-              targetRace as any
-            ).schedule;
-      const remainingCurrent = filterRemainingSchedule(currentSchedRaw, contextToday);
-      const appliedSummaries: string[] = [];
-
-      if (isCasualGreeting && !hadModelReply) {
-        finalReply = `Hey ${athleteName}! Great to see you. How are your legs feeling today, and what can I help you dial in?`;
+      if (isCasualGreeting) {
+        finalReply = `${greetingSalutation} How are your legs feeling today, and what do you want to look at?`;
       } else if (
-        lower.includes('pie') ||
-        (lower.includes('race') && (lower.includes('thursday') || lower.includes('5k')))
+        lower.includes('hrv') ||
+        lower.includes('recovery') ||
+        lower.includes('sleep') ||
+        lower.includes('readiness')
       ) {
-        const raceName = targetRace?.name || 'Run for Pie 5K — Race Day';
-        clientToolCalls.push({
-          name: 'replace_workout_day',
-          args: {
-            day: 'Thursday',
-            name: raceName,
-            workout_type: 'race',
-            warmup_miles: 1.5,
-            main_miles: 3.1,
-            cooldown_miles: 1.0,
-            distance_miles: 5.6,
-            pace_target: 'Goal Race Pace (~5:58–6:05/mi)',
-            hr_cap: 'Race Effort (Max VO2)',
-            description:
-              '• Warmup: 1.5 mi progressive warm-up + dynamic drills + 4x100m strides.\n• Main Set: Run for Pie 5K (3.1 mi) at Goal Race Pace.\n• Cooldown: 1.0 mi easy flush on soft surface.',
-            injury_prevention_note:
-              'Pre-race hydration and dynamic mobility. Double-knot racing shoes.',
-            is_pinned: true,
-            user_customized: true,
-            reason: 'Target race Run for Pie 5K locked in for Thursday with full warmup & cooldown.',
-          },
-        });
-        if (!hadModelReply) {
-          finalReply = `I have locked in **${raceName}** on **Thursday** (5.6 mi total: 1.5 mi warmup + 3.1 mi race + 1.0 mi cooldown) and ensured your pre-race taper is scheduled. Keep Wednesday easy so you toe the line fresh!`;
+        if (verifiedHealth) {
+          finalReply = `Your overnight HRV was **${verifiedHealth.hrv_last_night ?? '—'} ms** (${verifiedHealth.hrv_status ?? 'BALANCED'}), sleep duration was **${sleepHoursStr}**, and Body Battery is at **${verifiedHealth.body_battery ?? '—'} / 100**.\n\nKeep easy days truly aerobic (< 145 bpm) to support recovery.`;
+        } else {
+          finalReply = `No watch recovery data is synced yet. Connect your Garmin watch via Garmlink on the Watch tab to review live HRV, sleep, and readiness.`;
         }
       } else {
-        if (wantsNoRestCoach) {
-          for (const w of remainingCurrent) {
-            if (w.workout_type === 'rest') {
-              clientToolCalls.push({
-                name: 'replace_workout_day',
-                args: {
-                  day: w.day,
-                  name: 'Easy Aerobic Base Run',
-                  workout_type: 'easy',
-                  warmup_miles: 0.5,
-                  main_miles: 3.5,
-                  cooldown_miles: 0.5,
-                  distance_miles: 4.5,
-                  pace_target: contextZones.easy?.label || '8:20–9:00/mi (Conversational Aerobic)',
-                  hr_cap: '135–150 bpm',
-                  description:
-                    '• Warmup: 0.5 mi gentle jog.\n• Main Set: 3.5 mi conversational aerobic run replacing rest day.\n• Cooldown: 0.5 mi easy walk + mobility.',
-                  injury_prevention_note: 'Keep effort strictly conversational across active recovery days.',
-                  is_pinned: true,
-                  user_customized: true,
-                  reason: `Replaced ${w.day} rest day with Easy Aerobic Base Run per your request.`,
-                },
-              });
-              appliedSummaries.push(`**${w.day}** → Easy Aerobic Base Run (4.5 mi)`);
-            }
-          }
-        }
-
-        const dayEditParsed = parseDayTargetedPrompt(message, contextToday, contextZones);
-        const explicitDayWord =
-          /\b(monday|mon|tuesday|tues?|wednesday|wed|thursday|thu(?:rs?)?|friday|fri|saturday|sat|sunday|sun|today|tomorrow)\b/i.test(
-            message
-          );
-        const isExplicitEditVerb =
-          /\b(change|make|set|replace|update|switch|turn|put|swap|build|modify|create|add|give|want|harder|hard|quality|tempo|threshold|intervals?|track|speed|rest\s+day|long\s+run|recovery|cross[- ]?train|race|today|tomorrow)\b/i.test(
-            message
-          );
-        const isOnlyNoRestWithoutSpecificWorkout =
-          wantsNoRestCoach &&
-          !explicitDayWord &&
-          dayEditParsed.workout_type === 'easy' &&
-          !/\b\d+(?:\.\d+)?\s*(?:mi|miles|km|k)\b/i.test(lower);
-
-        if (dayEditParsed.isTargeted && isExplicitEditVerb && !isOnlyNoRestWithoutSpecificWorkout) {
-          const existingIdx = clientToolCalls.findIndex(
-            (tc) =>
-              tc.name === 'replace_workout_day' &&
-              normalizeDayName(String(tc.args?.day || ''), '') === dayEditParsed.day
-          );
-          const editCall = {
-            name: 'replace_workout_day',
-            args: {
-              day: dayEditParsed.day,
-              name: dayEditParsed.name,
-              workout_type: dayEditParsed.workout_type,
-              warmup_miles: dayEditParsed.warmup_miles,
-              main_miles: dayEditParsed.main_miles,
-              cooldown_miles: dayEditParsed.cooldown_miles,
-              distance_miles: dayEditParsed.distance_miles,
-              pace_target: dayEditParsed.pace_target,
-              hr_cap: dayEditParsed.hr_cap,
-              description: dayEditParsed.description,
-              injury_prevention_note: dayEditParsed.injury_prevention_note,
-              is_pinned: true,
-              user_customized: true,
-              reason: dayEditParsed.reason,
-            },
-          };
-          if (existingIdx >= 0) {
-            clientToolCalls[existingIdx] = editCall;
-          } else {
-            clientToolCalls.push(editCall);
-          }
-          appliedSummaries.push(
-            `**${dayEditParsed.day}** → **${dayEditParsed.name}** (${dayEditParsed.distance_miles} mi · ${dayEditParsed.pace_target})`
-          );
-        }
-
-        const modelRefusedEdit =
-          hadModelReply &&
-          /\b(cannot|can't|unable|do not have|don't have)\b.*\b(modify|update|change|edit|directly|schedule|tool)\b/i.test(
-            finalReply
-          );
-        if (!hadModelReply || modelRefusedEdit) {
-          if (appliedSummaries.length > 0) {
-            finalReply = `I've updated your Workouts & Schedule:\n${appliedSummaries.map((s) => `- ${s}`).join('\n')}`;
-          } else if (
-            lower.includes('hrv') ||
-            lower.includes('recovery') ||
-            lower.includes('sleep') ||
-            lower.includes('readiness')
-          ) {
-            if (verifiedHealth) {
-              finalReply = `Your overnight HRV was **${verifiedHealth.hrv_last_night ?? '—'} ms** (${verifiedHealth.hrv_status ?? 'BALANCED'}), sleep duration was **${sleepHoursStr}**, and Body Battery is at **${verifiedHealth.body_battery ?? '—'} / 100**.\n\nKeep easy days truly aerobic (< 145 bpm) to support cellular recovery and tissue repair.`;
-            } else {
-              finalReply = `You haven't synced watch recovery data yet. Connect your Garmin watch via Garmlink on the Watch tab to sync live HRV, sleep, and training status telemetry.`;
-            }
-          } else {
-            finalReply = `Hey ${athleteName}! As your RaceKit Coach, I'm here to help optimize your training and race preparation. Let me know if you want to inspect your workouts, schedule a race taper, or check your recovery status!`;
-          }
-        }
-      }
-    }
-
-    // Normalize any workouts created via tool calls and prevent unintended downgrades of explicit harder/quality asks
-    const coachParsed = parseDayTargetedPrompt(
-      message,
-      normalizeDayName(String(context?.today || getTodayDayName()), getTodayDayName()),
-      buildSafeZones(context?.zones)
-    );
-    for (const tc of clientToolCalls) {
-      if (tc.name === 'replace_workout_day' && tc.args) {
-        tc.args.day = normalizeDayName(String(tc.args.day || context?.today || getTodayDayName()));
-        tc.args.workout_type = normalizeWorkoutTypeAlias(tc.args.workout_type);
-        if (
-          coachParsed.workout_type === 'workout' &&
-          normalizeDayName(String(tc.args.day), '') === coachParsed.day &&
-          (tc.args.workout_type === 'easy' || tc.args.workout_type === 'recovery' || tc.args.workout_type === 'rest')
-        ) {
-          tc.args.name = coachParsed.name;
-          tc.args.workout_type = 'workout';
-          tc.args.warmup_miles = coachParsed.warmup_miles;
-          tc.args.main_miles = coachParsed.main_miles;
-          tc.args.cooldown_miles = coachParsed.cooldown_miles;
-          tc.args.distance_miles = coachParsed.distance_miles;
-          tc.args.pace_target = coachParsed.pace_target;
-          tc.args.hr_cap = coachParsed.hr_cap;
-          tc.args.description = coachParsed.description;
-          tc.args.injury_prevention_note = coachParsed.injury_prevention_note;
-        }
-        const norm = normalizeWorkoutMileage(tc.args as any);
-        tc.args.warmup_miles = norm.warmup_miles;
-        tc.args.main_miles = norm.main_miles;
-        tc.args.cooldown_miles = norm.cooldown_miles;
-        tc.args.distance_miles = norm.total_miles;
-        tc.args.is_pinned = true;
-        tc.args.user_customized = true;
-      }
-    }
-
-    if (!finalReply && clientToolCalls.length > 0) {
-      const tc = clientToolCalls[0];
-      if (tc.name === 'schedule_race_taper') {
-        finalReply = `I have locked in **${tc.args.race_name || 'Target Race'}** (${tc.args.race_dist || '5K'}) on **${tc.args.race_day || 'Thursday'}** and updated your pre-race taper.`;
-      } else if (tc.name === 'replace_workout_day') {
-        finalReply = `I have updated your workout for **${tc.args.day}** to **${tc.args.name}** (${tc.args.distance_miles || ''} mi).`;
+        finalReply = `${greetingSalutation} I can help review your synced runs, PRs, recovery metrics, or suggest a standalone workout right here—what would you like to break down?`;
       }
     }
 

@@ -464,6 +464,7 @@ export function ActivityRouteMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(560);
   const [tileErrors, setTileErrors] = useState<Record<string, boolean>>({});
+  const [refErrors, setRefErrors] = useState<Record<string, boolean>>({});
   const height = 240;
 
   useEffect(() => {
@@ -596,7 +597,8 @@ export function ActivityRouteMap({
       }
     }
 
-    const tileZoom = Math.min(17, Math.max(9, Math.round(fitZoom)));
+    // Esri World Dark Gray native max zoom is 16; scale smoothly above z=16
+    const tileZoom = Math.min(16, Math.max(9, Math.round(fitZoom)));
     const tileScale = Math.pow(2, fitZoom - tileZoom);
     const tilePx = 256 * tileScale;
     const maxTileIdx = Math.pow(2, tileZoom) - 1;
@@ -604,13 +606,21 @@ export function ActivityRouteMap({
     const tx1 = Math.min(maxTileIdx, Math.floor((leftWorld + width) / tilePx));
     const ty0 = Math.max(0, Math.floor(topWorld / tilePx));
     const ty1 = Math.min(maxTileIdx, Math.floor((topWorld + height) / tilePx));
-    const tiles: Array<{ key: string; url: string; left: number; top: number; size: number }> = [];
+    const tiles: Array<{
+      key: string;
+      baseUrl: string;
+      refUrl: string;
+      left: number;
+      top: number;
+      size: number;
+    }> = [];
     for (let tx = tx0; tx <= tx1; tx++) {
       for (let ty = ty0; ty <= ty1; ty++) {
-        const key = `${tileZoom}/${tx}/${ty}`;
+        const key = `${tileZoom}/${ty}/${tx}`;
         tiles.push({
           key,
-          url: `https://tile.openstreetmap.org/${tileZoom}/${tx}/${ty}.png`,
+          baseUrl: `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${tileZoom}/${ty}/${tx}`,
+          refUrl: `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${tileZoom}/${ty}/${tx}`,
           left: tx * tilePx - leftWorld,
           top: ty * tilePx - topWorld,
           size: tilePx + 0.5,
@@ -645,11 +655,11 @@ export function ActivityRouteMap({
         }}
       />
 
-      {/* Keyless pure-monochrome dark OpenStreetMap tiles (filter applies ONLY to tiles, never route SVG) */}
+      {/* Esri World Dark Gray Base + subtle Reference labels (natively dark graphite) */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
-          filter: 'grayscale(100%) invert(100%) brightness(82%) contrast(115%)',
+          filter: 'brightness(95%) contrast(108%)',
         }}
       >
         {mapData.tiles.map(
@@ -657,11 +667,36 @@ export function ActivityRouteMap({
             !tileErrors[t.key] && (
               <img
                 key={t.key}
-                src={t.url}
+                src={t.baseUrl}
                 alt=""
                 draggable={false}
                 referrerPolicy="no-referrer"
                 onError={() => setTileErrors((prev) => ({ ...prev, [t.key]: true }))}
+                className="pointer-events-none absolute select-none"
+                style={{
+                  width: t.size,
+                  height: t.size,
+                  maxWidth: 'none',
+                  maxHeight: 'none',
+                  left: t.left,
+                  top: t.top,
+                }}
+              />
+            )
+        )}
+      </div>
+      <div className="pointer-events-none absolute inset-0 opacity-70">
+        {mapData.tiles.map(
+          (t) =>
+            !tileErrors[t.key] &&
+            !refErrors[t.key] && (
+              <img
+                key={`ref-${t.key}`}
+                src={t.refUrl}
+                alt=""
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => setRefErrors((prev) => ({ ...prev, [t.key]: true }))}
                 className="pointer-events-none absolute select-none"
                 style={{
                   width: t.size,
@@ -719,7 +754,7 @@ export function ActivityRouteMap({
       </svg>
 
       <div className="pointer-events-none absolute right-2 bottom-1.5 rounded bg-[#0f0f10]/75 px-1.5 py-0.5 text-[10px] text-[#85858b]">
-        © OpenStreetMap
+        © Esri
       </div>
     </div>
   );
@@ -826,7 +861,15 @@ export function ActivityTelemetryCharts({
   const hasElev = timeseries.filter((p) => p.altitude_ft !== null).length >= 2;
   const hasHr = timeseries.filter((p) => p.hr !== null).length >= 2;
   const hasPace = timeseries.filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi < 1080).length >= 2;
-  if (!hasElev && !hasHr && !hasPace) return null;
+  const cadenceSeries = timeseries
+    .filter((p) => p.cadence != null && Number.isFinite(p.cadence) && p.cadence > 0)
+    .map((p) => ({ frac: p.frac, v: p.cadence! < 120 ? p.cadence! * 2 : p.cadence! }));
+  const powerSeries = timeseries
+    .filter((p) => p.power_w != null && Number.isFinite(p.power_w) && p.power_w > 0)
+    .map((p) => ({ frac: p.frac, v: p.power_w! }));
+  const hasCadence = cadenceSeries.length >= 2;
+  const hasPower = powerSeries.length >= 2;
+  if (!hasElev && !hasHr && !hasPace && !hasCadence && !hasPower) return null;
 
   // Inner SVG width accounts for card horizontal padding (px-4 = 32px)
   const svgW = Math.max(200, width - 32);
@@ -1041,6 +1084,14 @@ export function ActivityTelemetryCharts({
             .map((p) => ({ frac: p.frac, v: p.pace_s_per_mi! })),
           { invert: true, fmt: formatPaceShort }
         )}
+      {hasCadence &&
+        renderSeries('cadence', 'Cadence', ' spm', '#7c93c3', cadenceSeries, {
+          fmt: (v) => String(Math.round(v)),
+        })}
+      {hasPower &&
+        renderSeries('power', 'Power', ' W', '#d99b38', powerSeries, {
+          fmt: (v) => String(Math.round(v)),
+        })}
     </div>
   );
 }

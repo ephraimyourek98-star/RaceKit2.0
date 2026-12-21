@@ -230,3 +230,43 @@ test('Empty or unsynced state returns honest empty predictions with no fabricate
   assert.equal(emptyEngine.predict('Marathon').pace_per_mile, '—');
   assert.equal(formatTime(318.88), '5:18.9');
 });
+
+test('Half Marathon is marked isTheoretical when weekly volume < 20 mi/wk even if 2x longest run >= 13.1 mi', () => {
+  const sevenMiM = 7 * 1609.344;
+  const lowVol = PredictionEngine.fromGarmlink({
+    activities: [
+      makeActivity({
+        id: 'hm-check-run',
+        name: 'Steady 7 mi',
+        date: '2026-12-15',
+        distance_m: sevenMiM,
+        duration_s: 3150,
+        avg_hr: 162,
+      }),
+    ],
+    volume4w: { avg_weekly_miles: 12.8, longest_run_miles: 7 },
+    nowMs: FIXED_NOW,
+  });
+  const lowByLabel = new Map(lowVol.predictAll().map((p) => [p.distance_label, p]));
+  assert.equal(lowByLabel.get('10K')!.isTheoretical, false);
+  assert.equal(lowByLabel.get('Half Marathon')!.isTheoretical, true);
+  assert.equal(lowByLabel.get('Marathon')!.isTheoretical, true);
+
+  const modVol = PredictionEngine.fromGarmlink({
+    activities: [
+      makeActivity({
+        id: 'hm-check-run-2',
+        name: 'Steady 7 mi',
+        date: '2026-12-15',
+        distance_m: sevenMiM,
+        duration_s: 3150,
+        avg_hr: 162,
+      }),
+    ],
+    volume4w: { avg_weekly_miles: 25, longest_run_miles: 7 },
+    nowMs: FIXED_NOW,
+  });
+  const modByLabel = new Map(modVol.predictAll().map((p) => [p.distance_label, p]));
+  assert.equal(modByLabel.get('Half Marathon')!.isTheoretical, false);
+  assert.equal(modByLabel.get('Marathon')!.isTheoretical, true);
+});

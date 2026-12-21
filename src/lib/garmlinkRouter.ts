@@ -1277,6 +1277,8 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
                 'enhanced_altitude',
                 'heart_rate',
                 'enhanced_speed',
+                'cadence',
+                'power',
               ],
               points: 250,
             },

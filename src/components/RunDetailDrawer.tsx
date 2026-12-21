@@ -192,6 +192,69 @@ export function RunDetailDrawer({
   const hasPower =
     ds && (ds.avg_power_w !== null || ds.norm_power_w !== null || ds.max_power_w !== null || totalPowerZoneSec > 0);
 
+  // Override stale summary-sync split warnings when live per-mile splits are loaded
+  const isStaleSplitMsg = (text: string) =>
+    /not included in this summary sync|summary sync.*split|no per-mile splits|per-mile splits are not/i.test(text);
+
+  const displayWell = [...debrief.well];
+  const displayBad = debrief.bad.filter((b) => !(splits.length > 0 && isStaleSplitMsg(`${b.title} ${b.detail}`)));
+  const displayFixes = debrief.fixes.filter(
+    (f) => !(splits.length > 0 && isStaleSplitMsg(`${f.action} ${f.target}`))
+  );
+
+  if (splits.length > 0) {
+    const fullMiles = splits.filter(
+      (s) => s.distance_mi >= 0.85 && s.distance_mi <= 1.15 && s.pace_s_per_mi != null && Number.isFinite(s.pace_s_per_mi)
+    );
+    const usable = fullMiles.length >= 2
+      ? fullMiles
+      : splits.filter((s) => s.pace_s_per_mi != null && Number.isFinite(s.pace_s_per_mi));
+    if (usable.length >= 2) {
+      let fastest = usable[0];
+      let slowest = usable[0];
+      for (const s of usable) {
+        if (s.pace_s_per_mi! < fastest.pace_s_per_mi!) fastest = s;
+        if (s.pace_s_per_mi! > slowest.pace_s_per_mi!) slowest = s;
+      }
+      const spreadS = Math.round(slowest.pace_s_per_mi! - fastest.pace_s_per_mi!);
+      const half = Math.floor(usable.length / 2);
+      const firstAvg = usable.slice(0, half).reduce((a, s) => a + s.pace_s_per_mi!, 0) / half;
+      const secondAvg = usable.slice(half).reduce((a, s) => a + s.pace_s_per_mi!, 0) / (usable.length - half);
+      const deltaS = secondAvg - firstAvg;
+      const avgPaceS = usable.reduce((a, s) => a + s.pace_s_per_mi!, 0) / usable.length;
+
+      if (spreadS <= 10) {
+        displayWell.unshift({
+          title: 'Even pacing across splits',
+          detail: `Full splits stayed within ${spreadS}s/mi (${formatPace(fastest.pace_s_per_mi!)} on split ${fastest.label} to ${formatPace(slowest.pace_s_per_mi!)} on split ${slowest.label}).`,
+        });
+      } else if (deltaS <= -4) {
+        displayWell.unshift({
+          title: 'Negative split finish',
+          detail: `Second half averaged ${formatPace(secondAvg)}/mi vs ${formatPace(firstAvg)}/mi early (fastest split ${fastest.label} at ${formatPace(fastest.pace_s_per_mi!)}/mi).`,
+        });
+      } else if (deltaS >= 8) {
+        displayBad.unshift({
+          title: 'Positive split fade',
+          detail: `Slowed from ${formatPace(firstAvg)}/mi in the first half to ${formatPace(secondAvg)}/mi late (${spreadS}s/mi spread: split ${fastest.label} ${formatPace(fastest.pace_s_per_mi!)}/mi vs split ${slowest.label} ${formatPace(slowest.pace_s_per_mi!)}/mi).`,
+        });
+        displayFixes.unshift({
+          action: `Open closer to average pace instead of surging split ${fastest.label}`,
+          target: `${formatPace(Math.round(avgPaceS))}/mi through mile 1`,
+        });
+      } else {
+        displayBad.unshift({
+          title: 'Mile-to-mile pace swing',
+          detail: `${spreadS}s/mi spread between split ${fastest.label} (${formatPace(fastest.pace_s_per_mi!)}/mi) and split ${slowest.label} (${formatPace(slowest.pace_s_per_mi!)}/mi).`,
+        });
+        displayFixes.unshift({
+          action: 'Smooth out effort surges across rolling splits',
+          target: 'Split spread <= 12s/mi',
+        });
+      }
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50"
@@ -571,7 +634,7 @@ export function RunDetailDrawer({
                 <span>What you did well</span>
               </div>
               <div className="mt-3 space-y-3">
-                {debrief.well.map((w) => (
+                {displayWell.map((w) => (
                   <div key={w.title}>
                     <div className="text-sm font-medium text-[#ededed]">{w.title}</div>
                     <p className="mt-1 text-xs leading-relaxed text-[#a1a1a6]">{w.detail}</p>
@@ -586,7 +649,7 @@ export function RunDetailDrawer({
                 <span>Where to improve</span>
               </div>
               <div className="mt-3 space-y-3">
-                {debrief.bad.map((b) => (
+                {displayBad.map((b) => (
                   <div key={b.title}>
                     <div className="text-sm font-medium text-[#ededed]">{b.title}</div>
                     <p className="mt-1 text-xs leading-relaxed text-[#a1a1a6]">{b.detail}</p>
@@ -595,22 +658,24 @@ export function RunDetailDrawer({
               </div>
             </section>
 
-            <section className="border-t border-white/[0.08] pt-6">
-              <div className="flex items-center gap-2 text-xs font-medium text-[#ededed]">
-                <Compass className="h-4 w-4 text-[#a1a1a6]" strokeWidth={1.5} />
-                <span>How to fix it</span>
-              </div>
-              <div className="mt-3 space-y-2.5">
-                {debrief.fixes.map((f) => (
-                  <div key={f.action} className="border-l-2 border-[#FF5A36]/60 pl-3 py-0.5">
-                    <div className="text-sm font-medium text-[#ededed]">{f.action}</div>
-                    <div className="mt-0.5 font-mono text-xs tabular-nums text-[#FF5A36]">
-                      Target · {f.target}
+            {displayFixes.length > 0 && (
+              <section className="border-t border-white/[0.08] pt-6">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#ededed]">
+                  <Compass className="h-4 w-4 text-[#a1a1a6]" strokeWidth={1.5} />
+                  <span>How to fix it</span>
+                </div>
+                <div className="mt-3 space-y-2.5">
+                  {displayFixes.map((f) => (
+                    <div key={f.action} className="border-l-2 border-[#FF5A36]/60 pl-3 py-0.5">
+                      <div className="text-sm font-medium text-[#ededed]">{f.action}</div>
+                      <div className="mt-0.5 font-mono text-xs tabular-nums text-[#FF5A36]">
+                        Target · {f.target}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </section>
+                  ))}
+                </div>
+              </section>
+            )}
 
             <section className="border-t border-white/[0.08] pt-6">
               <div className="flex items-center gap-2 text-xs font-medium text-[#ededed]">

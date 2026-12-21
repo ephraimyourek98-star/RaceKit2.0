@@ -413,6 +413,8 @@ export interface ActivityTimeseriesPoint {
   hr: number | null;
   speed_mps: number | null;
   pace_s_per_mi: number | null;
+  cadence?: number | null;
+  power_w?: number | null;
 }
 
 export interface ActivityDetailSummary {
@@ -512,7 +514,9 @@ function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
     rawLng: unknown,
     rawAltM: unknown,
     rawHr: unknown,
-    rawSpeed: unknown
+    rawSpeed: unknown,
+    rawCadence?: unknown,
+    rawPower?: unknown
   ): ActivityTimeseriesPoint => {
     const lat = normalizeCoord(rawLat, 90);
     const lng = normalizeCoord(rawLng, 180);
@@ -521,6 +525,13 @@ function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
     const speedRaw = toFiniteNumber(rawSpeed);
     const speedMps = speedRaw !== null && speedRaw > 0 && speedRaw < 15 ? speedRaw : null;
     const paceS = speedMps !== null && speedMps >= 1.2 ? 1609.344 / speedMps : null;
+    const cadRaw = toFiniteNumber(rawCadence);
+    const cadSpm =
+      cadRaw !== null && cadRaw >= 55 && cadRaw <= 260
+        ? Math.round(cadRaw < 120 ? cadRaw * 2 : cadRaw)
+        : null;
+    const pwrRaw = toFiniteNumber(rawPower);
+    const powerW = pwrRaw !== null && pwrRaw > 0 && pwrRaw <= 1500 ? Math.round(pwrRaw) : null;
     return {
       idx,
       frac: total > 1 ? idx / (total - 1) : 0,
@@ -530,6 +541,8 @@ function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
       hr: hrRaw !== null && hrRaw >= 35 && hrRaw <= 240 ? Math.round(hrRaw) : null,
       speed_mps: speedMps !== null ? Number(speedMps.toFixed(3)) : null,
       pace_s_per_mi: paceS !== null ? Number(paceS.toFixed(1)) : null,
+      cadence: cadSpm,
+      power_w: powerW,
     };
   };
 
@@ -545,7 +558,9 @@ function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
           r.position_long ?? r.lng ?? r.lon ?? r.longitude,
           r.enhanced_altitude ?? r.altitude ?? r.elev_m,
           r.heart_rate ?? r.hr,
-          r.enhanced_speed ?? r.speed
+          r.enhanced_speed ?? r.speed,
+          r.cadence ?? r.running_cadence ?? r.cad,
+          r.power ?? r.running_power ?? r.watts
         )
       );
     }
@@ -557,12 +572,14 @@ function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
   const alts = Array.isArray(inner.enhanced_altitude) ? inner.enhanced_altitude : Array.isArray(inner.altitude) ? inner.altitude : [];
   const hrs = Array.isArray(inner.heart_rate) ? inner.heart_rate : Array.isArray(inner.hr) ? inner.hr : [];
   const speeds = Array.isArray(inner.enhanced_speed) ? inner.enhanced_speed : Array.isArray(inner.speed) ? inner.speed : [];
-  const maxLen = Math.max(lats.length, lngs.length, alts.length, hrs.length, speeds.length);
+  const cads = Array.isArray(inner.cadence) ? inner.cadence : Array.isArray(inner.running_cadence) ? inner.running_cadence : [];
+  const powers = Array.isArray(inner.power) ? inner.power : Array.isArray(inner.running_power) ? inner.running_power : [];
+  const maxLen = Math.max(lats.length, lngs.length, alts.length, hrs.length, speeds.length, cads.length, powers.length);
   if (maxLen === 0) return [];
 
   const out: ActivityTimeseriesPoint[] = [];
   for (let i = 0; i < maxLen; i++) {
-    out.push(mkPoint(i, maxLen, lats[i], lngs[i], alts[i], hrs[i], speeds[i]));
+    out.push(mkPoint(i, maxLen, lats[i], lngs[i], alts[i], hrs[i], speeds[i], cads[i], powers[i]));
   }
   return out;
 }
@@ -2675,6 +2692,20 @@ export interface GarmlinkGearItem {
   activities_count?: number;
 }
 
+/** Compute remaining shoe/gear mileage (clamped >= 0). */
+export function computeGearRemainingMiles(usedMi: number, limitMi: number): number {
+  const used = Number.isFinite(usedMi) ? Math.max(0, usedMi) : 0;
+  const limit = Number.isFinite(limitMi) && limitMi > 0 ? limitMi : 400;
+  return Math.max(0, limit - used);
+}
+
+/** Return true when a shoe make/model/status string is a placeholder "Unknown" label. */
+export function isUnknownGearLabel(value: string | null | undefined): boolean {
+  if (!value) return true;
+  const trimmed = value.trim();
+  return !trimmed || /^unknown(?:\s+shoes?)?$/i.test(trimmed);
+}
+
 /**
  * Normalize gear returned from `garmlink_gear_list` into RaceKit's Shoe Rotation format.
  */
@@ -2705,18 +2736,21 @@ export function normalizeGarmlinkGear(raw: unknown): GarmlinkGearItem[] {
     const maxMi = limitKm && limitKm > 0 ? Number((limitKm / 1.609344).toFixed(0)) : 400;
     const pct = Math.min(100, Math.max(0, Math.round((distMi / Math.max(1, maxMi)) * 100)));
     const firstAct = typeof g.first_activity === 'string' ? g.first_activity.slice(0, 10) : '';
+    const rawBrand = String(g.make ?? g.brand ?? '').trim();
+    const rawModel = String(g.model ?? '').trim();
+    const rawStatus = typeof g.status === 'string' ? g.status.trim() : '';
     out.push({
       gear_id: uuid,
       name,
-      brand: String(g.make ?? g.brand ?? 'Garmin').trim() || 'Garmin',
-      model: String(g.model ?? '').trim(),
+      brand: isUnknownGearLabel(rawBrand) ? '' : rawBrand,
+      model: isUnknownGearLabel(rawModel) ? '' : rawModel,
       type,
       category: type.toLowerCase().includes('shoe') ? 'Running Shoes' : type,
       distance_m: distM,
       distance_miles: distMi,
       max_distance_miles: maxMi,
       percent_worn: pct,
-      status: typeof g.status === 'string' && g.status.trim() ? g.status.trim() : 'Unknown',
+      status: rawStatus || 'Unknown',
       date_added: firstAct,
       activities_count: toFiniteNumber(g.activities) ?? undefined,
     });

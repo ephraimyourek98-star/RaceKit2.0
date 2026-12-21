@@ -324,20 +324,11 @@ export function RacePredictorView({
               return (
                 <tr
                   key={pred.distance_label}
-                  onClick={() => onSelectDistance(pred.distance_label)}
-                  className={`cursor-pointer transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#141415] ${
-                    pred.isTheoretical ? 'opacity-55' : ''
-                  }`}
+                  className={pred.isTheoretical ? 'opacity-55' : ''}
                 >
                   <td className="py-3.5 pr-4">
                     <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                      <span className="inline-flex items-center gap-2 text-sm font-medium text-[#ededed]">
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            active ? 'bg-[#FF5A36]' : 'bg-transparent'
-                          }`}
-                        />
+                      <span className="text-sm font-medium text-[#ededed]">
                         {pred.distance_label}
                       </span>
                       {pred.isTheoretical && (

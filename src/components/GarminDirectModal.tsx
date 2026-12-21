@@ -11,6 +11,8 @@ interface GarminDirectModalProps {
   onFallbackGarmlink?: () => void;
 }
 
+type KeySource = 'env' | 'supabase' | 'cookie' | 'none';
+
 export function GarminDirectModal({
   isOpen,
   connected,
@@ -23,6 +25,8 @@ export function GarminDirectModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hybridGarmlinkLinked, setHybridGarmlinkLinked] = useState(false);
+  const [keySource, setKeySource] = useState<KeySource>('none');
+  const [envConfigured, setEnvConfigured] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -37,11 +41,21 @@ export function GarminDirectModal({
         return fetch('/api/garmin/status', { headers, credentials: 'same-origin' });
       })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { hybrid_garmlink_linked?: boolean } | null) => {
-        if (active && data) {
-          setHybridGarmlinkLinked(Boolean(data.hybrid_garmlink_linked));
+      .then(
+        (
+          data: {
+            hybrid_garmlink_linked?: boolean;
+            key_source?: KeySource;
+            env_configured?: boolean;
+          } | null
+        ) => {
+          if (active && data) {
+            setHybridGarmlinkLinked(Boolean(data.hybrid_garmlink_linked));
+            setKeySource(data.key_source ?? 'none');
+            setEnvConfigured(Boolean(data.env_configured));
+          }
         }
-      })
+      )
       .catch(() => {});
 
     const onKey = (e: KeyboardEvent) => {
@@ -74,6 +88,17 @@ export function GarminDirectModal({
     setApiKey('');
     onClose();
   };
+
+  const persistenceLabel =
+    keySource === 'env'
+      ? 'Saved in Render Env Var (permanent across deploys & devices)'
+      : keySource === 'supabase'
+        ? 'Saved in Account + 1-year HttpOnly cookie'
+        : keySource === 'cookie'
+          ? 'Saved in 1-year HttpOnly cookie (survives deploys on this browser)'
+          : envConfigured
+            ? 'Server env key configured'
+            : null;
 
   return (
     <div
@@ -139,6 +164,12 @@ export function GarminDirectModal({
               Linking Garmlink alongside it also fills Training Readiness, 4-Week Load Focus,
               Lactate Threshold, Watch Race Forecast, Accepted PRs, and Shoe Mileage.
             </p>
+            {persistenceLabel && (
+              <div className="mt-2 flex items-center gap-1.5 border-t border-white/[0.08] pt-2 text-[11px] text-[#22C55E]">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span>{persistenceLabel}</span>
+              </div>
+            )}
           </div>
 
           <ol className="space-y-2 rounded-xl border border-white/[0.09] bg-[#111621] p-3.5 text-[#CBD5E1]">
@@ -161,15 +192,19 @@ export function GarminDirectModal({
             <li className="flex items-start gap-2">
               <span className="font-semibold text-[#1A9FFF]">2.</span>
               <span>
-                Click <strong>Create Key</strong>, accept Garmin’s personal terms, pick{' '}
-                <strong>1 year</strong>, and copy the key (shown once).
+                Click <strong>Create Key</strong>, pick <strong>1 year</strong>, and copy it (Garmin
+                only shows it once — save a copy in Render’s{' '}
+                <code className="rounded bg-white/10 px-1 font-mono text-[11px]">
+                  GARMIN_PERSONAL_API_KEY
+                </code>{' '}
+                env var to make it permanent on every device).
               </span>
             </li>
             <li className="flex items-start gap-2">
               <span className="font-semibold text-[#1A9FFF]">3.</span>
               <span>
-                Paste it below — RaceKit pulls the past 365 days directly from Garmin with no daily
-                sync cap.
+                Paste it below — RaceKit saves it encrypted in your browser cookie + signed-in
+                account so deploys never wipe it.
               </span>
             </li>
           </ol>
@@ -205,8 +240,8 @@ export function GarminDirectModal({
             <div className="flex items-center gap-2 text-[11px] text-[#94A3B8]">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#22C55E]" />
               <span>
-                Encrypted with AES-256-GCM in an HttpOnly cookie. Read-only access; revocable
-                anytime in Garmin Connect.
+                Encrypted with AES-256-GCM in a 1-year HttpOnly cookie and your signed-in account.
+                Read-only access; revocable anytime in Garmin Connect.
               </span>
             </div>
 

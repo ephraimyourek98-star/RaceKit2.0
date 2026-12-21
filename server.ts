@@ -2717,61 +2717,271 @@ ${
 
 // ── Daily Post-Practice Strength Generator (Multi-Provider Failover) ──────
 
+export type StrengthFocusMode =
+  | 'auto'
+  | 'upper_arms'
+  | 'legs_speed'
+  | 'core_mobility'
+  | 'quick_15m';
+
+export interface RecentStrengthSessionInput {
+  date?: string;
+  name?: string;
+  exercises?: string[];
+}
+
+export interface BuildStrengthPromptInput {
+  equipment: string[];
+  equipmentNotes?: string;
+  strengthHistory: Array<Record<string, unknown>>;
+  recentSessions?: RecentStrengthSessionInput[];
+  todayRun?: Record<string, unknown> | null;
+  load7d?: Record<string, unknown> | null;
+  readiness?: Record<string, unknown> | null;
+  focusMode?: StrengthFocusMode;
+  excludeExercises?: string[];
+}
+
+const UPPER_MUSCLE_RE =
+  /\b(bench|press|push[\s-]?up|dip|chest|fly|row|pull[\s-]?up|chin[\s-]?up|lat|pulldown|curl|bicep|tricep|skull|shoulder|delt|raise|shrug|face[\s-]?pull|overhead|ohp|arnold)\b/i;
+const LOWER_MUSCLE_RE =
+  /\b(squat|lunge|deadlift|rdl|hinge|split[\s-]?squat|bulgarian|step[\s-]?up|calf|calves|glute|hamstring|hip[\s-]?thrust|leg[\s-]?press|leg[\s-]?curl|leg[\s-]?ext|good[\s-]?morning|nordic|pistol|bridge|goblet|thrust)\b/i;
+const CORE_MUSCLE_RE =
+  /\b(plank|hollow|crunch|sit[\s-]?up|russian|pallof|dead[\s-]?bug|bird[\s-]?dog|v[\s-]?up|leg[\s-]?raise|ab\b|abs\b|core|carry|farmer|suitcase|wood[\s-]?chop|twist|mobility|stretch|band[\s-]?pull|clamshell|monster[\s-]?walk)\b/i;
+
+export function extractLastSessionExercises(
+  recentSessions: RecentStrengthSessionInput[],
+  strengthHistory: Array<Record<string, unknown>>
+): { date: string | null; exercises: string[] } {
+  const datedSessions = recentSessions
+    .filter((s) => Array.isArray(s.exercises) && s.exercises.length > 0)
+    .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
+  if (datedSessions.length > 0) {
+    const uniq = Array.from(
+      new Set(datedSessions[0].exercises!.map((e) => String(e).trim()).filter(Boolean))
+    );
+    return { date: datedSessions[0].date ?? null, exercises: uniq };
+  }
+
+  let newestDate = '';
+  for (const h of strengthHistory) {
+    const d = String(h.last_date ?? '').trim();
+    if (d && d > newestDate) newestDate = d;
+  }
+  if (!newestDate) return { date: null, exercises: [] };
+
+  const names = strengthHistory
+    .filter((h) => String(h.last_date ?? '').trim() === newestDate)
+    .map((h) => String(h.exercise ?? h.name ?? '').trim())
+    .filter(Boolean);
+  return { date: newestDate, exercises: Array.from(new Set(names)) };
+}
+
+export function classifySplitBias(exercises: string[]): 'upper' | 'lower' | 'core' | 'mixed' | 'none' {
+  if (exercises.length === 0) return 'none';
+  let upper = 0;
+  let lower = 0;
+  let core = 0;
+  for (const ex of exercises) {
+    if (UPPER_MUSCLE_RE.test(ex)) upper += 1;
+    if (LOWER_MUSCLE_RE.test(ex)) lower += 1;
+    if (CORE_MUSCLE_RE.test(ex)) core += 1;
+  }
+  if (upper === 0 && lower === 0 && core === 0) return 'mixed';
+  if (upper > lower && upper >= core) return 'upper';
+  if (lower > upper && lower >= core) return 'lower';
+  if (core > upper && core > lower) return 'core';
+  return 'mixed';
+}
+
+export function isHardRunDay(
+  todayRun?: Record<string, unknown> | null,
+  readiness?: Record<string, unknown> | null
+): boolean {
+  const intensity = String(todayRun?.intensity ?? '').trim();
+  const distMi = Number(todayRun?.distance_mi ?? 0);
+  if (/hard|tempo|threshold|interval|track|race|speed|vo2|anaerobic|high/i.test(intensity)) {
+    return true;
+  }
+  if (Number.isFinite(distMi) && distMi >= 8) return true;
+  const acwr = Number(readiness?.acwr_ratio);
+  if (Number.isFinite(acwr) && acwr >= 1.3) return true;
+  const score = readiness?.score == null ? null : Number(readiness.score);
+  if (score !== null && Number.isFinite(score) && score < 50) return true;
+  return false;
+}
+
+export function buildStrengthPrompt(input: BuildStrengthPromptInput): {
+  systemPrompt: string;
+  userPrompt: string;
+  recommendedSplit: string;
+  lastSessionExercises: string[];
+  lastSessionBias: ReturnType<typeof classifySplitBias>;
+} {
+  const focusMode: StrengthFocusMode = input.focusMode ?? 'auto';
+  const lastSession = extractLastSessionExercises(input.recentSessions ?? [], input.strengthHistory);
+  const lastSessionBias = classifySplitBias(lastSession.exercises);
+  const hardDay = isHardRunDay(input.todayRun, input.readiness);
+
+  let recommendedSplit: string;
+  let focusDirective: string;
+  let exerciseCountRule = 'Include 5-6 exercises (~20-30 min).';
+
+  if (focusMode === 'upper_arms') {
+    recommendedSplit = 'Upper Body & Arms + Core';
+    focusDirective =
+      'SELECTED FOCUS (Upper & Arms): Prioritize shoulders, back, chest, biceps, triceps, posture, and core (e.g., lateral raises, curls, floor/incline press, overhead triceps, rows, hollow holds, side planks, pallof/band work — only using saved equipment). Avoid heavy lower-body loading.';
+  } else if (focusMode === 'legs_speed') {
+    recommendedSplit = 'Legs & Runner Power + Core';
+    focusDirective =
+      'SELECTED FOCUS (Legs & Speed): Prioritize single-leg strength, glutes, hamstrings, calves, and hip stability for running economy and speed (e.g., Bulgarian split squats, RDLs, goblet squats, calf raises, step-ups, plus a core finisher — only using saved equipment).';
+  } else if (focusMode === 'core_mobility') {
+    recommendedSplit = 'Core & Athletic Mobility';
+    focusDirective =
+      'SELECTED FOCUS (Core + Mobility): Prioritize anti-rotation/anti-extension core stability, hip/ankle mobility, glute activation, and posture work using saved equipment + bodyweight.';
+  } else if (focusMode === 'quick_15m') {
+    recommendedSplit = hardDay
+      ? 'Express Upper, Arms & Core (15 min)'
+      : lastSessionBias === 'upper'
+        ? 'Express Legs & Core (15 min)'
+        : 'Express Upper & Core (15 min)';
+    focusDirective =
+      'SELECTED FOCUS (15 min Quick): Crisp 12-15 minute express session with 3-4 high-value exercises, short transitions, rotating away from the last Garmin lift.';
+    exerciseCountRule = 'Include 3-4 exercises (~12-15 min).';
+  } else if (hardDay) {
+    recommendedSplit = 'Upper Body, Arms & Core';
+    focusDirective =
+      'AUTO ROTATION: Today is a hard/high-load running day (or elevated ACWR / lower readiness). Rotate to Upper Body, Arms & Core with fresh exercises (e.g., lateral raises, curls, floor/incline press, overhead triceps, hollow holds, side planks, pallof/band work — only using saved equipment). Skip heavy lower-body loading.';
+  } else if (lastSessionBias === 'upper') {
+    recommendedSplit = 'Legs & Speed + Core';
+    focusDirective =
+      'AUTO ROTATION: The most recent Garmin lift targeted upper body and legs are not wrecked today. Rotate to Legs & Runner Power + Core (single-leg strength, glutes, hamstrings, calves, hip stability like Bulgarian split squats, RDLs, goblet squats, calf raises, step-ups — only using saved equipment).';
+  } else if (lastSessionBias === 'lower') {
+    recommendedSplit = 'Upper Body & Arms + Core';
+    focusDirective =
+      'AUTO ROTATION: The most recent Garmin lift targeted lower body. Rotate to Upper Body & Arms + Core (shoulders, back, chest, biceps, triceps, posture — only using saved equipment).';
+  } else {
+    recommendedSplit = 'Upper Body & Arms + Core';
+    focusDirective =
+      'AUTO ROTATION: Balance speed and athletic aesthetics with a fresh session targeting Upper Body & Arms + Core, rotating away from recently trained movements.';
+  }
+
+  const excludeList = Array.from(
+    new Set((input.excludeExercises ?? []).map((x) => x.trim()).filter(Boolean))
+  ).slice(0, 20);
+
+  const systemPrompt = [
+    'You are a collegiate track & distance strength coach designing ONE fresh post-practice strength session for both running speed and athletic aesthetics.',
+    'Return ONLY a valid JSON object matching this exact schema (no markdown fences, no prose):',
+    '{"focus":"string","rationale":"1 concise sentence","estimated_minutes":20,"exercises":[{"name":"string","sets":3,"repsOrDuration":"10 reps or 45s","targetWeightLbs":0,"restSec":60}]}',
+    'Critical Rules:',
+    '- ONLY prescribe equipment from the athlete’s saved equipment list + bodyweight. Never invent missing gear.',
+    '- NEVER copy or repeat the athlete’s previous Garmin workout. Treat strength_history strictly as a strength-level reference (to calibrate realistic targetWeightLbs; 0 = bodyweight) and a "recently trained" log so you rotate muscle groups and exercise selection.',
+    '- FRESHNESS REQUIREMENT: At least 4 out of 5 exercises (at least 80% of prescribed exercises) MUST be different from last_session_exercises.',
+    excludeList.length > 0
+      ? '- REGENERATE EXCLUSION: The athlete clicked Regenerate or switched focus. Do NOT reuse any exercise listed in exclude_exercises — pick fresh alternative movements matching the recommended_split.'
+      : '- Avoid reusing identical movement variations from the most recent Garmin lift.',
+    `- ${exerciseCountRule} Keep rationale strictly to 1 sentence explaining the split rotation and run-load pairing.`,
+    focusDirective,
+  ].join('\n');
+
+  const userPrompt = JSON.stringify({
+    equipment: input.equipment.length > 0 ? input.equipment : ['Bodyweight'],
+    equipment_notes: input.equipmentNotes || undefined,
+    recommended_split: recommendedSplit,
+    focus_mode: focusMode,
+    today_run: input.todayRun ?? null,
+    load_7d: input.load7d ?? null,
+    readiness: input.readiness ?? null,
+    last_session_date: lastSession.date,
+    last_session_bias: lastSessionBias,
+    last_session_exercises: lastSession.exercises,
+    exclude_exercises: excludeList.length > 0 ? excludeList : undefined,
+    strength_history_load_calibration_only: input.strengthHistory,
+  });
+
+  return {
+    systemPrompt,
+    userPrompt,
+    recommendedSplit,
+    lastSessionExercises: lastSession.exercises,
+    lastSessionBias,
+  };
+}
+
 app.post('/api/strength/generate', async (req: Request, res: Response) => {
   try {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       equipment?: unknown;
       equipment_notes?: unknown;
       strength_history?: unknown;
+      recent_sessions?: unknown;
       today_run?: unknown;
       load_7d?: unknown;
       readiness?: unknown;
+      focus_mode?: unknown;
       quick_adjust?: unknown;
+      exclude_exercises?: unknown;
     };
 
     const equipment = Array.isArray(body.equipment)
       ? body.equipment.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 30)
       : [];
     const equipmentNotes = typeof body.equipment_notes === 'string' ? body.equipment_notes.trim().slice(0, 400) : '';
-    const strengthHistory = Array.isArray(body.strength_history) ? body.strength_history.slice(0, 25) : [];
-    const todayRun = body.today_run && typeof body.today_run === 'object' ? body.today_run : null;
-    const load7d = body.load_7d && typeof body.load_7d === 'object' ? body.load_7d : null;
-    const readiness = body.readiness && typeof body.readiness === 'object' ? body.readiness : null;
-    const quickAdjust =
-      body.quick_adjust === 'shorter_15m' || body.quick_adjust === 'upper_core' || body.quick_adjust === 'legs_fresh'
-        ? body.quick_adjust
+    const strengthHistory = Array.isArray(body.strength_history)
+      ? body.strength_history.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object').slice(0, 25)
+      : [];
+    const recentSessions: RecentStrengthSessionInput[] = Array.isArray(body.recent_sessions)
+      ? body.recent_sessions
+          .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')
+          .slice(0, 5)
+          .map((s) => ({
+            date: typeof s.date === 'string' ? s.date : undefined,
+            name: typeof s.name === 'string' ? s.name : undefined,
+            exercises: Array.isArray(s.exercises)
+              ? s.exercises.map((e) => String(e ?? '').trim()).filter(Boolean).slice(0, 20)
+              : [],
+          }))
+      : [];
+    const todayRun =
+      body.today_run && typeof body.today_run === 'object'
+        ? (body.today_run as Record<string, unknown>)
         : null;
+    const load7d =
+      body.load_7d && typeof body.load_7d === 'object'
+        ? (body.load_7d as Record<string, unknown>)
+        : null;
+    const readiness =
+      body.readiness && typeof body.readiness === 'object'
+        ? (body.readiness as Record<string, unknown>)
+        : null;
+    const excludeExercises = Array.isArray(body.exclude_exercises)
+      ? body.exclude_exercises.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 20)
+      : [];
 
-    const adjustInstruction =
-      quickAdjust === 'shorter_15m'
-        ? 'QUICK ADJUST: Make it a crisp 12-15 minute express session with 3-4 exercises.'
-        : quickAdjust === 'upper_core'
-          ? 'QUICK ADJUST: Focus strictly on upper body and core; skip heavy lower-body loading.'
-          : quickAdjust === 'legs_fresh'
-            ? 'QUICK ADJUST: Athlete reports legs feel fresh — include compound lower-body strength work.'
-            : 'Choose focus automatically from today’s running load and readiness/ACWR.';
+    const validFocus: Record<string, StrengthFocusMode> = {
+      auto: 'auto',
+      upper_arms: 'upper_arms',
+      legs_speed: 'legs_speed',
+      core_mobility: 'core_mobility',
+      quick_15m: 'quick_15m',
+      shorter_15m: 'quick_15m',
+      upper_core: 'upper_arms',
+      legs_fresh: 'legs_speed',
+    };
+    const rawFocus = String(body.focus_mode ?? body.quick_adjust ?? 'auto');
+    const focusMode: StrengthFocusMode = validFocus[rawFocus] ?? 'auto';
 
-    const systemPrompt = [
-      'You are a collegiate track & distance strength coach designing ONE concise post-practice strength session.',
-      'Return ONLY a valid JSON object matching this exact schema (no markdown fences, no prose):',
-      '{"focus":"string","rationale":"1 concise sentence","estimated_minutes":20,"exercises":[{"name":"string","sets":3,"repsOrDuration":"10 reps or 45s","targetWeightLbs":0,"restSec":60}]}',
-      'Rules:',
-      '- ONLY prescribe equipment from the athlete’s saved equipment list + bodyweight. Never invent missing gear.',
-      '- Bias upper body and core after hard running/track days, elevated ACWR, or low readiness.',
-      '- Include lower-body strength on easy or rest days (or when legs_fresh is selected).',
-      '- Use the athlete’s Garmin strength_history weights (in lbs) for realistic targetWeightLbs (0 = bodyweight).',
-      '- Include 4-6 exercises (or 3-4 if shorter_15m). Keep rationale strictly to 1 sentence.',
-      adjustInstruction,
-    ].join('\n');
-
-    const userPrompt = JSON.stringify({
-      equipment: equipment.length > 0 ? equipment : ['Bodyweight'],
-      equipment_notes: equipmentNotes || undefined,
-      today_run: todayRun,
-      load_7d: load7d,
+    const { systemPrompt, userPrompt } = buildStrengthPrompt({
+      equipment,
+      equipmentNotes,
+      strengthHistory,
+      recentSessions,
+      todayRun,
+      load7d,
       readiness,
-      strength_history: strengthHistory,
-      quick_adjust: quickAdjust,
+      focusMode,
+      excludeExercises,
     });
 
     const llmResult = await callMultiProviderLlm(
@@ -2779,7 +2989,7 @@ app.post('/api/strength/generate', async (req: Request, res: Response) => {
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
-      { jsonMode: true, timeoutMs: 12_000, temperature: 0.3 }
+      { jsonMode: true, timeoutMs: 12_000, temperature: 0.65 }
     );
 
     const parsed = JSON.parse(extractJsonFromText(llmResult.text)) as {

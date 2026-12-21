@@ -34,7 +34,15 @@ export interface GeneratedStrengthSession {
   generated_at?: string;
 }
 
-type QuickAdjust = 'shorter_15m' | 'upper_core' | 'legs_fresh';
+type FocusMode = 'auto' | 'upper_arms' | 'legs_speed' | 'core_mobility' | 'quick_15m';
+
+const FOCUS_PILLS: Array<{ id: FocusMode; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'upper_arms', label: 'Upper & Arms' },
+  { id: 'legs_speed', label: 'Legs & Speed' },
+  { id: 'core_mobility', label: 'Core + Mobility' },
+  { id: 'quick_15m', label: '15 min Quick' },
+];
 
 interface EquipmentState {
   tags: string[];
@@ -136,6 +144,7 @@ export function StrengthDayView({
       return {};
     }
   });
+  const [focusMode, setFocusMode] = useState<FocusMode>('auto');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -190,10 +199,20 @@ export function StrengthDayView({
     persistEquipment({ ...equipment, tags: next.length > 0 ? next : ['Bodyweight'] });
   };
 
-  const handleGenerate = async (quickAdjust: QuickAdjust | null = null) => {
+  const handleGenerate = async (selectedFocus: FocusMode = focusMode) => {
+    setFocusMode(selectedFocus);
     setLoading(true);
     setError(null);
     try {
+      const recentSessions = strengthActivities.slice(0, 5).map((act) => ({
+        date: act.date,
+        name: act.name,
+        exercises: Array.from(new Set(act.sets.map((s) => s.exercise).filter(Boolean))),
+      }));
+      const excludeExercises = session
+        ? Array.from(new Set(session.exercises.map((ex) => ex.name).filter(Boolean)))
+        : [];
+
       const res = await fetch('/api/strength/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -201,6 +220,7 @@ export function StrengthDayView({
           equipment: equipment.tags,
           equipment_notes: equipment.notes,
           strength_history: strengthHistory,
+          recent_sessions: recentSessions,
           today_run: loadContext.today_run,
           load_7d: {
             miles: loadContext.weekly_run_miles_7d,
@@ -215,7 +235,8 @@ export function StrengthDayView({
                 acwr_status: health.acwr_status ?? null,
               }
             : null,
-          quick_adjust: quickAdjust,
+          focus_mode: selectedFocus,
+          exclude_exercises: excludeExercises,
         }),
       });
 
@@ -268,7 +289,7 @@ export function StrengthDayView({
         <button
           type="button"
           disabled={loading}
-          onClick={() => void handleGenerate(null)}
+          onClick={() => void handleGenerate(focusMode)}
           className="rk-focus inline-flex items-center gap-2 rounded-lg bg-[#ededed] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {loading ? (
@@ -276,7 +297,7 @@ export function StrengthDayView({
           ) : (
             <Sparkles className="h-4 w-4" strokeWidth={1.5} />
           )}
-          {loading ? 'Generating...' : 'Generate session'}
+          {loading ? 'Generating...' : session ? 'Regenerate' : 'Generate session'}
         </button>
       </header>
 
@@ -394,26 +415,28 @@ export function StrengthDayView({
         </div>
       </section>
 
-      {/* Quick-Adjust Controls */}
-      <section className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-5">
-        <span className="mr-1 text-xs text-[#85858b]">Quick adjust:</span>
-        {(
-          [
-            { id: 'shorter_15m', label: 'Shorter 15 min' },
-            { id: 'upper_core', label: 'Upper + Core' },
-            { id: 'legs_fresh', label: 'Legs feel fresh' },
-          ] as Array<{ id: QuickAdjust; label: string }>
-        ).map((btn) => (
-          <button
-            key={btn.id}
-            type="button"
-            disabled={loading}
-            onClick={() => void handleGenerate(btn.id)}
-            className="rk-focus rounded-lg border border-white/[0.08] bg-[#141415] px-3 py-1.5 text-xs font-medium text-[#a1a1a6] transition-colors hover:bg-[#19191b] hover:text-[#ededed] disabled:opacity-50"
-          >
-            {btn.label}
-          </button>
-        ))}
+      {/* Split Focus Pills */}
+      <section aria-label="Strength session focus" className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-5">
+        <span className="mr-1 text-xs text-[#85858b]">Focus:</span>
+        {FOCUS_PILLS.map((pill) => {
+          const active = focusMode === pill.id;
+          return (
+            <button
+              key={pill.id}
+              type="button"
+              disabled={loading}
+              aria-pressed={active}
+              onClick={() => void handleGenerate(pill.id)}
+              className={`rk-focus rounded-full border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                active
+                  ? 'border-[#FF5A36]/60 bg-[#FF5A36]/12 text-[#ededed]'
+                  : 'border-white/[0.08] bg-[#141415] text-[#a1a1a6] hover:border-white/[0.2] hover:text-[#ededed]'
+              }`}
+            >
+              {pill.label}
+            </button>
+          );
+        })}
       </section>
 
       {error && (

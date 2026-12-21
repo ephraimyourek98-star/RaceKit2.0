@@ -675,6 +675,64 @@ function formatPaceShort(secPerMi: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function smoothAndSampleSeries(
+  vals: Array<{ frac: number; v: number }>,
+  maxPts = 72
+): Array<{ frac: number; v: number }> {
+  if (vals.length <= 2) return vals;
+  const win = vals.length >= 20 ? 7 : vals.length >= 9 ? 5 : 3;
+  const half = Math.floor(win / 2);
+
+  // Rolling average preserving exact start and end points
+  const smoothed = vals.map((pt, i) => {
+    if (i === 0 || i === vals.length - 1) return pt;
+    const lo = Math.max(0, i - half);
+    const hi = Math.min(vals.length - 1, i + half);
+    let sum = 0;
+    let count = 0;
+    for (let j = lo; j <= hi; j++) {
+      sum += vals[j].v;
+      count += 1;
+    }
+    return { frac: pt.frac, v: sum / count };
+  });
+
+  if (smoothed.length <= maxPts) return smoothed;
+  const sampled: Array<{ frac: number; v: number }> = [];
+  for (let i = 0; i < maxPts; i++) {
+    const idx = Math.round((i / (maxPts - 1)) * (smoothed.length - 1));
+    sampled.push(smoothed[idx]);
+  }
+  sampled[0] = smoothed[0];
+  sampled[sampled.length - 1] = smoothed[smoothed.length - 1];
+  return sampled;
+}
+
+function buildCatmullRomPath(
+  pts: Array<{ x: number; y: number }>,
+  minY: number,
+  maxY: number
+): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  const clampY = (y: number) => Math.max(minY, Math.min(maxY, y));
+  const parts = [`M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
+    parts.push(
+      `C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`
+    );
+  }
+  return parts.join(' ');
+}
+
 export function ActivityTelemetryCharts({
   timeseries,
   distanceMi,
@@ -683,6 +741,7 @@ export function ActivityTelemetryCharts({
   distanceMi: number;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const gradPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [width, setWidth] = useState(540);
   const [hoverFrac, setHoverFrac] = useState<number | null>(null);
 
@@ -706,12 +765,14 @@ export function ActivityTelemetryCharts({
   const hasPace = timeseries.filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi < 1080).length >= 2;
   if (!hasElev && !hasHr && !hasPace) return null;
 
-  const padL = 44;
-  const padR = 10;
-  const padT = 8;
-  const padB = 18;
-  const h = 92;
-  const plotW = Math.max(100, width - padL - padR);
+  // Inner SVG width accounts for card horizontal padding (px-4 = 32px)
+  const svgW = Math.max(200, width - 32);
+  const padL = 42;
+  const padR = 8;
+  const padT = 10;
+  const padB = 10;
+  const h = 96;
+  const plotW = Math.max(100, svgW - padL - padR);
   const plotH = h - padT - padB;
 
   const onMove = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -721,26 +782,37 @@ export function ActivityTelemetryCharts({
   };
 
   const renderSeries = (
+    id: string,
     label: string,
     unit: string,
     color: string,
-    vals: Array<{ frac: number; v: number }>,
-    opts: { invert?: boolean; area?: boolean; fmt: (v: number) => string }
+    rawVals: Array<{ frac: number; v: number }>,
+    opts: { invert?: boolean; fmt: (v: number) => string }
   ) => {
-    if (vals.length < 2) return null;
-    const rawMin = Math.min(...vals.map((d) => d.v));
-    const rawMax = Math.max(...vals.map((d) => d.v));
-    const span = Math.max(rawMax - rawMin, 1);
+    if (rawVals.length < 2) return null;
+    const vals = smoothAndSampleSeries(rawVals);
+    const minV = Math.min(...vals.map((d) => d.v));
+    const maxV = Math.max(...vals.map((d) => d.v));
+    const avgV = vals.reduce((acc, d) => acc + d.v, 0) / vals.length;
+    const span = Math.max(maxV - minV, 1);
 
-    const pts = vals.map((d) => {
-      const x = padL + d.frac * plotW;
-      const norm = (d.v - rawMin) / span;
-      const y = opts.invert ? padT + norm * plotH : padT + plotH - norm * plotH;
-      return { x, y, v: d.v, frac: d.frac };
-    });
+    const toY = (v: number) => {
+      const norm = (v - minV) / span;
+      return opts.invert ? padT + norm * plotH : padT + plotH - norm * plotH;
+    };
 
-    const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
-    const area = `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+    const pts = vals.map((d) => ({
+      x: padL + d.frac * plotW,
+      y: toY(d.v),
+      v: d.v,
+      frac: d.frac,
+    }));
+
+    const avgY = toY(avgV);
+    const line = buildCatmullRomPath(pts, padT, padT + plotH);
+    const baseY = padT + plotH;
+    const area = `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`;
+    const gradId = `${gradPrefix}-${id}`;
 
     let hoverPt = null as (typeof pts)[0] | null;
     if (hoverFrac !== null) {
@@ -749,40 +821,128 @@ export function ActivityTelemetryCharts({
       );
     }
 
+    const topLabel = opts.fmt(opts.invert ? minV : maxV);
+    const botLabel = opts.fmt(opts.invert ? maxV : minV);
+    const avgLabel = opts.fmt(avgV);
+    const tooltipLeft = hoverPt ? Math.max(62, Math.min(svgW - 62, hoverPt.x)) : 0;
+
     return (
-      <div key={label} className="border-t border-white/[0.06] pt-3 first:border-t-0 first:pt-0">
-        <div className="mb-1 flex items-center justify-between text-xs">
-          <span className="text-[#85858b]">{label}</span>
-          <span className="font-mono tabular-nums text-[#ededed]">
-            {hoverPt
-              ? `${opts.fmt(hoverPt.v)}${unit} · ${(hoverPt.frac * distanceMi).toFixed(2)} mi`
-              : `${opts.fmt(opts.invert ? rawMin : rawMax)}–${opts.fmt(opts.invert ? rawMax : rawMin)}${unit}`}
+      <div
+        key={id}
+        className="rounded-xl border border-white/[0.06] bg-[#141415] px-4 py-3"
+      >
+        <div className="mb-1.5 flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2">
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+            <span className="font-medium text-[#ededed]">{label}</span>
+          </div>
+          <span className="font-mono text-[11px] tabular-nums text-[#85858b]">
+            Avg {avgLabel}{unit}
           </span>
         </div>
-        <svg
-          width={width}
-          height={h}
-          viewBox={`0 0 ${width} ${h}`}
-          className="block w-full touch-none select-none"
-          onPointerMove={onMove}
-          onPointerLeave={() => setHoverFrac(null)}
-        >
-          <line x1={padL} y1={padT + plotH} x2={width - padR} y2={padT + plotH} stroke="rgba(237,237,237,0.08)" />
-          <text x={padL - 6} y={padT + 9} textAnchor="end" fill="#85858b" fontSize={10} style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
-            {opts.fmt(opts.invert ? rawMin : rawMax)}
-          </text>
-          <text x={padL - 6} y={padT + plotH} textAnchor="end" fill="#85858b" fontSize={10} style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
-            {opts.fmt(opts.invert ? rawMax : rawMin)}
-          </text>
-          {opts.area && <path d={area} fill={color} fillOpacity={0.14} />}
-          <path d={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+
+        <div className="relative">
           {hoverPt && (
-            <>
-              <line x1={hoverPt.x} y1={padT} x2={hoverPt.x} y2={padT + plotH} stroke="rgba(237,237,237,0.28)" strokeDasharray="3 3" />
-              <circle cx={hoverPt.x} cy={hoverPt.y} r={3.5} fill={color} stroke="#0f0f10" strokeWidth={1.5} />
-            </>
+            <div
+              className="pointer-events-none absolute -top-1 z-10 -translate-x-1/2 rounded-md border border-white/[0.1] bg-[#0f0f10]/95 px-2 py-0.5 font-mono text-[10px] whitespace-nowrap tabular-nums text-[#ededed] shadow-sm"
+              style={{ left: `${tooltipLeft}px` }}
+            >
+              <span style={{ color }}>{opts.fmt(hoverPt.v)}{unit}</span>
+              <span className="mx-1 text-[#85858b]">·</span>
+              <span className="text-[#a1a1a6]">{(hoverPt.frac * distanceMi).toFixed(2)} mi</span>
+            </div>
           )}
-        </svg>
+
+          <svg
+            width={svgW}
+            height={h}
+            viewBox={`0 0 ${svgW} ${h}`}
+            className="block w-full touch-none select-none"
+            onPointerMove={onMove}
+            onPointerLeave={() => setHoverFrac(null)}
+          >
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} stopOpacity={0.24} />
+                <stop offset="100%" stopColor={color} stopOpacity={0} />
+              </linearGradient>
+            </defs>
+
+            {/* Subtle horizontal avg reference line (no boxy/vertical grid) */}
+            <line
+              x1={padL}
+              y1={avgY}
+              x2={svgW - padR}
+              y2={avgY}
+              stroke="rgba(237,237,237,0.08)"
+              strokeDasharray="2 4"
+            />
+
+            {/* Min / avg / max reference labels */}
+            <text
+              x={padL - 8}
+              y={padT + 4}
+              textAnchor="end"
+              fill="#85858b"
+              fontSize={9}
+              style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+            >
+              {topLabel}
+            </text>
+            {Math.abs(avgY - (padT + 4)) > 14 && Math.abs(baseY - avgY) > 14 && (
+              <text
+                x={padL - 8}
+                y={avgY + 3}
+                textAnchor="end"
+                fill="#85858b"
+                fillOpacity={0.7}
+                fontSize={9}
+                style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+              >
+                {avgLabel}
+              </text>
+            )}
+            <text
+              x={padL - 8}
+              y={baseY + 2}
+              textAnchor="end"
+              fill="#85858b"
+              fontSize={9}
+              style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+            >
+              {botLabel}
+            </text>
+
+            {/* Soft gradient area fill + smooth cubic Bézier curve */}
+            <path d={area} fill={`url(#${gradId})`} />
+            <path
+              d={line}
+              fill="none"
+              stroke={color}
+              strokeWidth={2}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+
+            {hoverPt && (
+              <>
+                <line
+                  x1={hoverPt.x}
+                  y1={padT}
+                  x2={hoverPt.x}
+                  y2={baseY}
+                  stroke="rgba(237,237,237,0.24)"
+                  strokeWidth={1}
+                />
+                <circle cx={hoverPt.x} cy={hoverPt.y} r={6} fill={color} fillOpacity={0.2} />
+                <circle cx={hoverPt.x} cy={hoverPt.y} r={3.5} fill={color} stroke="#141415" strokeWidth={1.5} />
+              </>
+            )}
+          </svg>
+        </div>
       </div>
     );
   };
@@ -791,14 +951,16 @@ export function ActivityTelemetryCharts({
     <div ref={containerRef} className="space-y-3">
       {hasElev &&
         renderSeries(
+          'elev',
           'Elevation',
           ' ft',
           '#a1a1a6',
           timeseries.filter((p) => p.altitude_ft !== null).map((p) => ({ frac: p.frac, v: p.altitude_ft! })),
-          { area: true, fmt: (v) => String(Math.round(v)) }
+          { fmt: (v) => String(Math.round(v)) }
         )}
       {hasHr &&
         renderSeries(
+          'hr',
           'Heart rate',
           ' bpm',
           '#FF5A36',
@@ -807,6 +969,7 @@ export function ActivityTelemetryCharts({
         )}
       {hasPace &&
         renderSeries(
+          'pace',
           'Pace',
           '/mi',
           '#4cc38a',

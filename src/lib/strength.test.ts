@@ -6,7 +6,12 @@ import {
   parseGarmlinkExerciseSets,
   summarizeStrengthHistory,
 } from './watchData';
-import { buildLlmProviderTargets, callMultiProviderLlm } from '../../server';
+import {
+  buildLlmProviderTargets,
+  buildStrengthPrompt,
+  callMultiProviderLlm,
+  classifySplitBias,
+} from '../../server';
 
 test('gramsToLbs and humanizeExerciseName convert Garmin values accurately', () => {
   assert.equal(gramsToLbs(null), 0);
@@ -226,4 +231,50 @@ test('callMultiProviderLlm sends Groq reasoning/max_tokens, omits Gemini 3+ temp
       return true;
     }
   );
+});
+
+test('buildStrengthPrompt rotates splits, enforces freshness vs last Garmin lift, and passes excludeExercises', () => {
+  const upperExercises = ['Dumbbell Bench Press', 'Bent Over Row', 'Shoulder Press', 'Bicep Curl'];
+  assert.equal(classifySplitBias(upperExercises), 'upper');
+  assert.equal(classifySplitBias(['Bulgarian Split Squat', 'Romanian Deadlift', 'Calf Raise']), 'lower');
+
+  // Easy day + previous lift was Upper -> rotate to Legs & Speed + Core
+  const legsRotation = buildStrengthPrompt({
+    equipment: ['Dumbbells', 'Bands'],
+    strengthHistory: [{ exercise: 'Dumbbell Bench Press', last_weight_lbs: 40, last_date: '2026-12-18' }],
+    recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: upperExercises }],
+    todayRun: { distance_mi: 4, intensity: 'easy' },
+    readiness: { score: 82, acwr_ratio: 1.02 },
+    focusMode: 'auto',
+    excludeExercises: ['Goblet Squat', 'Dumbbell RDL'],
+  });
+
+  assert.equal(legsRotation.lastSessionBias, 'upper');
+  assert.equal(legsRotation.recommendedSplit, 'Legs & Speed + Core');
+  assert.match(legsRotation.systemPrompt, /At least 4 out of 5 exercises/i);
+  assert.match(legsRotation.systemPrompt, /exclude_exercises/i);
+  assert.match(legsRotation.systemPrompt, /NEVER copy or repeat/i);
+  const parsedUser = JSON.parse(legsRotation.userPrompt) as Record<string, unknown>;
+  assert.deepEqual(parsedUser.last_session_exercises, upperExercises);
+  assert.deepEqual(parsedUser.exclude_exercises, ['Goblet Squat', 'Dumbbell RDL']);
+  assert.ok(Array.isArray(parsedUser.strength_history_load_calibration_only));
+
+  // Hard track day overrides rotation to Upper, Arms & Core
+  const hardDayRotation = buildStrengthPrompt({
+    equipment: ['Dumbbells', 'Bench'],
+    strengthHistory: [],
+    recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: upperExercises }],
+    todayRun: { distance_mi: 6, intensity: 'track intervals' },
+    readiness: { score: 65, acwr_ratio: 1.15 },
+    focusMode: 'auto',
+  });
+  assert.equal(hardDayRotation.recommendedSplit, 'Upper Body, Arms & Core');
+
+  // Explicit focus pill overrides auto rotation
+  const quickMode = buildStrengthPrompt({
+    equipment: ['Bodyweight'],
+    strengthHistory: [],
+    focusMode: 'quick_15m',
+  });
+  assert.match(quickMode.systemPrompt, /3-4 exercises/i);
 });

@@ -27,6 +27,7 @@ import {
 
 export const GARMLINK_AUTH_BASE = 'https://api.garmlink.ai/api/auth/oauth2';
 export const GARMLINK_COOKIE_NAME = 'racekit_garmlink_sid';
+export const GARMLINK_SEALED_COOKIE_NAME = 'racekit_garmlink_sealed';
 export const GARMLINK_OAUTH_STATE_COOKIE = 'racekit_garmlink_oauth_state';
 export const SESSION_TTL_MS = 30 * 86400 * 1000; // 30 days (aligned with cookie Max-Age)
 export const SESSION_MAX_AGE_S = Math.floor(SESSION_TTL_MS / 1000);
@@ -290,6 +291,142 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
     );
   }
   const encryptionSecret = explicitSecret;
+  const sealingSecret =
+    explicitSecret ||
+    process.env.GARMLINK_SESSION_SECRET?.trim() ||
+    process.env.GROQ_API_KEY?.trim() ||
+    process.env.GEMINI_API_KEY?.trim() ||
+    null;
+  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '')
+    .replace(/\/rest\/v1\/?$/, '')
+    .replace(/\/+$/, '')
+    .trim();
+  const supabaseAnonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '')
+    .replace(/^-[a-zA-Z]-/, '')
+    .trim();
+
+  const sealGarmlinkSession = (sess: GarmlinkSession): string | null => {
+    if (!sealingSecret || !sess?.access_token) return null;
+    try {
+      const compact = JSON.stringify({
+        a: sess.access_token,
+        r: sess.refresh_token ?? null,
+        e: sess.expires_at,
+        c: sess.client_id ?? null,
+      });
+      const enc = encryptPayload(compact, sealingSecret);
+      return Buffer.from(enc, 'utf-8').toString('base64url');
+    } catch {
+      return null;
+    }
+  };
+
+  const unsealGarmlinkSession = (blob: string | null | undefined): GarmlinkSession | null => {
+    if (!sealingSecret || !blob) return null;
+    try {
+      const rawJson = blob.startsWith('rk_enc_v1:')
+        ? decryptPayload(blob.slice('rk_enc_v1:'.length), sealingSecret)
+        : decryptPayload(Buffer.from(blob, 'base64url').toString('utf-8'), sealingSecret);
+      if (!rawJson) return null;
+      const parsed = JSON.parse(rawJson) as {
+        a?: string;
+        r?: string | null;
+        e?: number;
+        c?: string | null;
+      };
+      if (!parsed || typeof parsed.a !== 'string' || !parsed.a) return null;
+      const exp = typeof parsed.e === 'number' && Number.isFinite(parsed.e) ? parsed.e : Date.now() + 3600_000;
+      if (!parsed.r && Date.now() > exp) return null;
+      return {
+        access_token: parsed.a,
+        refresh_token: typeof parsed.r === 'string' && parsed.r ? parsed.r : undefined,
+        expires_at: exp,
+        client_id: typeof parsed.c === 'string' && parsed.c ? parsed.c : undefined,
+        tools_discovered: [],
+        created_at: Date.now(),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const getSupabaseJwt = (req: Request): string | null => {
+    const raw = req.header('x-supabase-token');
+    if (!raw) return null;
+    const t = raw.trim();
+    return t.length > 20 ? t : null;
+  };
+
+  const saveAccountGarmlinkSession = async (req: Request, sess: GarmlinkSession): Promise<void> => {
+    if (!supabaseUrl || !supabaseAnonKey || !sealingSecret) return;
+    const jwt = getSupabaseJwt(req);
+    if (!jwt) return;
+    try {
+      const userRes = await fetchImpl(`${supabaseUrl}/auth/v1/user`, {
+        headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
+      });
+      if (!userRes.ok) return;
+      const userObj = (await userRes.json()) as { id?: string };
+      if (!userObj?.id) return;
+      const compact = JSON.stringify({
+        a: sess.access_token,
+        r: sess.refresh_token ?? null,
+        e: sess.expires_at,
+        c: sess.client_id ?? null,
+      });
+      const encrypted = `rk_enc_v1:${encryptPayload(compact, sealingSecret)}`;
+      await fetchImpl(`${supabaseUrl}/rest/v1/user_garmlink_configs?on_conflict=user_id`, {
+        method: 'POST',
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          user_id: userObj.id,
+          access_token: encrypted,
+          connected_at: new Date().toISOString(),
+        }),
+      });
+    } catch (err) {
+      logger.warn(`[Garmlink MCP] Could not persist account link to Supabase: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const loadAccountGarmlinkSession = async (req: Request): Promise<GarmlinkSession | null> => {
+    if (!supabaseUrl || !supabaseAnonKey || !sealingSecret) return null;
+    const jwt = getSupabaseJwt(req);
+    if (!jwt) return null;
+    try {
+      const res = await fetchImpl(
+        `${supabaseUrl}/rest/v1/user_garmlink_configs?select=access_token&limit=1`,
+        {
+          headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
+        }
+      );
+      if (!res.ok) return null;
+      const rows = (await res.json()) as Array<{ access_token?: string | null }>;
+      const stored = Array.isArray(rows) ? rows[0]?.access_token : null;
+      return unsealGarmlinkSession(stored);
+    } catch {
+      return null;
+    }
+  };
+
+  const deleteAccountGarmlinkSession = async (req: Request): Promise<void> => {
+    if (!supabaseUrl || !supabaseAnonKey) return;
+    const jwt = getSupabaseJwt(req);
+    if (!jwt) return;
+    try {
+      await fetchImpl(`${supabaseUrl}/rest/v1/user_garmlink_configs?user_id=not.is.null`, {
+        method: 'DELETE',
+        headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
+      });
+    } catch {
+      // ignore
+    }
+  };
   const originOpts: ResolveOriginOptions = deps.originOptions ?? {
     envAppUrl: process.env.APP_URL,
     renderExternalUrl: process.env.RENDER_EXTERNAL_URL,
@@ -380,16 +517,36 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
   const sweepTimer = setInterval(sweepExpired, 5 * 60 * 1000);
   if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
 
-  const setSessionCookie = (req: Request, res: Response, rawToken: string | null) => {
+  const setSessionCookie = (
+    req: Request,
+    res: Response,
+    rawToken: string | null,
+    sessionToSeal?: GarmlinkSession | null
+  ) => {
     const isHttps = isRequestHttps(req, originOpts.envAppUrl ?? originOpts.renderExternalUrl);
+    const sameSite = isHttps ? 'SameSite=Lax; Secure' : 'SameSite=Lax';
     const attrs = [
       `${GARMLINK_COOKIE_NAME}=${rawToken ? encodeURIComponent(rawToken) : ''}`,
       'Path=/',
       'HttpOnly',
       rawToken ? `Max-Age=${SESSION_MAX_AGE_S}` : 'Max-Age=0',
-      isHttps ? 'SameSite=Lax; Secure' : 'SameSite=Lax',
+      sameSite,
     ];
     appendSetCookie(res, attrs.join('; '));
+    if (rawToken) {
+      const sealed = sessionToSeal ? sealGarmlinkSession(sessionToSeal) : null;
+      if (sealed && sealed.length <= 3800) {
+        appendSetCookie(
+          res,
+          `${GARMLINK_SEALED_COOKIE_NAME}=${encodeURIComponent(sealed)}; Path=/; HttpOnly; Max-Age=${SESSION_MAX_AGE_S}; ${sameSite}`
+        );
+      }
+    } else {
+      appendSetCookie(
+        res,
+        `${GARMLINK_SEALED_COOKIE_NAME}=; Path=/; HttpOnly; Max-Age=0; ${sameSite}`
+      );
+    }
   };
 
   const setOAuthStateCookie = (req: Request, res: Response, stateHash: string | null) => {
@@ -439,6 +596,31 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       if (session) {
         return { session, accessToken: session.access_token, sessionKeyHash: keyHash };
       }
+      // Restore seamlessly from encrypted HttpOnly cookie if server RAM was wiped by a Render deploy
+      const cookies = parseCookies(req.header('cookie'));
+      const sealedVal = cookies[GARMLINK_SEALED_COOKIE_NAME];
+      if (sealedVal) {
+        const restored = unsealGarmlinkSession(sealedVal);
+        if (restored) {
+          garmlinkSessions.set(keyHash, restored);
+          enforceMapCap(garmlinkSessions, MAX_SESSIONS);
+          persistSessions();
+          return { session: restored, accessToken: restored.access_token, sessionKeyHash: keyHash };
+        }
+      }
+    } else {
+      const cookies = parseCookies(req.header('cookie'));
+      const sealedVal = cookies[GARMLINK_SEALED_COOKIE_NAME];
+      if (sealedVal) {
+        const restored = unsealGarmlinkSession(sealedVal);
+        if (restored) {
+          const keyHash = sha256Hex(sealedVal);
+          garmlinkSessions.set(keyHash, restored);
+          enforceMapCap(garmlinkSessions, MAX_SESSIONS);
+          persistSessions();
+          return { session: restored, accessToken: restored.access_token, sessionKeyHash: keyHash };
+        }
+      }
     }
     // Never expose the server owner's env token to non-owner callers!
     if (deps.isOwner(req)) {
@@ -448,6 +630,23 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       }
     }
     return { session: null, accessToken: null, sessionKeyHash: null };
+  };
+
+  const resolveActiveAccessWithAccount = async (
+    req: Request,
+    res: Response
+  ): Promise<GarmlinkSessionAccess> => {
+    const existing = getActiveAccessToken(req);
+    if (existing.accessToken) return existing;
+    const fromAccount = await loadAccountGarmlinkSession(req);
+    if (!fromAccount) return existing;
+    const rawSid = getRawSessionToken(req) || crypto.randomBytes(32).toString('hex');
+    const keyHash = sha256Hex(rawSid);
+    garmlinkSessions.set(keyHash, fromAccount);
+    enforceMapCap(garmlinkSessions, MAX_SESSIONS);
+    persistSessions();
+    setSessionCookie(req, res, rawSid, fromAccount);
+    return { session: fromAccount, accessToken: fromAccount.access_token, sessionKeyHash: keyHash };
   };
 
   const deleteSessionByHash = (sessionKeyHash: string | null) => {
@@ -873,7 +1072,8 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       });
       enforceMapCap(completedOAuthFlows, MAX_COMPLETED_FLOWS);
 
-      setSessionCookie(req, res, sessionToken);
+      const createdSess = garmlinkSessions.get(sessionHash);
+      setSessionCookie(req, res, sessionToken, createdSess);
 
       // Signal success + unique flowId only — raw sessionToken stays inside the HttpOnly cookie!
       renderPopupResult(
@@ -902,7 +1102,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
 
   router.get(['/api/garmlink/oauth/callback', '/api/garmlink/oauth/callback/'], handleCallback);
 
-  router.post('/api/garmlink/oauth/poll', (req: Request, res: Response) => {
+  router.post('/api/garmlink/oauth/poll', async (req: Request, res: Response) => {
     setNoStore(res);
     if (!verifySameOriginCsrf(req, res)) return;
 
@@ -921,7 +1121,9 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       }
       completedOAuthFlows.delete(state);
       if (completed.status === 'completed' && completed.sessionToken) {
-        setSessionCookie(req, res, completed.sessionToken);
+        const polledSess = garmlinkSessions.get(sha256Hex(completed.sessionToken));
+        setSessionCookie(req, res, completed.sessionToken, polledSess);
+        if (polledSess) await saveAccountGarmlinkSession(req, polledSess);
         res.json({ status: 'completed', flowId: sha256Hex(state).slice(0, 16) });
         return;
       }
@@ -942,9 +1144,9 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
     res.json({ status: 'expired' });
   });
 
-  router.get('/api/garmlink/status', (req: Request, res: Response) => {
+  router.get('/api/garmlink/status', async (req: Request, res: Response) => {
     setNoStore(res);
-    const { session, accessToken } = getActiveAccessToken(req);
+    const { session, accessToken } = await resolveActiveAccessWithAccount(req, res);
     const isOwn = deps.isOwner(req);
     const localTools = isOwn ? (deps.discoverLocalMcpTools?.() ?? []) : [];
     const hasLocalDb = isOwn && Boolean(deps.hasLocalDb?.());
@@ -958,7 +1160,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
           : [];
 
     res.json({
-      connected: isConnected && discoveredToolNames.length > 0,
+      connected: Boolean(accessToken) || (isConnected && discoveredToolNames.length > 0),
       has_session: Boolean(accessToken),
       expires_at: session?.expires_at ?? null,
       is_owner: isOwn,
@@ -968,7 +1170,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
     });
   });
 
-  router.post('/api/garmlink/disconnect', (req: Request, res: Response) => {
+  router.post('/api/garmlink/disconnect', async (req: Request, res: Response) => {
     setNoStore(res);
     if (!verifySameOriginCsrf(req, res)) return;
     const rawToken = getRawSessionToken(req);
@@ -976,6 +1178,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       deleteSessionByHash(sha256Hex(rawToken));
     }
     setSessionCookie(req, res, null);
+    await deleteAccountGarmlinkSession(req);
     res.json({ ok: true });
   });
 
@@ -984,7 +1187,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
     if (!verifySameOriginCsrf(req, res)) return;
 
     const isOwn = deps.isOwner(req);
-    const { session, accessToken, sessionKeyHash } = getActiveAccessToken(req);
+    const { session, accessToken, sessionKeyHash } = await resolveActiveAccessWithAccount(req, res);
     try {
       logger.log(`[Garmlink MCP] /api/garmlink/sync called. isOwn: ${isOwn}, hasToken: ${Boolean(accessToken)}`);
 
@@ -1083,6 +1286,9 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       if (session && (!sessionKeyHash || garmlinkSessions.has(sessionKeyHash))) {
         session.tools_discovered = syncResult.tools_discovered;
         persistSessions();
+        const rawSid = getRawSessionToken(req);
+        if (rawSid) setSessionCookie(req, res, rawSid, session);
+        void saveAccountGarmlinkSession(req, session);
       }
 
       const toolNames = syncResult.tools_discovered.map((t) => t.name);
@@ -1221,7 +1427,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       return;
     }
 
-    const { session, accessToken, sessionKeyHash } = getActiveAccessToken(req);
+    const { session, accessToken, sessionKeyHash } = await resolveActiveAccessWithAccount(req, res);
     if (!accessToken) {
       res.status(401).json({ error: 'Connect Garmlink to load full activity details.' });
       return;

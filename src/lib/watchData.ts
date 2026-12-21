@@ -939,15 +939,23 @@ export function normalizeGarmlinkActivityDetail(
       const durS = toFiniteNumber(l.duration ?? l.movingDuration) ?? 0;
       const distMi = distM / 1609.344;
       const distKm = distM / 1000;
-      const avgSpd = toFiniteNumber(l.averageSpeed);
+      const rawAvgSpd = toFiniteNumber(l.averageSpeed);
+      const calcSpd = distM > 0 && durS > 0 ? distM / durS : null;
+      // Guard against Garmin's short end-lap bug where averageSpeed repeats the previous fast lap's speed
+      const avgSpd =
+        rawAvgSpd !== null &&
+        rawAvgSpd > 0.2 &&
+        (calcSpd === null || Math.abs(rawAvgSpd - calcSpd) / Math.max(calcSpd, 0.05) <= 0.25)
+          ? rawAvgSpd
+          : calcSpd;
       const paceMi =
-        avgSpd !== null && avgSpd > 0.5
+        avgSpd !== null && avgSpd > 0.15
           ? 1609.344 / avgSpd
           : distMi > 0 && durS > 0
             ? durS / distMi
             : null;
       const paceKm =
-        avgSpd !== null && avgSpd > 0.5
+        avgSpd !== null && avgSpd > 0.15
           ? 1000 / avgSpd
           : distKm > 0 && durS > 0
             ? durS / distKm
@@ -978,22 +986,61 @@ export function normalizeGarmlinkActivityDetail(
       };
     });
 
+  // Clean out standing/walking/cooldown stubs that Garmin sometimes bundles inside a single INTERVAL_ACTIVE block
+  for (const sp of splits) {
+    if (sp.split_role !== 'work') continue;
+    const paceKmVal = sp.pace_s_per_km ?? null;
+    const tooShortStub = sp.distance_m < 80;
+    const tooSlowWalk = paceKmVal === null || paceKmVal > 390; // slower than 6:30/km
+    const lowCadenceWalk = sp.avg_cadence !== null && sp.avg_cadence < 120;
+    if (tooShortStub || tooSlowWalk || lowCadenceWalk) {
+      const isStandingRest =
+        paceKmVal === null ||
+        paceKmVal > 720 ||
+        (sp.avg_cadence !== null && sp.avg_cadence < 100);
+      sp.split_role = isStandingRest ? 'rest' : 'recovery';
+    }
+  }
+
   let intervalSource: 'typed_splits' | 'pace_heuristic' = 'typed_splits';
-  let workSplits = splits.filter((sp) => sp.split_role === 'work' && sp.distance_m >= 50 && sp.duration_s > 0);
-  if (workSplits.length < 2 && splits.length >= 4) {
-    const validKm = splits.filter((sp) => sp.distance_m >= 100 && sp.pace_s_per_km != null && sp.pace_s_per_km > 0);
+  let workSplits = splits.filter((sp) => sp.split_role === 'work' && sp.distance_m >= 80 && sp.duration_s > 0);
+
+  // If tagged work splits still contain a huge slow outlier (e.g. a jog recovery lap), demote it
+  if (workSplits.length >= 3) {
+    const paces = workSplits
+      .map((sp) => sp.pace_s_per_km)
+      .filter((v): v is number => v != null && Number.isFinite(v) && v > 0)
+      .sort((a, b) => a - b);
+    if (paces.length >= 2) {
+      const medPace = paces[Math.floor(paces.length / 2)];
+      for (const sp of workSplits) {
+        const paceKmVal = sp.pace_s_per_km ?? null;
+        if (paceKmVal !== null && paceKmVal > medPace * 1.55) {
+          sp.split_role = 'recovery';
+        }
+      }
+      workSplits = splits.filter((sp) => sp.split_role === 'work' && sp.distance_m >= 80 && sp.duration_s > 0);
+    }
+  }
+
+  // Fallback pace heuristic when Garmin didn't write typed_splits on an interval session
+  if (workSplits.length < 2 && splits.length >= 3) {
+    const validKm = splits.filter((sp) => sp.distance_m >= 80 && sp.pace_s_per_km != null && sp.pace_s_per_km > 0);
     const fastCandidates = validKm.filter((sp) => sp.pace_s_per_km! <= 275);
     if (fastCandidates.length >= 2) {
       const sortedFast = [...fastCandidates].map((sp) => sp.pace_s_per_km!).sort((a, b) => a - b);
       const medFast = sortedFast[Math.floor(sortedFast.length / 2)];
-      const slowCandidates = validKm.filter((sp) => sp.pace_s_per_km! >= medFast * 1.45);
-      if (slowCandidates.length >= 2) {
+      const slowOrStubs = splits.filter(
+        (sp) => sp.distance_m < 80 || sp.pace_s_per_km == null || sp.pace_s_per_km >= medFast * 1.45
+      );
+      if (slowOrStubs.length >= 1) {
         intervalSource = 'pace_heuristic';
         for (const sp of splits) {
-          if (sp.distance_m >= 100 && sp.pace_s_per_km != null && sp.pace_s_per_km <= medFast * 1.2) {
+          const paceKmVal = sp.pace_s_per_km ?? null;
+          if (sp.distance_m >= 80 && paceKmVal !== null && paceKmVal <= medFast * 1.25) {
             sp.split_role = 'work';
           } else {
-            sp.split_role = 'recovery';
+            sp.split_role = paceKmVal === null || paceKmVal > 720 ? 'rest' : 'recovery';
           }
         }
         workSplits = splits.filter((sp) => sp.split_role === 'work');
@@ -1001,11 +1048,12 @@ export function normalizeGarmlinkActivityDetail(
     }
   }
 
+  const restSplits = splits.filter((sp) => sp.split_role !== 'work');
   let intervals: ActivityIntervalsSummary | null = null;
-  if (workSplits.length >= 2) {
+  // Require at least 2 real work reps AND at least 1 non-work rest/recovery lap so continuous runs stay continuous
+  if (workSplits.length >= 2 && restSplits.length >= 1) {
     const workDistM = workSplits.reduce((acc, sp) => acc + sp.distance_m, 0);
     const workDurS = workSplits.reduce((acc, sp) => acc + sp.duration_s, 0);
-    const restSplits = splits.filter((sp) => sp.split_role !== 'work');
     const restDistM = restSplits.reduce((acc, sp) => acc + sp.distance_m, 0);
     const restDurS = restSplits.reduce((acc, sp) => acc + sp.duration_s, 0);
     const workPaceKm = workDistM > 0 && workDurS > 0 ? Number((workDurS / (workDistM / 1000)).toFixed(1)) : null;

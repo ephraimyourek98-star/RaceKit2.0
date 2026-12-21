@@ -1049,3 +1049,117 @@ test('GarmlinkAuthError mid-Phase-2 aborts remaining tool calls immediately', as
     assert.equal(callsAttempted, 5, `Expected sync to abort immediately on 401 at call 5, saw ${callsAttempted}`);
   });
 });
+
+test('garmlinkRouter: sealed HttpOnly cookie survives a fresh server restart (Render deploy wipe)', async () => {
+  const tmpDir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'racekit-restart-1-'));
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'racekit-restart-2-'));
+
+  await withMockServer((req, res, body) => {
+    if (req.url === '/register') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ client_id: 'dcr-restart' }));
+      return;
+    }
+    if (body.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': 'rs-1' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') { res.writeHead(202); res.end(); return; }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [ALL_REAL_TOOL_DESCRIPTORS[0]] } }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: wrapTextResult(REAL_ACTIVITIES) }));
+      return;
+    }
+    res.writeHead(204);
+    res.end();
+  }, async (mcpUrl, upstreamOrigin) => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const u = typeof input === 'string' ? input : input.toString();
+      if (u === `${upstreamOrigin}/token`) {
+        return new Response(JSON.stringify({
+          access_token: 'access-survives-deploy',
+          refresh_token: 'refresh-survives-deploy',
+          expires_in: 3600,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return fetch(input, init);
+    };
+
+    const startRouter = async (dir: string) => {
+      const app = express();
+      app.use(express.json());
+      const handle = createGarmlinkRouter({
+        mcpUrl,
+        registerUrl: `${upstreamOrigin}/register`,
+        authorizeUrl: `${upstreamOrigin}/authorize`,
+        tokenUrl: `${upstreamOrigin}/token`,
+        sessionsFilePath: path.join(dir, 'sessions.json'),
+        sessionEncryptionSecret: 'shared-deploy-secret',
+        isOwner: () => false,
+        originOptions: { allowedOrigins: [], allowLocalhost: true },
+        fetchImpl: mockFetch,
+        logger: { log: () => {}, warn: () => {} },
+      });
+      app.use(handle.router);
+      const server = http.createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      return { handle, server, origin };
+    };
+
+    const r1 = await startRouter(tmpDir1);
+    let combinedCookies = '';
+    try {
+      const sRes = await fetch(`${r1.origin}/api/garmlink/oauth/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: r1.origin },
+        body: JSON.stringify({ origin: r1.origin }),
+      });
+      const stCookie = (sRes.headers.get('set-cookie') ?? '').split(';')[0];
+      const { state, poll_token } = (await sRes.json()) as any;
+      await fetch(`${r1.origin}/api/garmlink/oauth/callback?code=ok&state=${state}`, {
+        headers: { Cookie: stCookie },
+      });
+      const pRes = await fetch(`${r1.origin}/api/garmlink/oauth/poll`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: r1.origin },
+        body: JSON.stringify({ state, poll_token }),
+      });
+      const rawSetCookies = (pRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie?.() ?? [pRes.headers.get('set-cookie') ?? ''];
+      combinedCookies = rawSetCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+      assert.match(combinedCookies, /racekit_garmlink_sid=/);
+      assert.match(combinedCookies, /racekit_garmlink_sealed=/);
+    } finally {
+      r1.handle.stop();
+      await new Promise<void>((resolve) => r1.server.close(() => resolve()));
+    }
+
+    // Boot a brand-new Router #2 with completely empty memory & separate empty directory (simulated Render deploy)
+    const r2 = await startRouter(tmpDir2);
+    try {
+      const status = (await fetch(`${r2.origin}/api/garmlink/status`, {
+        headers: { Cookie: combinedCookies },
+      }).then((r) => r.json())) as any;
+      assert.equal(status.has_session, true);
+      assert.equal(status.connected, true);
+
+      const sync = (await fetch(`${r2.origin}/api/garmlink/sync`, {
+        method: 'POST',
+        headers: { Cookie: combinedCookies, Origin: r2.origin },
+      }).then((r) => r.json())) as any;
+      assert.equal(sync.sync_source, 'garmlink_live');
+      assert.equal(sync.activities.length, 3);
+    } finally {
+      r2.handle.stop();
+      await new Promise<void>((resolve) => r2.server.close(() => resolve()));
+      fs.rmSync(tmpDir1, { recursive: true, force: true });
+      fs.rmSync(tmpDir2, { recursive: true, force: true });
+    }
+  });
+});

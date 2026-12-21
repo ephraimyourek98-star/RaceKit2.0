@@ -379,3 +379,36 @@ test('normalizeGarmlinkActivityDetail extracts INTERVAL_ACTIVE work reps separat
   assert.equal(detail.intervals!.work_distance_m, 1100);
   assert.ok(detail.intervals!.work_pace_s_per_km! < 205);
 });
+
+test('normalizeGarmlinkActivityDetail demotes 50m standing rest & 30m walk stub even inside single INTERVAL_ACTIVE block', () => {
+  const detail = normalizeGarmlinkActivityDetail(
+    {
+      activity: { summary: { trainingEffectLabel: 'ANAEROBIC_CAPACITY', duration: 263.6 } },
+      details: {
+        splits: {
+          lapDTOs: [
+            { lapIndex: 1, distance: 340, duration: 54.948, averageSpeed: 6.244, averageHR: 81, maxHR: 93, averageRunCadence: 192.8 },
+            { lapIndex: 2, distance: 50, duration: 134.183, averageSpeed: 0.384, averageHR: 115, maxHR: 148, averageRunCadence: 5.9 },
+            { lapIndex: 3, distance: 260, duration: 48.233, averageSpeed: 5.438, averageHR: 166, maxHR: 188, averageRunCadence: 157.5 },
+            { lapIndex: 4, distance: 30, duration: 26.268, averageSpeed: 5.438, averageHR: 184, maxHR: 188, averageRunCadence: 122.4 },
+          ],
+        },
+        typed_splits: {
+          splits: [{ type: 'INTERVAL_ACTIVE', lapIndexes: [1, 2, 3, 4] }],
+        },
+      },
+    },
+    null,
+    '25428419342'
+  );
+  assert.equal(detail.splits[0].split_role, 'work');
+  assert.equal(detail.splits[1].split_role, 'rest');
+  assert.equal(detail.splits[2].split_role, 'work');
+  assert.equal(detail.splits[3].split_role, 'rest');
+  // Lap 4 pace must use actual 30m / 26.268s (~14:36/km), not echoed 5.438 m/s (3:03/km)
+  assert.ok(detail.splits[3].pace_s_per_km! > 800);
+  assert.ok(detail.intervals);
+  assert.equal(detail.intervals!.work_count, 2);
+  assert.equal(detail.intervals!.work_distance_m, 600);
+  assert.ok(detail.intervals!.work_pace_s_per_km! >= 168 && detail.intervals!.work_pace_s_per_km! <= 176);
+});

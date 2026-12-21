@@ -101,3 +101,28 @@ test('analyzeRun classifies track interval workouts as Track Intervals (hard) in
   assert.equal(formatTrainingEffectLabel('ANAEROBIC_CAPACITY'), 'Anaerobic Capacity');
   assert.equal(formatTrainingEffectLabel('VO2_MAX'), 'VO2 Max');
 });
+
+test('analyzeRun labels slow short track jogs as Warmup / Cooldown instead of Speed Rep / Strides', () => {
+  const warmupClip: WatchActivity = {
+    id: 'garmin-25428418753',
+    name: 'Smyrna Track Running',
+    date: '2026-12-17',
+    activity_type: 'track_running',
+    distance_m: 360,
+    duration_s: 104,
+    avg_hr: 148,
+    max_hr: 186,
+    elevation_gain_ft: 0,
+    avg_cadence: 157,
+    source: 'garmlink_mcp',
+    source_label: 'Garmlink MCP',
+  };
+  const fastRep: WatchActivity = {
+    ...warmupClip,
+    id: 'garmin-25428419982',
+    distance_m: 350,
+    duration_s: 58,
+  };
+  assert.equal(analyzeRun(warmupClip).categoryLabel, 'Warmup / Cooldown');
+  assert.equal(analyzeRun(fastRep).categoryLabel, 'Speed Rep / Strides');
+});

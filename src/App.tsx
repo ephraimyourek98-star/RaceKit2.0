@@ -19,6 +19,7 @@ import { WatchSyncView } from './components/WatchSyncView';
 import { PredictionEngine } from './lib/predictionEngine';
 import {
   getCurrentUser,
+  getSupabaseAccessToken,
   signOutUser,
   type UserProfile,
   loadUserWorkouts,
@@ -486,9 +487,13 @@ export default function App() {
     const token = garmlinkSessionRef.current;
     if (callServerDisconnect) {
       try {
+        const discHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+        const sbTok = await getSupabaseAccessToken();
+        if (sbTok) discHeaders['x-supabase-token'] = sbTok;
         await fetch('/api/garmlink/disconnect', {
           method: 'POST',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: discHeaders,
+          credentials: 'same-origin',
         });
       } catch {
         // Best-effort server disconnect
@@ -650,10 +655,14 @@ export default function App() {
     const headers: Record<string, string> = {};
     if (ownerPasscode && isOwnerUnlocked) headers['x-owner-passcode'] = ownerPasscode;
 
-    fetch('/api/garmlink/status', { headers })
+    void getSupabaseAccessToken()
+      .then((sbTok) => {
+        if (sbTok) headers['x-supabase-token'] = sbTok;
+        return fetch('/api/garmlink/status', { headers, credentials: 'same-origin' });
+      })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { connected?: boolean; tools_discovered?: string[] } | null) => {
-        if (active && data?.connected) {
+      .then((data: { connected?: boolean; has_session?: boolean; tools_discovered?: string[] } | null) => {
+        if (active && (data?.connected || data?.has_session)) {
           setGarmlink((prev) => ({
             ...prev,
             connected: true,
@@ -665,7 +674,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [ownerPasscode, isOwnerUnlocked]);
+  }, [ownerPasscode, isOwnerUnlocked, currentUser?.id]);
 
   // Fetch local bridge activities only when explicitly unlocked as owner
   useEffect(() => {
@@ -715,6 +724,8 @@ export default function App() {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers.Authorization = `Bearer ${token}`;
         if (curOwnerPasscode && curIsOwnerUnlocked) headers['x-owner-passcode'] = curOwnerPasscode;
+        const sbTok = await getSupabaseAccessToken();
+        if (sbTok) headers['x-supabase-token'] = sbTok;
 
         const res = await fetch('/api/garmlink/sync', {
           method: 'POST',
@@ -1104,9 +1115,13 @@ export default function App() {
           }
           inFlight = true;
           try {
+            const sbTok = await getSupabaseAccessToken();
+            const pollHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (sbTok) pollHeaders['x-supabase-token'] = sbTok;
             const pollRes = await fetch('/api/garmlink/oauth/poll', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: pollHeaders,
+              credentials: 'same-origin',
               body: JSON.stringify({ state: flowState, poll_token: pollToken }),
             });
             if (!pollRes.ok) return;

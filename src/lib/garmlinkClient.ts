@@ -814,6 +814,98 @@ function hasRefreshStillRunningNote(raw: unknown): boolean {
   });
 }
 
+export interface GarmlinkRefreshStatusResult {
+  connected: boolean;
+  running: boolean;
+  queued: boolean;
+  last_sync_at: string | null;
+  latest_run_phase: string | null;
+  latest_run_status: string | null;
+  latest_run_finished_at: string | null;
+}
+
+function parseGarmlinkSyncStatus(raw: unknown): GarmlinkRefreshStatusResult {
+  const unwrapped = unwrapMcpToolResult(raw);
+  if (!unwrapped || typeof unwrapped !== 'object' || Array.isArray(unwrapped)) {
+    return {
+      connected: false,
+      running: false,
+      queued: false,
+      last_sync_at: null,
+      latest_run_phase: null,
+      latest_run_status: null,
+      latest_run_finished_at: null,
+    };
+  }
+  const obj = unwrapped as Record<string, unknown>;
+  const conn =
+    obj.connection && typeof obj.connection === 'object' && !Array.isArray(obj.connection)
+      ? (obj.connection as Record<string, unknown>)
+      : {};
+  const runs = Array.isArray(obj.recent_runs) ? obj.recent_runs : [];
+  const latest =
+    runs[0] && typeof runs[0] === 'object' && !Array.isArray(runs[0])
+      ? (runs[0] as Record<string, unknown>)
+      : null;
+
+  const latestStatus = typeof latest?.status === 'string' ? latest.status.trim() : null;
+  const latestPhase = typeof latest?.phase === 'string' ? latest.phase.trim() : null;
+  const latestFinished = typeof latest?.finished_at === 'string' ? latest.finished_at : null;
+  const isRunning = Boolean(
+    latestStatus && /^(running|in_progress|pending|started)$/i.test(latestStatus)
+  );
+  const isQueued = obj.queue != null;
+  const lastSync =
+    typeof conn.last_sync_at === 'string'
+      ? conn.last_sync_at
+      : typeof conn.last_incremental_at === 'string'
+        ? conn.last_incremental_at
+        : null;
+
+  return {
+    connected: String(conn.status ?? '').toLowerCase() === 'connected',
+    running: isRunning,
+    queued: isQueued,
+    last_sync_at: lastSync,
+    latest_run_phase: latestPhase,
+    latest_run_status: latestStatus,
+    latest_run_finished_at: latestFinished,
+  };
+}
+
+/** Query `garmlink_sync_status` to check whether Garmlink's cloud sync with Garmin has finished. */
+export async function fetchGarmlinkRefreshStatus(
+  accessToken: string,
+  options: SendMcpRpcOptions = {}
+): Promise<GarmlinkRefreshStatusResult> {
+  const rpcOpts: SendMcpRpcOptions = {
+    mcpUrl: options.mcpUrl,
+    timeoutMs: options.timeoutMs ?? 12_000,
+    maxRetries: options.maxRetries ?? 0,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+  };
+  const { mcpSessionId, tools } = await openGarmlinkMcpSession(accessToken, rpcOpts);
+  try {
+    const statusTool = pickTool(tools, [/sync_status$/]);
+    if (!statusTool) {
+      return {
+        connected: tools.length > 0,
+        running: false,
+        queued: false,
+        last_sync_at: null,
+        latest_run_phase: null,
+        latest_run_status: null,
+        latest_run_finished_at: null,
+      };
+    }
+    const raw = await callGarmlinkMcpTool(accessToken, mcpSessionId, statusTool.name, {}, 5, rpcOpts);
+    return parseGarmlinkSyncStatus(raw);
+  } finally {
+    await closeGarmlinkMcpSession(accessToken, mcpSessionId, rpcOpts);
+  }
+}
+
 export interface GarmlinkLiveSyncResult {
   activities: WatchActivity[];
   prs: Effort[];
@@ -825,6 +917,7 @@ export interface GarmlinkLiveSyncResult {
   warnings: string[];
   refresh_in_progress: boolean;
   refresh_trigger_status?: string | null;
+  garmin_last_sync_at?: string | null;
   all_failed: boolean;
   synced_at: string;
 }
@@ -841,8 +934,8 @@ export interface SyncGarmlinkOptions extends SendMcpRpcOptions {
 /**
  * Full live Garmlink MCP sync orchestrator:
  * 1. Opens Streamable HTTP session (with cleanup on error) and discovers tools.
- * 2. When `triggerRefresh` is true (manual Sync watch click), non-fatally triggers
- *    `garmlink_sync_refresh` so Garmlink kicks off a fresh Garmin Connect cloud pull.
+ * 2. When `triggerRefresh` is true, checks `garmlink_sync_status` and triggers
+ *    `garmlink_sync_refresh` so Garmlink pulls the newest data directly from Garmin Connect.
  * 3. Warms up with a SINGLE read tool (priority: activities -> daily summary -> HRV -> sleep)
  *    using a 55s timeout so any cold Garmin refresh completes once.
  * 4. Fetches remaining endpoints under a shared overall deadline with bounded concurrency (default 8)
@@ -873,6 +966,7 @@ export async function syncGarmlinkLiveData(
   let endpointFailureCount = 0;
   let refreshInProgress = false;
   let refreshTriggerStatus: string | null = null;
+  let garminLastSyncAt: string | null = null;
   let authFailed: GarmlinkAuthError | null = null;
   let nextRpcId = 10;
   let reopenInFlight: Promise<string | null> | null = null;
@@ -973,8 +1067,34 @@ export async function syncGarmlinkLiveData(
   try {
     const exact = (suffix: string) => pickTool(tools, [new RegExp(`${suffix}$`)]);
 
-    // Optional on-demand Garmlink -> Garmin Connect refresh when user clicks Sync watch
-    if (options.triggerRefresh) {
+    // Check Garmlink's own sync status with Garmin Connect and trigger on-demand Garmin pull
+    const statusTool = exact('sync_status');
+    let alreadyRunningOnGarmlink = false;
+    let recentlySyncedOnGarmlink = false;
+
+    if (statusTool) {
+      try {
+        const statusRaw = await invokeWithSessionRetry(statusTool, {}, 6_000, 0);
+        const parsedStatus = parseGarmlinkSyncStatus(statusRaw);
+        garminLastSyncAt = parsedStatus.last_sync_at;
+        alreadyRunningOnGarmlink = parsedStatus.running || parsedStatus.queued;
+        if (alreadyRunningOnGarmlink) {
+          refreshInProgress = true;
+          refreshTriggerStatus = parsedStatus.running ? 'already_running' : 'queued';
+        }
+        if (garminLastSyncAt) {
+          const ageMs = Date.now() - Date.parse(garminLastSyncAt);
+          if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 2 * 60_000) {
+            recentlySyncedOnGarmlink = true;
+          }
+        }
+      } catch (err) {
+        if (err instanceof GarmlinkAuthError) throw err;
+        // Non-fatal
+      }
+    }
+
+    if (options.triggerRefresh && !alreadyRunningOnGarmlink && !recentlySyncedOnGarmlink) {
       const refreshTool = exact('sync_refresh');
       if (refreshTool) {
         try {
@@ -984,11 +1104,18 @@ export async function syncGarmlinkLiveData(
             const st = (parsed as Record<string, unknown>).status;
             if (typeof st === 'string' && st.trim()) {
               refreshTriggerStatus = st.trim();
+              if (/^(started|queued|already_running)$/i.test(refreshTriggerStatus)) {
+                refreshInProgress = true;
+              }
             }
+          }
+          // Brief head-start pause when a fresh Garmin pull just started so fast updates land
+          if (refreshTriggerStatus === 'started' && deadlineAt - Date.now() > 15_000) {
+            await delay(3_500);
           }
         } catch (err) {
           if (err instanceof GarmlinkAuthError) throw err;
-          // Non-fatal: rate-limited or transient refresh trigger should never block reading stored data
+          // Non-fatal: rate-limited or transient refresh trigger never blocks reading stored data
         }
       }
     }
@@ -1191,6 +1318,7 @@ export async function syncGarmlinkLiveData(
       warnings,
       refresh_in_progress: refreshInProgress,
       refresh_trigger_status: refreshTriggerStatus,
+      garmin_last_sync_at: garminLastSyncAt,
       all_failed: allFailed,
       synced_at: new Date().toISOString(),
     };

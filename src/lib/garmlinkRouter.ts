@@ -8,6 +8,7 @@ import {
   GarmlinkRpcError,
   callGarmlinkMcpTool,
   closeGarmlinkMcpSession,
+  fetchGarmlinkRefreshStatus,
   openGarmlinkMcpSession,
   resolveAllowedOrigin,
   syncGarmlinkLiveData,
@@ -24,6 +25,7 @@ import {
   type NormalizedActivityDetail,
   type StrengthActivitySummary,
 } from './watchData';
+import { refineActivityDetailIntervals } from './intervalDetection';
 
 export const GARMLINK_AUTH_BASE = 'https://api.garmlink.ai/api/auth/oauth2';
 export const GARMLINK_COOKIE_NAME = 'racekit_garmlink_sid';
@@ -390,7 +392,9 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         }),
       });
     } catch (err) {
-      logger.warn(`[Garmlink MCP] Could not persist account link to Supabase: ${err instanceof Error ? err.message : String(err)}`);
+      logger.warn(
+        `[Garmlink MCP] Could not persist account link to Supabase: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
   };
 
@@ -427,6 +431,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       // ignore
     }
   };
+
   const originOpts: ResolveOriginOptions = deps.originOptions ?? {
     envAppUrl: process.env.APP_URL,
     renderExternalUrl: process.env.RENDER_EXTERNAL_URL,
@@ -447,6 +452,13 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
   const inFlightSyncs = new Map<string, Promise<Awaited<ReturnType<typeof syncGarmlinkLiveData>>>>();
   const activityDetailCache = new Map<string, { detail: NormalizedActivityDetail; cachedAt: number }>();
   const ACTIVITY_DETAIL_TTL_MS = 30 * 60 * 1000;
+
+  const clearDetailCacheForScope = (scope: string) => {
+    const prefix = `v2:${scope}:`;
+    for (const key of activityDetailCache.keys()) {
+      if (key.startsWith(prefix)) activityDetailCache.delete(key);
+    }
+  };
 
   const persistSessions = () => {
     if (disableDiskPersist) return;
@@ -885,11 +897,11 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       res.send(`<!doctype html>
 <html lang="en">
   <head><meta charset="utf-8" /><title>RaceKit · Garmlink MCP</title></head>
-  <body style="font-family:system-ui,-apple-system,sans-serif;background:#0A0A0B;color:#F5F5F7;padding:40px 24px;text-align:center;">
-    <div style="max-width:420px;margin:0 auto;background:#131316;border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:28px 24px;">
+  <body style="font-family:system-ui,-apple-system,sans-serif;background:#0B0F17;color:#F8FAFC;padding:40px 24px;text-align:center;">
+    <div style="max-width:420px;margin:0 auto;background:#18202E;border:1px solid rgba(255,255,255,0.11);border-radius:16px;padding:28px 24px;">
       <h2 style="margin:0 0 10px;font-size:18px;font-weight:600;">${escapeHtml(heading)}</h2>
-      <p style="margin:0 0 20px;color:#A1A1AA;font-size:14px;line-height:1.5;">${escapeHtml(bodyText)}</p>
-      <button type="button" onclick="window.close()" style="background:#FF5A36;color:#0A0A0B;border:none;border-radius:999px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;">
+      <p style="margin:0 0 20px;color:#CBD5E1;font-size:14px;line-height:1.5;">${escapeHtml(bodyText)}</p>
+      <button type="button" onclick="window.close()" style="background:#1A9FFF;color:#0B0F17;border:none;border-radius:999px;padding:10px 20px;font-size:13px;font-weight:600;cursor:pointer;">
         Close Window &amp; Return to RaceKit
       </button>
     </div>
@@ -1170,6 +1182,42 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
     });
   });
 
+  router.get('/api/garmlink/refresh-status', async (req: Request, res: Response) => {
+    setNoStore(res);
+    const { session, accessToken, sessionKeyHash } = await resolveActiveAccessWithAccount(req, res);
+    if (!accessToken) {
+      res.status(401).json({ error: 'Not connected to Garmlink.', session_expired: true });
+      return;
+    }
+    const runStatus = async (forceRefresh: boolean) => {
+      const validToken = session
+        ? await refreshSessionIfNeeded(session, sessionKeyHash, forceRefresh)
+        : accessToken;
+      return await fetchGarmlinkRefreshStatus(validToken, { mcpUrl, fetchImpl });
+    };
+    try {
+      let st;
+      try {
+        st = await runStatus(false);
+      } catch (err) {
+        if (err instanceof GarmlinkAuthError && session?.refresh_token) {
+          st = await runStatus(true);
+        } else {
+          throw err;
+        }
+      }
+      res.json(st);
+    } catch (err) {
+      if (err instanceof GarmlinkAuthError) {
+        res.status(401).json({ error: 'Garmlink session expired.', session_expired: true });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to check Garmlink sync status.',
+      });
+    }
+  });
+
   router.post('/api/garmlink/disconnect', async (req: Request, res: Response) => {
     setNoStore(res);
     if (!verifySameOriginCsrf(req, res)) return;
@@ -1244,9 +1292,13 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         return;
       }
 
-      const triggerRefresh = Boolean(
-        req.body && typeof req.body === 'object' && (req.body as Record<string, unknown>).trigger_refresh
-      );
+      // Default to triggering Garmlink -> Garmin Connect sync unless caller explicitly passes trigger_refresh: false
+      const rawTrigger =
+        req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, unknown>).trigger_refresh
+          : undefined;
+      const triggerRefresh = rawTrigger === false ? false : true;
+
       const runLiveSync = async (forceRefresh: boolean) => {
         const validToken = session
           ? await refreshSessionIfNeeded(session, sessionKeyHash, forceRefresh)
@@ -1291,6 +1343,9 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         void saveAccountGarmlinkSession(req, session);
       }
 
+      // Clear cached activity details for this user so freshly synced splits/intervals always render
+      clearDetailCacheForScope(dedupeKey);
+
       const toolNames = syncResult.tools_discovered.map((t) => t.name);
       logger.log(
         `[Garmlink MCP] Live sync: ${syncResult.activities.length} activities, ${syncResult.gear.length} gear, ` +
@@ -1311,7 +1366,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         return;
       }
 
-      // Fetch exercise sets for the 5 most recent strength_training activities when supported
+      // Fetch exercise sets for the 5 most recent strength_training activities in parallel
       let strengthActivities: StrengthActivitySummary[] = [];
       const hasSetsTool = syncResult.tools_discovered.some(
         (t) => t.name === 'garmlink_exercise_sets_get'
@@ -1400,6 +1455,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         sync_source: 'garmlink_live',
         refresh_in_progress: syncResult.refresh_in_progress,
         refresh_trigger_status: syncResult.refresh_trigger_status ?? null,
+        garmin_last_sync_at: syncResult.garmin_last_sync_at ?? null,
         tools_discovered: toolNames,
         tools_called: syncResult.tools_called,
         warnings: syncResult.warnings,
@@ -1418,7 +1474,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
     }
   });
 
-  // On-demand full activity detail + timeseries (cached per activity_id)
+  // On-demand full activity detail + timeseries + GPX route track (cached per activity_id)
   router.get('/api/garmlink/activity/:id/detail', async (req: Request, res: Response) => {
     setNoStore(res);
     const rawId = String(req.params.id ?? '').replace(/^garmin-/, '').trim();
@@ -1433,7 +1489,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
       return;
     }
 
-    const cacheKey = `${sessionKeyHash ?? 'env'}:${rawId}`;
+    const cacheKey = `v2:${sessionKeyHash ?? 'env'}:${rawId}`;
     const cached = activityDetailCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < ACTIVITY_DETAIL_TTL_MS) {
       res.json({ ...cached.detail, cached: true });
@@ -1529,7 +1585,10 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
           throw new Error(reason);
         }
 
-        const detail = normalizeGarmlinkActivityDetail(actRaw, tsRaw, rawId);
+        const detail = refineActivityDetailIntervals(
+          actRaw,
+          normalizeGarmlinkActivityDetail(actRaw, tsRaw, rawId)
+        );
 
         if (gpxRes.status === 'fulfilled' && gpxRes.value !== null) {
           const downloadUrl = extractGpxDownloadUrl(gpxRes.value);

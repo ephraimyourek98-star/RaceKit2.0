@@ -21,6 +21,7 @@ import {
   formatTrainingEffectLabel,
   isTrackWorkoutActivity,
 } from '../lib/runAnalysis';
+import { refineActivityDetailIntervals } from '../lib/intervalDetection';
 import type { NormalizedActivityDetail } from '../lib/watchData';
 import type { HealthSnapshot, TrainingZones, WatchActivity } from '../lib/types';
 import { ActivityRouteMap, ActivityTelemetryCharts } from './TelemetryCharts';
@@ -187,7 +188,7 @@ export function RunDetailDrawer({
         return data;
       })
       .then((data) => {
-        setDetail(data);
+        setDetail(refineActivityDetailIntervals(null, data));
         setDetailLoading(false);
       })
       .catch((err) => {
@@ -237,7 +238,7 @@ export function RunDetailDrawer({
     health,
     zones,
     allActivities,
-    intervals,
+    intervals: detail ? intervals : undefined,
     teLabel: ds?.te_label,
   });
 
@@ -358,9 +359,9 @@ export function RunDetailDrawer({
   }
 
   const workPacePrimary =
-    intervals && intervals.work_pace_s_per_mi
+    hasIntervalSplits && intervals?.work_pace_s_per_mi
       ? fmtPaceMi(intervals.work_pace_s_per_mi)
-      : intervals && intervals.work_pace_s_per_km
+      : hasIntervalSplits && intervals?.work_pace_s_per_km
         ? fmtPaceMi(intervals.work_pace_s_per_km * 1.609344)
         : null;
 
@@ -555,7 +556,7 @@ export function RunDetailDrawer({
               avgHr: activity.avg_hr,
               maxHr: activity.max_hr,
               trainingEffectLabel: formattedTeLabel !== '—' ? formattedTeLabel : null,
-              workReps: intervals ? intervals.work_count : null,
+              workReps: hasIntervalSplits && intervals ? intervals.work_count : null,
               splits: repLines,
             },
             health,
@@ -684,7 +685,7 @@ export function RunDetailDrawer({
                   ? formatTrackMeters(activity.distance_m)
                   : `${debrief.distMi.toFixed(2)} mi`}
               </div>
-              {intervals && (
+              {hasIntervalSplits && intervals && (
                 <div className="mt-0.5 text-[11px] tabular-nums text-[#CBD5E1]">
                   {isTrack
                     ? formatTrackMeters(intervals.work_distance_m)
@@ -717,7 +718,7 @@ export function RunDetailDrawer({
               <div className="mt-1 text-2xl font-semibold leading-tight tabular-nums text-[#F8FAFC] whitespace-nowrap">
                 {formatTime(ds?.duration_s ?? activity.duration_s)}
               </div>
-              {intervals && (
+              {hasIntervalSplits && intervals && (
                 <div className="mt-0.5 text-[11px] tabular-nums text-[#94A3B8]">
                   {fmtDurShort(intervals.work_duration_s)} work · {fmtDurShort(intervals.rest_duration_s)} rest
                 </div>
@@ -812,9 +813,10 @@ export function RunDetailDrawer({
                   <tbody className="divide-y divide-white/[0.08]">
                     {visibleSplits.map((s, rowIdx) => {
                       const isRestRow =
-                        s.split_role === 'recovery' ||
-                        s.split_role === 'rest' ||
-                        s.split_role === 'cooldown';
+                        hasIntervalSplits &&
+                        (s.split_role === 'recovery' ||
+                          s.split_role === 'rest' ||
+                          s.split_role === 'cooldown');
                       const distText = isTrack
                         ? formatTrackMeters(s.distance_m)
                         : `${s.distance_mi.toFixed(2)} mi`;

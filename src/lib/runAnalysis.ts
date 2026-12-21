@@ -70,6 +70,7 @@ export interface RunDebrief {
 const TRAINING_EFFECT_LABELS: Record<string, string> = {
   ANAEROBIC_CAPACITY: 'Anaerobic Capacity',
   VO2_MAX: 'VO2 Max',
+  VO2MAX: 'VO2 Max',
   LACTATE_THRESHOLD: 'Lactate Threshold',
   TEMPO: 'Tempo',
   AEROBIC_BASE: 'Aerobic Base',
@@ -169,6 +170,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   const zones = ctx.zones ?? null;
   const all = ctx.allActivities ?? [];
   const intervals = ctx.intervals && ctx.intervals.work_count >= 2 ? ctx.intervals : null;
+  const hasLoadedDetail = ctx.intervals !== undefined;
 
   const distM = Math.max(0, activity.distance_m);
   const distMi = distM / 1609.344;
@@ -215,17 +217,20 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   const isHighHr = pctMaxHr != null && pctMaxHr >= 88;
   const isVeryHighHr = pctMaxHr != null && pctMaxHr >= 92;
   const hasHighPeakHr = activity.max_hr != null && activity.max_hr >= maxHrRef - 18;
-  const hasAnaerobicTe =
-    (activity.anaerobic_te != null && activity.anaerobic_te >= 2.2) ||
-    /ANAEROBIC|SPEED|SPRINT|VO2/i.test(String(ctx.teLabel ?? ''));
+  const hasAnaerobicTrackTe =
+    (activity.anaerobic_te != null && activity.anaerobic_te >= 2.5) ||
+    /ANAEROBIC|SPEED|SPRINT/i.test(String(ctx.teLabel ?? ''));
 
+  // Non-track road/XC runs are ONLY intervals when actual interval splits are confirmed.
+  // Track runs may infer Track Intervals from summary HR/TE before split details load.
   const isTrackIntervals =
     Boolean(intervals) ||
-    (!isVeryShort &&
-      (hasAnaerobicTe ||
-        (isTrack &&
-          ((activity.avg_hr != null && activity.avg_hr >= 158) ||
-            (hasHighPeakHr && distMi >= 1.5 && durS >= 600)))));
+    (!hasLoadedDetail &&
+      isTrack &&
+      !isVeryShort &&
+      (hasAnaerobicTrackTe ||
+        (activity.avg_hr != null && activity.avg_hr >= 158) ||
+        (hasHighPeakHr && distMi >= 1.5 && durS >= 600)));
 
   const isLowCadenceWalk =
     !isTrackIntervals &&

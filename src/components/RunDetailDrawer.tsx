@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -203,25 +204,27 @@ export function RunDetailDrawer({
   );
 
   if (splits.length > 0) {
-    const fullMiles = splits.filter(
-      (s) => s.distance_mi >= 0.85 && s.distance_mi <= 1.15 && s.pace_s_per_mi != null && Number.isFinite(s.pace_s_per_mi)
+    // Only compare full splits (>= 0.8 mi / 1280m) so stub end splits (e.g. 0.02 mi) never skew fade checks
+    const fullSplits = splits.filter(
+      (s) =>
+        (s.distance_mi >= 0.8 || s.distance_m >= 1280) &&
+        s.pace_s_per_mi != null &&
+        Number.isFinite(s.pace_s_per_mi)
     );
-    const usable = fullMiles.length >= 2
-      ? fullMiles
-      : splits.filter((s) => s.pace_s_per_mi != null && Number.isFinite(s.pace_s_per_mi));
-    if (usable.length >= 2) {
-      let fastest = usable[0];
-      let slowest = usable[0];
-      for (const s of usable) {
+    if (fullSplits.length >= 2) {
+      let fastest = fullSplits[0];
+      let slowest = fullSplits[0];
+      for (const s of fullSplits) {
         if (s.pace_s_per_mi! < fastest.pace_s_per_mi!) fastest = s;
         if (s.pace_s_per_mi! > slowest.pace_s_per_mi!) slowest = s;
       }
       const spreadS = Math.round(slowest.pace_s_per_mi! - fastest.pace_s_per_mi!);
-      const half = Math.floor(usable.length / 2);
-      const firstAvg = usable.slice(0, half).reduce((a, s) => a + s.pace_s_per_mi!, 0) / half;
-      const secondAvg = usable.slice(half).reduce((a, s) => a + s.pace_s_per_mi!, 0) / (usable.length - half);
+      const half = Math.floor(fullSplits.length / 2);
+      const firstAvg = fullSplits.slice(0, half).reduce((a, s) => a + s.pace_s_per_mi!, 0) / half;
+      const secondAvg =
+        fullSplits.slice(half).reduce((a, s) => a + s.pace_s_per_mi!, 0) / (fullSplits.length - half);
       const deltaS = secondAvg - firstAvg;
-      const avgPaceS = usable.reduce((a, s) => a + s.pace_s_per_mi!, 0) / usable.length;
+      const avgPaceS = fullSplits.reduce((a, s) => a + s.pace_s_per_mi!, 0) / fullSplits.length;
 
       if (spreadS <= 10) {
         displayWell.unshift({
@@ -255,7 +258,9 @@ export function RunDetailDrawer({
     }
   }
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
       className="fixed inset-0 z-50"
       role="dialog"
@@ -733,6 +738,7 @@ export function RunDetailDrawer({
           </button>
         </div>
       </aside>
-    </div>
+    </div>,
+    document.body
   );
 }

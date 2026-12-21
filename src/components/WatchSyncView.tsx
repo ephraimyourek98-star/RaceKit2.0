@@ -11,7 +11,6 @@ import {
   Moon,
   RefreshCw,
   Search,
-  Upload,
   Watch,
 } from 'lucide-react';
 import { MetricInfoPopover } from './MetricInfoPopover';
@@ -24,7 +23,7 @@ import {
 import { RunDetailDrawer } from './RunDetailDrawer';
 import { formatTime } from '../lib/predictionEngine';
 import { analyzeRun } from '../lib/runAnalysis';
-import { isRunningActivityType, parseWatchActivityFile } from '../lib/watchData';
+import { isRunningActivityType } from '../lib/watchData';
 import type { GarmlinkGearItem, GarmlinkHistoryDay } from '../lib/watchData';
 import type {
   Effort,
@@ -528,7 +527,6 @@ export function WatchSyncView({
   onAskCoach,
   onNotify,
 }: WatchSyncViewProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [subTab, setSubTab] = useState<SubTab>('today');
   const [unitSystem, setUnitSystem] = useState<UnitSystem>('us');
@@ -739,29 +737,6 @@ export function WatchSyncView({
     healthHistory.length === 0 || !activeRecord || activeRecord.date === healthHistory[0]?.date;
   const liveSpo2 = health?.spo2_avg_sleep ?? health?.spo2_avg ?? null;
   const sleepSpo2 = activeRecord?.spo2_avg ?? (isLatestRecord ? liveSpo2 : null);
-
-  const processFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const imported = parseWatchActivityFile(text, file.name);
-      onImportActivity(imported);
-      onNotify(
-        `Imported "${imported.name}" (${(imported.distance_m / 1609.344).toFixed(2)} mi)`,
-        'success'
-      );
-      setSelectedRun(imported);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not read that activity file', 'error');
-    }
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      await processFile(file);
-      e.target.value = '';
-    }
-  };
 
   const formatDist = (distM: number) =>
     unitSystem === 'metric' ? `${(distM / 1000).toFixed(2)} km` : `${(distM / 1609.344).toFixed(2)} mi`;
@@ -1119,15 +1094,6 @@ export function WatchSyncView({
 
   return (
     <div className="rk-rise-in space-y-8">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".gpx,.tcx,.json"
-        onChange={handleFileChange}
-        className="hidden"
-        aria-label="Import watch activity file"
-      />
-
       {/* Header */}
       <header className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
         <div className="max-w-2xl">
@@ -1195,15 +1161,6 @@ export function WatchSyncView({
               km
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="rk-focus inline-flex items-center gap-2 rounded-lg border border-hairline bg-surface px-4 py-2 text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98]"
-          >
-            <Upload className="h-4 w-4 text-ink-secondary" strokeWidth={1.5} />
-            <span>Import GPX / TCX</span>
-          </button>
 
           {!garmlink.connected && (
             <button
@@ -1355,14 +1312,6 @@ export function WatchSyncView({
                   <span>Explore sample data</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="rk-focus inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-surface-raised hover:text-ink active:scale-[0.98]"
-              >
-                <Upload className="h-4 w-4" strokeWidth={1.5} />
-                <span>Upload file</span>
-              </button>
             </div>
           </div>
         </section>

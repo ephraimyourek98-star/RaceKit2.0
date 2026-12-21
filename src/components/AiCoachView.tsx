@@ -7,6 +7,7 @@ import {
   RotateCw,
   Send,
 } from 'lucide-react';
+import type { PredictorRacePrediction } from '../lib/predictionEngine';
 import type {
   CoachMessage,
   Effort,
@@ -25,6 +26,7 @@ interface AiCoachViewProps {
   health: HealthSnapshot | null;
   fitness?: FitnessMetrics;
   zones?: TrainingZones;
+  predictions?: PredictorRacePrediction[];
   efforts?: Effort[];
   draft: string;
   onChangeDraft: (text: string) => void;
@@ -57,6 +59,7 @@ export function AiCoachView({
   health,
   fitness,
   zones,
+  predictions = [],
   efforts = [],
   draft,
   onChangeDraft,
@@ -117,13 +120,34 @@ export function AiCoachView({
     sendDraft();
   };
 
+  const fmtSplitMmSs = (sec: number): string => {
+    const s = Math.round(Math.max(1, sec));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const marathonPred = predictions.find((p) => p.distance_label === 'Marathon');
+  const tenKPred = predictions.find((p) => p.distance_label === '10K');
+  const milePred = predictions.find((p) => p.distance_label === 'Mile');
+  const rep400Label =
+    milePred && milePred.time_s > 0
+      ? fmtSplitMmSs(Math.max(40, milePred.time_s / 4 - 4))
+      : zones?.rep_400m ?? '—';
+
   const zoneRows = zones
     ? [
         { label: 'Easy Z2', dot: 'bg-[#4cc38a]', value: zones.easy.label },
-        { label: 'Marathon', dot: 'bg-[#85858b]', value: zones.marathon.label },
+        marathonPred?.isTheoretical
+          ? {
+              label: '10K / Tempo',
+              dot: 'bg-[#85858b]',
+              value:
+                tenKPred && tenKPred.pace_per_mile_s > 0
+                  ? `${tenKPred.pace_per_mile}/mi`
+                  : zones.threshold.label,
+            }
+          : { label: 'Marathon', dot: 'bg-[#85858b]', value: zones.marathon.label },
         { label: 'Threshold', dot: 'bg-[#7c93c3]', value: zones.threshold.label },
         { label: 'Interval', dot: 'bg-[#d99b38]', value: zones.interval.label },
-        { label: 'Rep 400m', dot: 'bg-[#FF5A36]', value: zones.rep_400m },
+        { label: 'Rep 400m', dot: 'bg-[#FF5A36]', value: rep400Label },
       ]
     : [];
 

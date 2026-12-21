@@ -259,7 +259,7 @@ test('buildStrengthPrompt rotates splits, enforces freshness vs last Garmin lift
   assert.deepEqual(parsedUser.exclude_exercises, ['Goblet Squat', 'Dumbbell RDL']);
   assert.ok(Array.isArray(parsedUser.strength_history_load_calibration_only));
 
-  // Hard track day overrides rotation to Upper, Arms & Core
+  // Hard track day right after Upper rotates to Core & Athletic Mobility (never repeats Upper back-to-back)
   const hardDayRotation = buildStrengthPrompt({
     equipment: ['Dumbbells', 'Bench'],
     strengthHistory: [],
@@ -268,7 +268,35 @@ test('buildStrengthPrompt rotates splits, enforces freshness vs last Garmin lift
     readiness: { score: 65, acwr_ratio: 1.15 },
     focusMode: 'auto',
   });
-  assert.equal(hardDayRotation.recommendedSplit, 'Upper Body, Arms & Core');
+  assert.equal(hardDayRotation.recommendedSplit, 'Core & Athletic Mobility');
+
+  // Low readiness after Upper Body rotates to Low-Impact Legs, Glute & Calf Power + Mobility (not Upper again)
+  const lowReadinessRotation = buildStrengthPrompt({
+    equipment: ['Dumbbells', 'Bodyweight'],
+    strengthHistory: [],
+    recentSessions: [{ date: '2026-12-19', name: 'Upper Lift', exercises: upperExercises }],
+    todayRun: { distance_mi: 4, intensity: 'easy' },
+    readiness: { score: 42, acwr_ratio: 1.05 },
+    weeklySplitCounts: { upper: 2, legs: 0, core: 0 },
+    focusMode: 'auto',
+  });
+  assert.equal(lowReadinessRotation.recommendedSplit, 'Low-Impact Legs, Glute & Calf Power + Mobility');
+
+  // Regenerate in Auto rotates away from lastDisplayedSplit toward under-represented weekly split
+  const regenRotation = buildStrengthPrompt({
+    equipment: ['Dumbbells', 'Bodyweight'],
+    strengthHistory: [],
+    recentSessions: [],
+    todayRun: { distance_mi: 4, intensity: 'easy' },
+    readiness: { score: 80, acwr_ratio: 1.0 },
+    weeklySplitCounts: { upper: 2, legs: 2, core: 0 },
+    lastDisplayedSplit: 'upper',
+    focusMode: 'auto',
+  });
+  assert.equal(regenRotation.recommendedSplit, 'Core & Athletic Mobility');
+  const regenUser = JSON.parse(regenRotation.userPrompt) as Record<string, unknown>;
+  assert.deepEqual(regenUser.weekly_split_counts, { upper: 2, legs: 2, core: 0 });
+  assert.equal(regenUser.last_displayed_split, 'upper');
 
   // Explicit focus pill overrides auto rotation
   const quickMode = buildStrengthPrompt({

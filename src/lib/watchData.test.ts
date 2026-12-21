@@ -11,6 +11,7 @@ import {
   isUnknownGearLabel,
   normalizeGarmlinkActivities,
   normalizeGarmlinkActivityDetail,
+  normalizeGarminExtras,
   normalizeGarmlinkGear,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
@@ -323,4 +324,23 @@ test('computeGearRemainingMiles, isUnknownGearLabel, and normalizeGarmlinkGear h
   assert.equal(detail.timeseries[1].cadence, 178);
   assert.equal(detail.timeseries[0].power_w, 295);
   assert.equal(detail.timeseries[1].power_w, 310);
+});
+
+test('normalizeGarminExtras skips hollow UTC-next-day intensity_minutes row to extract weekly vigorous and total', () => {
+  const extras = normalizeGarminExtras(
+    {
+      intensityRaw: [
+        { day: '2026-12-21', week_goal: 150 },
+        { day: '2026-12-20', weekly_vigorous: 155, weekly_total: 486, week_goal: 150 },
+        { day: '2026-12-19', weekly_vigorous: 110, weekly_total: 390, week_goal: 150 },
+      ],
+    },
+    '2026-12-20'
+  );
+  assert.equal(
+    (extras as typeof extras & { intensity_weekly_vigorous?: number }).intensity_weekly_vigorous,
+    155
+  );
+  assert.equal(extras.intensity_weekly_total, 486);
+  assert.equal(extras.intensity_week_goal, 150);
 });

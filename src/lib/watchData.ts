@@ -2380,10 +2380,32 @@ export function normalizeGarminExtras(
     pickNum(floorNow, ['ascended', 'floors_ascended', 'floors', 'floorsAscended'], 1);
   if (floors !== null) out.floors = r0(floors);
 
-  const imTotal = pickNum(imRows, ['weekly_total', 'weeklyTotal'], 1);
-  const imGoal = pickNum(imRows, ['week_goal', 'weekGoal'], 1) ?? pickNum(dayNow, ['intensity_minutes_goal'], 1);
+  // Skip hollow UTC-next-day rows that only carry week_goal and no numeric vigorous/total minutes
+  const imDataRow =
+    imRows.find((r) => pickNum([r], ['weekly_vigorous', 'weeklyVigorous'], 1) !== null) ??
+    imRows.find(
+      (r) => pickNum([r], ['vigorous_min', 'vigorousMin', 'weekly_total', 'weeklyTotal'], 1) !== null
+    ) ??
+    null;
+  const imVigorous = imDataRow
+    ? pickNum([imDataRow], ['weekly_vigorous', 'weeklyVigorous', 'vigorous_min', 'vigorousMin'], 1)
+    : null;
+  const imTotal = imDataRow
+    ? pickNum([imDataRow], ['weekly_total', 'weeklyTotal'], 1)
+    : pickNum(imRows, ['weekly_total', 'weeklyTotal'], imRows.length);
+  const imGoal =
+    (imDataRow ? pickNum([imDataRow], ['week_goal', 'weekGoal'], 1) : null) ??
+    pickNum(imRows, ['week_goal', 'weekGoal'], imRows.length) ??
+    pickNum(dayNow, ['intensity_minutes_goal'], 1);
   if (imTotal !== null) out.intensity_weekly_total = r0(imTotal);
   if (imGoal !== null) out.intensity_week_goal = r0(imGoal);
+  if (imVigorous !== null) {
+    const roundedVig = r0(imVigorous);
+    if (roundedVig !== null) {
+      (out as HealthSnapshot & { intensity_weekly_vigorous?: number }).intensity_weekly_vigorous =
+        roundedVig;
+    }
+  }
 
   // Sleep stage minutes (Garmlink compact nightly object) — only fills real measured nights for snapshotDate
   const sleepNow = matchDate(sleepRows);

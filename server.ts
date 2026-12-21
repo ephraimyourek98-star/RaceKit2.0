@@ -2212,9 +2212,44 @@ app.post('/api/ai/coach', async (req: Request, res: Response) => {
         : (verifiedHealth.sleep_hours ? Math.round(verifiedHealth.sleep_hours * 60) : 306);
       sleepHoursStr = `${Math.floor(sleepTotalMin / 60)}h ${(sleepTotalMin % 60).toString().padStart(2, '0')}m (${sleepTotalMin} min)`;
 
-      completedRunsSummary = verifiedActivities.slice(0, 15).map((a: any) =>
-        `- Date: ${a.date} | Activity: "${a.name}" | Distance: ${a.distance_miles ?? (a.distance_m / 1609.344).toFixed(2)} mi (${a.distance_m}m) | Duration: ${a.duration_fmt ?? `${Math.floor(a.duration_s / 60)}:${(a.duration_s % 60).toString().padStart(2, '0')}`} | Avg Pace: ${a.pace_fmt ?? '—'} | Avg HR: ${a.avg_hr ?? '—'} bpm (Max HR: ${a.max_hr ?? '—'} bpm) | Cadence: ${a.avg_cadence ?? '—'} spm | Aerobic TE: ${a.aerobic_te ?? '—'}`
-      ).join('\n');
+      const fmtCoachDur = (sec: number): string => {
+        const s = Math.round(Math.max(0, sec));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        return h > 0
+          ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+          : `${m}:${String(r).padStart(2, '0')}`;
+      };
+      completedRunsSummary = verifiedActivities
+        .slice(0, 15)
+        .map((a: any) => {
+          const distM = Number(a.distance_m ?? 0);
+          const durS = Number(a.duration_s ?? 0);
+          const distMi =
+            distM > 0 ? distM / 1609.344 : Number(a.distance_miles ?? 0);
+          const distFmt =
+            typeof a.distanceFormatted === 'string'
+              ? a.distanceFormatted
+              : distMi > 0
+                ? `${distMi.toFixed(2)} mi`
+                : '—';
+          const durFmt =
+            typeof a.durationFormatted === 'string'
+              ? a.durationFormatted
+              : durS > 0
+                ? fmtCoachDur(durS)
+                : a.duration_fmt ?? '—';
+          const paceS = distMi > 0 && durS > 0 ? durS / distMi : 0;
+          const paceFmt =
+            typeof a.avgPaceFormatted === 'string'
+              ? a.avgPaceFormatted
+              : paceS > 0
+                ? `${fmtCoachDur(paceS)}/mi`
+                : a.pace_fmt ?? '—';
+          return `- Date: ${a.date} | Activity: "${a.name}" | distanceFormatted: "${distFmt}" | durationFormatted: "${durFmt}" | avgPaceFormatted: "${paceFmt}" | avgHr: ${a.avg_hr ?? a.avgHr ?? '—'} bpm | maxHr: ${a.max_hr ?? a.maxHr ?? '—'} bpm | cadence: ${a.avg_cadence ?? a.cadence ?? '—'} spm`;
+        })
+        .join('\n');
 
       prSummary = verifiedPrs.map((p: any) =>
         `- ${p.label}: ${Math.floor(p.time_s / 60)}:${(p.time_s % 60).toFixed(1).padStart(4, '0')} (${p.date})`
@@ -2245,6 +2280,47 @@ app.post('/api/ai/coach', async (req: Request, res: Response) => {
     delete sanitizedContext.training_plan;
     if (!hasVerifiedFutureRace) {
       delete sanitizedContext.target_race;
+    }
+    if (Array.isArray(sanitizedContext.recent_activities)) {
+      const fmtDur = (sec: number): string => {
+        const s = Math.round(Math.max(0, sec));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        return h > 0
+          ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+          : `${m}:${String(r).padStart(2, '0')}`;
+      };
+      sanitizedContext.recent_activities = (sanitizedContext.recent_activities as Array<Record<string, unknown>>)
+        .slice(0, 12)
+        .map((a) => {
+          if (typeof a.distanceFormatted === 'string' && typeof a.durationFormatted === 'string' && typeof a.avgPaceFormatted === 'string') {
+            return {
+              date: a.date,
+              name: a.name,
+              distanceFormatted: a.distanceFormatted,
+              durationFormatted: a.durationFormatted,
+              avgPaceFormatted: a.avgPaceFormatted,
+              avgHr: a.avgHr ?? a.avg_hr ?? null,
+              maxHr: a.maxHr ?? a.max_hr ?? null,
+              cadence: a.cadence ?? a.avg_cadence ?? null,
+            };
+          }
+          const distM = Number(a.distance_m ?? 0);
+          const durS = Number(a.duration_s ?? 0);
+          const distMi = distM > 0 ? distM / 1609.344 : Number(a.distance_miles ?? 0);
+          const paceS = distMi > 0 && durS > 0 ? durS / distMi : 0;
+          return {
+            date: a.date,
+            name: a.name,
+            distanceFormatted: distMi > 0 ? `${distMi.toFixed(2)} mi` : '—',
+            durationFormatted: durS > 0 ? fmtDur(durS) : '—',
+            avgPaceFormatted: paceS > 0 ? `${fmtDur(paceS)}/mi` : '—',
+            avgHr: a.avg_hr ?? a.avgHr ?? null,
+            maxHr: a.max_hr ?? a.maxHr ?? null,
+            cadence: a.avg_cadence ?? a.cadence ?? null,
+          };
+        });
     }
 
     // Check for casual greeting
@@ -2294,7 +2370,8 @@ ${
 3. UPCOMING RACES: ONLY reference an upcoming race if it appears above as a verified future Garmlink event or was explicitly stated by the user in this conversation. NEVER invent race names, dates, or days of the week.
 4. NO LEGACY PLAN EDITS: There is no weekly running plan editor in RaceKit. Never claim to edit, update, or lock workouts into tomorrow's plan or a training schedule. Give practical workout and pacing advice directly in chat.
 5. Keep coaching advice sharp, practical, and conversational with exact pace ranges from their synced pace zones and PRs.
-6. ADAPTIVE RECOVERY GUIDANCE (ATHLETE WANTS TO RUN):
+6. EXACT RUN STATS (NO MENTAL MATH): NEVER compute pace or duration by mental math—always quote distanceFormatted, durationFormatted, and avgPaceFormatted verbatim from the run data.
+7. ADAPTIVE RECOVERY GUIDANCE (ATHLETE WANTS TO RUN):
 - NEVER tell the athlete they "cannot run" or forbid them from running if they want to run today.
 - When the athlete's Overnight HRV is below baseline or their 7-day average (or recovery markers are subdued):
   * If the athlete wants to run, GREEN LIGHT THEM for an easy aerobic recovery run or gentle shakeout (e.g. 2.5–4.0 miles at strictly conversational Easy Zone 2 pace, HR cap < 140–145 bpm).
@@ -2546,6 +2623,12 @@ export interface RecentStrengthSessionInput {
   exercises?: string[];
 }
 
+export interface WeeklySplitCounts {
+  upper: number;
+  legs: number;
+  core: number;
+}
+
 export interface BuildStrengthPromptInput {
   equipment: string[];
   equipmentNotes?: string;
@@ -2556,6 +2639,8 @@ export interface BuildStrengthPromptInput {
   readiness?: Record<string, unknown> | null;
   focusMode?: StrengthFocusMode;
   excludeExercises?: string[];
+  weeklySplitCounts?: WeeklySplitCounts | null;
+  lastDisplayedSplit?: 'upper' | 'lower' | 'legs' | 'core' | null;
 }
 
 const UPPER_MUSCLE_RE =
@@ -2643,6 +2728,70 @@ export function buildStrengthPrompt(input: BuildStrengthPromptInput): {
   let focusDirective: string;
   let exerciseCountRule = 'Include 5-6 exercises (~20-30 min).';
 
+  const excludeList = Array.from(
+    new Set((input.excludeExercises ?? []).map((x) => x.trim()).filter(Boolean))
+  ).slice(0, 20);
+  const normSplit = (s: string | null | undefined): 'upper' | 'legs' | 'core' | null => {
+    if (!s) return null;
+    if (s === 'upper') return 'upper';
+    if (s === 'lower' || s === 'legs') return 'legs';
+    if (s === 'core') return 'core';
+    return null;
+  };
+  const prevSplit = normSplit(lastSessionBias);
+  const lastDispSplit = normSplit(input.lastDisplayedSplit ?? null);
+  const counts: WeeklySplitCounts = {
+    upper: Math.max(0, Math.round(Number(input.weeklySplitCounts?.upper ?? 0)) || 0),
+    legs: Math.max(0, Math.round(Number(input.weeklySplitCounts?.legs ?? 0)) || 0),
+    core: Math.max(0, Math.round(Number(input.weeklySplitCounts?.core ?? 0)) || 0),
+  };
+  const targets = { legs: 2, upper: 2, core: 1.5 };
+  const intensityStr = String(input.todayRun?.intensity ?? '').trim();
+  const distMi = Number(input.todayRun?.distance_mi ?? 0);
+  const acwr = Number(input.readiness?.acwr_ratio);
+  const readinessScore =
+    input.readiness?.score == null ? null : Number(input.readiness.score);
+  const lowReadiness =
+    readinessScore !== null && Number.isFinite(readinessScore) && readinessScore < 50;
+  const hardTrackOrLong =
+    /hard|tempo|threshold|interval|track|race|speed|vo2|anaerobic|high/i.test(intensityStr) ||
+    (Number.isFinite(distMi) && distMi >= 8) ||
+    (Number.isFinite(acwr) && acwr >= 1.3);
+
+  const pickAutoSplit = (): { split: 'upper' | 'legs' | 'core'; lowImpact: boolean } => {
+    const order: Array<'legs' | 'upper' | 'core'> = ['legs', 'upper', 'core'];
+    const deficit = (k: 'legs' | 'upper' | 'core') => targets[k] - counts[k];
+    const hasUnderRepresented = (avoid: 'legs' | 'upper' | 'core') =>
+      order.some((k) => k !== avoid && deficit(k) > 0);
+
+    // Filter out consecutive repeats of previous session split and prefer changing on Regenerate
+    let pool = order.filter((k) => k !== prevSplit);
+    if (lastDispSplit && pool.some((k) => k !== lastDispSplit && hasUnderRepresented(lastDispSplit))) {
+      pool = pool.filter((k) => k !== lastDispSplit);
+    } else if (lastDispSplit && pool.length > 1) {
+      pool = pool.filter((k) => k !== lastDispSplit);
+    }
+    if (pool.length === 0) pool = order;
+
+    if (lowReadiness && prevSplit === 'upper') {
+      // On low readiness after upper body, rotate to low-impact Legs/Glute/Calf power + mobility or Core
+      if (pool.includes('legs') && counts.legs <= counts.core && counts.legs < 2) {
+        return { split: 'legs', lowImpact: true };
+      }
+      if (pool.includes('core')) return { split: 'core', lowImpact: true };
+      return { split: pool[0], lowImpact: true };
+    }
+
+    if (hardTrackOrLong) {
+      if (pool.includes('upper') && prevSplit !== 'upper') return { split: 'upper', lowImpact: false };
+      if (pool.includes('core')) return { split: 'core', lowImpact: true };
+      return { split: pool[0], lowImpact: true };
+    }
+
+    pool.sort((a, b) => deficit(b) - deficit(a));
+    return { split: pool[0], lowImpact: lowReadiness };
+  };
+
   if (focusMode === 'upper_arms') {
     recommendedSplit = 'Upper Body & Arms + Core';
     focusDirective =
@@ -2656,35 +2805,34 @@ export function buildStrengthPrompt(input: BuildStrengthPromptInput): {
     focusDirective =
       'SELECTED FOCUS (Core + Mobility): Prioritize anti-rotation/anti-extension core stability, hip/ankle mobility, glute activation, and posture work using saved equipment + bodyweight.';
   } else if (focusMode === 'quick_15m') {
-    recommendedSplit = hardDay
+    recommendedSplit = hardDay && prevSplit !== 'upper'
       ? 'Express Upper, Arms & Core (15 min)'
-      : lastSessionBias === 'upper'
+      : prevSplit === 'upper'
         ? 'Express Legs & Core (15 min)'
         : 'Express Upper & Core (15 min)';
     focusDirective =
       'SELECTED FOCUS (15 min Quick): Crisp 12-15 minute express session with 3-4 high-value exercises, short transitions, rotating away from the last Garmin lift.';
     exerciseCountRule = 'Include 3-4 exercises (~12-15 min).';
-  } else if (hardDay) {
-    recommendedSplit = 'Upper Body, Arms & Core';
-    focusDirective =
-      'AUTO ROTATION: Today is a hard/high-load running day (or elevated ACWR / lower readiness). Rotate to Upper Body, Arms & Core with fresh exercises (e.g., lateral raises, curls, floor/incline press, overhead triceps, hollow holds, side planks, pallof/band work — only using saved equipment). Skip heavy lower-body loading.';
-  } else if (lastSessionBias === 'upper') {
-    recommendedSplit = 'Legs & Speed + Core';
-    focusDirective =
-      'AUTO ROTATION: The most recent Garmin lift targeted upper body and legs are not wrecked today. Rotate to Legs & Runner Power + Core (single-leg strength, glutes, hamstrings, calves, hip stability like Bulgarian split squats, RDLs, goblet squats, calf raises, step-ups — only using saved equipment).';
-  } else if (lastSessionBias === 'lower') {
-    recommendedSplit = 'Upper Body & Arms + Core';
-    focusDirective =
-      'AUTO ROTATION: The most recent Garmin lift targeted lower body. Rotate to Upper Body & Arms + Core (shoulders, back, chest, biceps, triceps, posture — only using saved equipment).';
   } else {
-    recommendedSplit = 'Upper Body & Arms + Core';
-    focusDirective =
-      'AUTO ROTATION: Balance speed and athletic aesthetics with a fresh session targeting Upper Body & Arms + Core, rotating away from recently trained movements.';
+    const picked = pickAutoSplit();
+    if (picked.split === 'legs' && picked.lowImpact) {
+      recommendedSplit = 'Low-Impact Legs, Glute & Calf Power + Mobility';
+      focusDirective =
+        'AUTO ROTATION (Balanced Weekly Split): Readiness is subdued and upper body was trained recently — do NOT repeat upper body. Target low-impact Legs, Glute & Calf power + mobility (e.g., glute bridges, single-leg calf raises, isometric split-squat holds, clamshells, slow eccentric RDLs, ankle/hip mobility — controlled tempo, no plyometrics).';
+    } else if (picked.split === 'legs') {
+      recommendedSplit = 'Legs & Speed + Core';
+      focusDirective =
+        'AUTO ROTATION (Balanced Weekly Split): Aiming for ~2 Legs, ~2 Upper, ~1-2 Core/Mobility per week. Rotate to Legs & Runner Power + Core (single-leg strength, glutes, hamstrings, calves, hip stability — only using saved equipment).';
+    } else if (picked.split === 'core') {
+      recommendedSplit = 'Core & Athletic Mobility';
+      focusDirective =
+        'AUTO ROTATION (Balanced Weekly Split): Avoid repeating the previous split back-to-back or overloading fatigued legs. Target Core & Athletic Mobility (anti-rotation/anti-extension core, hip/ankle mobility, glute activation, posture work).';
+    } else {
+      recommendedSplit = 'Upper Body & Arms + Core';
+      focusDirective =
+        'AUTO ROTATION (Balanced Weekly Split): Aiming for ~2 Legs, ~2 Upper, ~1-2 Core/Mobility per week. Rotate to Upper Body & Arms + Core with fresh exercises (shoulders, back, chest, biceps, triceps, posture — only using saved equipment).';
+    }
   }
-
-  const excludeList = Array.from(
-    new Set((input.excludeExercises ?? []).map((x) => x.trim()).filter(Boolean))
-  ).slice(0, 20);
 
   const systemPrompt = [
     'You are a collegiate track & distance strength coach designing ONE fresh post-practice strength session for both running speed and athletic aesthetics.',
@@ -2712,6 +2860,9 @@ export function buildStrengthPrompt(input: BuildStrengthPromptInput): {
     last_session_date: lastSession.date,
     last_session_bias: lastSessionBias,
     last_session_exercises: lastSession.exercises,
+    weekly_split_counts: counts,
+    weekly_split_targets: { legs: 2, upper: 2, core: 2 },
+    last_displayed_split: lastDispSplit ?? undefined,
     exclude_exercises: excludeList.length > 0 ? excludeList : undefined,
     strength_history_load_calibration_only: input.strengthHistory,
   });
@@ -2738,6 +2889,8 @@ app.post('/api/strength/generate', async (req: Request, res: Response) => {
       focus_mode?: unknown;
       quick_adjust?: unknown;
       exclude_exercises?: unknown;
+      weekly_split_counts?: unknown;
+      last_displayed_split?: unknown;
     };
 
     const equipment = Array.isArray(body.equipment)
@@ -2774,6 +2927,22 @@ app.post('/api/strength/generate', async (req: Request, res: Response) => {
     const excludeExercises = Array.isArray(body.exclude_exercises)
       ? body.exclude_exercises.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 20)
       : [];
+    const rawCounts =
+      body.weekly_split_counts && typeof body.weekly_split_counts === 'object'
+        ? (body.weekly_split_counts as Record<string, unknown>)
+        : null;
+    const weeklySplitCounts: WeeklySplitCounts | null = rawCounts
+      ? {
+          upper: Math.max(0, Math.round(Number(rawCounts.upper ?? 0)) || 0),
+          legs: Math.max(0, Math.round(Number(rawCounts.legs ?? rawCounts.lower ?? 0)) || 0),
+          core: Math.max(0, Math.round(Number(rawCounts.core ?? 0)) || 0),
+        }
+      : null;
+    const rawLastDisp = String(body.last_displayed_split ?? '').toLowerCase();
+    const lastDisplayedSplit =
+      rawLastDisp === 'upper' || rawLastDisp === 'legs' || rawLastDisp === 'lower' || rawLastDisp === 'core'
+        ? rawLastDisp
+        : null;
 
     const validFocus: Record<string, StrengthFocusMode> = {
       auto: 'auto',
@@ -2798,6 +2967,8 @@ app.post('/api/strength/generate', async (req: Request, res: Response) => {
       readiness,
       focusMode,
       excludeExercises,
+      weeklySplitCounts,
+      lastDisplayedSplit,
     });
 
     const llmResult = await callMultiProviderLlm(

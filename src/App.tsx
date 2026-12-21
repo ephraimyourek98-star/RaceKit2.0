@@ -1205,6 +1205,7 @@ export default function App() {
     () => engine.predict(selectedDistance),
     [engine, selectedDistance]
   );
+  const allPredictions = useMemo(() => engine.predictAll(), [engine]);
 
   // Build active training plan: base + AI plan + adapted overrides + pinned user customizations, strictly remaining days
   const trainingPlan = useMemo(() => {
@@ -1562,6 +1563,30 @@ export default function App() {
         })),
       };
 
+      const fmtCoachDur = (sec: number): string => {
+        const s = Math.round(Math.max(0, sec));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const r = s % 60;
+        return h > 0
+          ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+          : `${m}:${String(r).padStart(2, '0')}`;
+      };
+      const formattedRecentRuns = activities.slice(0, 12).map((a) => {
+        const distMi = a.distance_m > 0 ? a.distance_m / 1609.344 : 0;
+        const paceS = distMi > 0 && a.duration_s > 0 ? a.duration_s / distMi : 0;
+        return {
+          date: a.date,
+          name: a.name,
+          distanceFormatted: distMi > 0 ? `${distMi.toFixed(2)} mi` : '—',
+          durationFormatted: a.duration_s > 0 ? fmtCoachDur(a.duration_s) : '—',
+          avgPaceFormatted: paceS > 0 ? `${fmtCoachDur(paceS)}/mi` : '—',
+          avgHr: a.avg_hr ?? null,
+          maxHr: a.max_hr ?? null,
+          cadence: a.avg_cadence ?? null,
+        };
+      });
+
       const res = await fetch('/api/ai/coach', {
         method: 'POST',
         headers,
@@ -1574,7 +1599,7 @@ export default function App() {
             today: todayName,
             garmlink_connected: garmlink.connected,
             synced_activities_count: activities.length,
-            recent_activities: activities.slice(0, 12),
+            recent_activities: formattedRecentRuns,
             health,
             fitness,
             zones,
@@ -2064,6 +2089,7 @@ export default function App() {
                 health={health}
                 fitness={fitness}
                 zones={zones}
+                predictions={allPredictions}
                 efforts={runnerEfforts}
                 draft={coachDraft}
                 onChangeDraft={setCoachDraft}

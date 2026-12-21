@@ -71,6 +71,67 @@ const QUICK_EQUIPMENT_PRESETS = [
   'Medicine Ball',
 ];
 
+type SplitBucket = 'upper' | 'legs' | 'core';
+
+interface LocalSplitEntry {
+  date: string;
+  split: SplitBucket;
+  focus: string;
+  source: 'generated';
+}
+
+function classifySplitBucket(label: string, exercises: string[] = []): SplitBucket {
+  const txt = `${label} ${exercises.join(' ')}`.toLowerCase();
+  const hasLower =
+    /\b(leg|legs|lower|squat|lunge|deadlift|rdl|split[\s-]?squat|bulgarian|calf|calves|glute|hamstring|step[\s-]?up|hip[\s-]?thrust|goblet|bridge)\b/.test(
+      txt
+    );
+  const hasUpper =
+    /\b(upper|arm|arms|bench|press|push[\s-]?up|dip|chest|row|pull[\s-]?up|chin[\s-]?up|lat|curl|bicep|tricep|shoulder|delt|raise|overhead)\b/.test(
+      txt
+    );
+  const hasCore =
+    /\b(core|mobility|plank|hollow|crunch|dead[\s-]?bug|bird[\s-]?dog|pallof|carry|ab\b|abs\b|stretch)\b/.test(
+      txt
+    );
+  if (/^upper|upper\s+body|upper\s*&/i.test(label)) return 'upper';
+  if (/^legs|lower|glute|low-impact\s+legs/i.test(label)) return 'legs';
+  if (/^core|mobility/i.test(label)) return 'core';
+  if (hasLower && !hasUpper) return 'legs';
+  if (hasUpper && !hasLower) return 'upper';
+  if (hasCore && !hasUpper && !hasLower) return 'core';
+  if (hasLower) return 'legs';
+  if (hasUpper) return 'upper';
+  return 'core';
+}
+
+function loadSplitLog(userKey: string, todayKey: string): LocalSplitEntry[] {
+  try {
+    const raw = localStorage.getItem(`racekit_strength_split_log_${userKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as LocalSplitEntry[];
+    if (!Array.isArray(parsed)) return [];
+    const cutoffMs = Date.parse(`${todayKey}T12:00:00Z`) - 7 * 86400 * 1000;
+    return parsed.filter(
+      (e) =>
+        e &&
+        typeof e.date === 'string' &&
+        (e.split === 'upper' || e.split === 'legs' || e.split === 'core') &&
+        Date.parse(`${e.date}T12:00:00Z`) >= cutoffMs
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveSplitLog(userKey: string, entries: LocalSplitEntry[]) {
+  try {
+    localStorage.setItem(`racekit_strength_split_log_${userKey}`, JSON.stringify(entries));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function loadEquipment(userKey: string): EquipmentState {
   try {
     const raw = localStorage.getItem(`racekit_strength_equipment_${userKey}`);
@@ -217,6 +278,28 @@ export function StrengthDayView({
         ? Array.from(new Set(session.exercises.map((ex) => ex.name).filter(Boolean)))
         : [];
 
+      const cutoffMs = Date.parse(`${todayKey}T12:00:00Z`) - 7 * 86400 * 1000;
+      const counts = { upper: 0, legs: 0, core: 0 };
+      const garminDates = new Set<string>();
+      for (const act of strengthActivities) {
+        const ms = Date.parse(`${act.date}T12:00:00Z`);
+        if (!Number.isFinite(ms) || ms < cutoffMs) continue;
+        garminDates.add(act.date);
+        const exNames = act.sets.map((s) => s.exercise).filter(Boolean);
+        counts[classifySplitBucket(act.name, exNames)] += 1;
+      }
+      const localLog = loadSplitLog(userKey, todayKey);
+      for (const entry of localLog) {
+        if (garminDates.has(entry.date)) continue;
+        counts[entry.split] += 1;
+      }
+      const lastDisplayedSplit = session
+        ? classifySplitBucket(
+            session.focus,
+            session.exercises.map((ex) => ex.name)
+          )
+        : null;
+
       const res = await fetch('/api/strength/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -241,6 +324,8 @@ export function StrengthDayView({
             : null,
           focus_mode: selectedFocus,
           exclude_exercises: excludeExercises,
+          weekly_split_counts: counts,
+          last_displayed_split: lastDisplayedSplit,
         }),
       });
 
@@ -248,6 +333,16 @@ export function StrengthDayView({
       if (!res.ok) {
         throw new Error(data.error || `Generation failed (HTTP ${res.status})`);
       }
+
+      const generatedSplit = classifySplitBucket(
+        data.focus,
+        (data.exercises ?? []).map((ex) => ex.name)
+      );
+      const nextLog = [
+        ...localLog.filter((e) => e.date !== todayKey),
+        { date: todayKey, split: generatedSplit, focus: data.focus, source: 'generated' as const },
+      ];
+      saveSplitLog(userKey, nextLog);
 
       setSession({ ...data, generated_at: new Date().toISOString() });
       setCheckedSets({});

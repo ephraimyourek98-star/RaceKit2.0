@@ -407,16 +407,46 @@ export function GarminPhysiologyCard({ health }: { health: HealthSnapshot | null
           </div>
           <div>
             <div className="text-xs text-ink-muted">Vigorous minutes</div>
-            <div
-              className={`mt-1 font-mono text-2xl font-medium tabular-nums ${
-                h.vigorous_minutes_avg != null ? 'text-ink' : 'text-ink-muted'
-              }`}
-            >
-              {h.vigorous_minutes_avg ?? '—'}
-              {h.vigorous_minutes_avg != null && (
-                <span className="ml-1 text-xs font-normal text-ink-muted">min/day</span>
-              )}
-            </div>
+            {(() => {
+              const vigWeekly =
+                (h as HealthSnapshot & { intensity_weekly_vigorous?: number | null })
+                  .intensity_weekly_vigorous ?? null;
+              const displayVal =
+                vigWeekly ?? h.vigorous_minutes_avg ?? h.intensity_weekly_total ?? null;
+              const unit =
+                vigWeekly != null
+                  ? 'min'
+                  : h.vigorous_minutes_avg != null
+                    ? 'min/day'
+                    : h.intensity_weekly_total != null
+                      ? 'min'
+                      : '';
+              const sub =
+                vigWeekly != null && h.intensity_weekly_total != null
+                  ? `${h.intensity_weekly_total}${h.intensity_week_goal ? ` / ${h.intensity_week_goal}` : ''} wk total`
+                  : h.intensity_weekly_total != null && vigWeekly == null && h.vigorous_minutes_avg == null
+                    ? h.intensity_week_goal
+                      ? `Goal ${h.intensity_week_goal} wk total`
+                      : 'Weekly total'
+                    : null;
+              return (
+                <>
+                  <div
+                    className={`mt-1 font-mono text-2xl font-medium tabular-nums ${
+                      displayVal != null ? 'text-ink' : 'text-ink-muted'
+                    }`}
+                  >
+                    {displayVal ?? '—'}
+                    {displayVal != null && unit && (
+                      <span className="ml-1 text-xs font-normal text-ink-muted">{unit}</span>
+                    )}
+                  </div>
+                  {sub && (
+                    <div className="mt-1 font-mono text-xs tabular-nums text-ink-muted">{sub}</div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
         {hasPowerZones && h.power_zones && (

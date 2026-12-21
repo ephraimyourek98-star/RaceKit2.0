@@ -365,6 +365,432 @@ export function computeRunningLoadContext(
   };
 }
 
+export interface ActivitySplitRow {
+  index: number;
+  label: string;
+  distance_m: number;
+  distance_mi: number;
+  duration_s: number;
+  pace_s_per_mi: number | null;
+  gap_s_per_mi: number | null;
+  avg_hr: number | null;
+  max_hr: number | null;
+  elev_gain_ft: number | null;
+  elev_loss_ft: number | null;
+  avg_cadence: number | null;
+  avg_power_w: number | null;
+  start_lat: number | null;
+  start_lng: number | null;
+}
+
+export interface ActivityHrZone {
+  zone_number: number;
+  low_bpm: number;
+  secs_in_zone: number;
+}
+
+export interface ActivityPowerZone {
+  zone_number: number;
+  secs_in_zone: number;
+}
+
+export interface ActivityWeather {
+  temp_f: number | null;
+  apparent_temp_f: number | null;
+  humidity_pct: number | null;
+  dew_point_f: number | null;
+  wind_mph: number | null;
+  wind_dir: string | null;
+  condition: string | null;
+}
+
+export interface ActivityTimeseriesPoint {
+  idx: number;
+  frac: number;
+  lat: number | null;
+  lng: number | null;
+  altitude_ft: number | null;
+  hr: number | null;
+  speed_mps: number | null;
+  pace_s_per_mi: number | null;
+}
+
+export interface ActivityDetailSummary {
+  aerobic_te: number | null;
+  anaerobic_te: number | null;
+  te_label: string | null;
+  activity_training_load: number | null;
+  diff_body_battery: number | null;
+  vo2max: number | null;
+  moderate_intensity_min: number | null;
+  vigorous_intensity_min: number | null;
+  avg_speed_mps: number | null;
+  gap_speed_mps: number | null;
+  max_speed_mps: number | null;
+  duration_s: number | null;
+  moving_duration_s: number | null;
+  elapsed_duration_s: number | null;
+  fastest_1000_s: number | null;
+  fastest_1609_s: number | null;
+  fastest_5000_s: number | null;
+  avg_power_w: number | null;
+  norm_power_w: number | null;
+  max_power_w: number | null;
+  avg_cadence: number | null;
+  max_cadence: number | null;
+  stride_length_m: number | null;
+  ground_contact_time_ms: number | null;
+  vertical_oscillation_cm: number | null;
+  vertical_ratio_pct: number | null;
+  elev_gain_ft: number | null;
+  elev_loss_ft: number | null;
+  min_elev_ft: number | null;
+  max_elev_ft: number | null;
+  calories: number | null;
+  bmr_calories: number | null;
+  water_estimated_ml: number | null;
+  steps: number | null;
+  gear_name: string | null;
+}
+
+export interface NormalizedActivityDetail {
+  activity_id: string;
+  summary: ActivityDetailSummary;
+  splits: ActivitySplitRow[];
+  hr_zones: ActivityHrZone[];
+  power_zones: ActivityPowerZone[];
+  weather: ActivityWeather | null;
+  timeseries: ActivityTimeseriesPoint[];
+}
+
+function normalizeCoord(raw: unknown, maxAbs: number): number | null {
+  const n = toFiniteNumber(raw);
+  if (n === null) return null;
+  const deg = Math.abs(n) > 180 ? n * (180 / Math.pow(2, 31)) : n;
+  if (!Number.isFinite(deg) || Math.abs(deg) > maxAbs || Math.abs(deg) < 1e-6) return null;
+  return deg;
+}
+
+function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
+  const payload = unwrapMcpToolResult(raw);
+  if (!payload || typeof payload !== 'object') return [];
+
+  const obj = payload as Record<string, unknown>;
+  const inner =
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : obj.series && typeof obj.series === 'object' && !Array.isArray(obj.series)
+        ? (obj.series as Record<string, unknown>)
+        : obj.metrics && typeof obj.metrics === 'object' && !Array.isArray(obj.metrics)
+          ? (obj.metrics as Record<string, unknown>)
+          : obj;
+
+  const rowArr = Array.isArray(payload)
+    ? payload
+    : Array.isArray(obj.points)
+      ? obj.points
+      : Array.isArray(obj.samples)
+        ? obj.samples
+        : Array.isArray(obj.data)
+          ? obj.data
+          : Array.isArray(inner.points)
+            ? inner.points
+            : Array.isArray(inner.samples)
+              ? inner.samples
+              : null;
+
+  const mkPoint = (
+    idx: number,
+    total: number,
+    rawLat: unknown,
+    rawLng: unknown,
+    rawAltM: unknown,
+    rawHr: unknown,
+    rawSpeed: unknown
+  ): ActivityTimeseriesPoint => {
+    const lat = normalizeCoord(rawLat, 90);
+    const lng = normalizeCoord(rawLng, 180);
+    const altM = toFiniteNumber(rawAltM);
+    const hrRaw = toFiniteNumber(rawHr);
+    const speedRaw = toFiniteNumber(rawSpeed);
+    const speedMps = speedRaw !== null && speedRaw > 0 && speedRaw < 15 ? speedRaw : null;
+    const paceS = speedMps !== null && speedMps >= 1.2 ? 1609.344 / speedMps : null;
+    return {
+      idx,
+      frac: total > 1 ? idx / (total - 1) : 0,
+      lat,
+      lng,
+      altitude_ft: altM !== null && altM > -500 && altM < 9000 ? Number((altM * 3.28084).toFixed(1)) : null,
+      hr: hrRaw !== null && hrRaw >= 35 && hrRaw <= 240 ? Math.round(hrRaw) : null,
+      speed_mps: speedMps !== null ? Number(speedMps.toFixed(3)) : null,
+      pace_s_per_mi: paceS !== null ? Number(paceS.toFixed(1)) : null,
+    };
+  };
+
+  if (rowArr && rowArr.length > 0 && typeof rowArr[0] === 'object' && rowArr[0] !== null) {
+    const out: ActivityTimeseriesPoint[] = [];
+    for (let i = 0; i < rowArr.length; i++) {
+      const r = rowArr[i] as Record<string, unknown>;
+      out.push(
+        mkPoint(
+          i,
+          rowArr.length,
+          r.position_lat ?? r.lat ?? r.latitude,
+          r.position_long ?? r.lng ?? r.lon ?? r.longitude,
+          r.enhanced_altitude ?? r.altitude ?? r.elev_m,
+          r.heart_rate ?? r.hr,
+          r.enhanced_speed ?? r.speed
+        )
+      );
+    }
+    return out;
+  }
+
+  const lats = Array.isArray(inner.position_lat) ? inner.position_lat : Array.isArray(inner.lat) ? inner.lat : [];
+  const lngs = Array.isArray(inner.position_long) ? inner.position_long : Array.isArray(inner.lng) ? inner.lng : [];
+  const alts = Array.isArray(inner.enhanced_altitude) ? inner.enhanced_altitude : Array.isArray(inner.altitude) ? inner.altitude : [];
+  const hrs = Array.isArray(inner.heart_rate) ? inner.heart_rate : Array.isArray(inner.hr) ? inner.hr : [];
+  const speeds = Array.isArray(inner.enhanced_speed) ? inner.enhanced_speed : Array.isArray(inner.speed) ? inner.speed : [];
+  const maxLen = Math.max(lats.length, lngs.length, alts.length, hrs.length, speeds.length);
+  if (maxLen === 0) return [];
+
+  const out: ActivityTimeseriesPoint[] = [];
+  for (let i = 0; i < maxLen; i++) {
+    out.push(mkPoint(i, maxLen, lats[i], lngs[i], alts[i], hrs[i], speeds[i]));
+  }
+  return out;
+}
+
+/**
+ * Normalize combined `garmlink_activity_get` + `garmlink_activity_timeseries` payloads
+ * into full US-unit telemetry for RunDetailDrawer.
+ */
+export function normalizeGarmlinkActivityDetail(
+  activityRaw: unknown,
+  timeseriesRaw: unknown,
+  activityId: string
+): NormalizedActivityDetail {
+  const root = (unwrapMcpToolResult(activityRaw) ?? {}) as Record<string, unknown>;
+  const actObj =
+    root.activity && typeof root.activity === 'object' && !Array.isArray(root.activity)
+      ? (root.activity as Record<string, unknown>)
+      : root.data && typeof root.data === 'object' && !Array.isArray(root.data)
+        ? (root.data as Record<string, unknown>)
+        : root;
+  const summaryDTO =
+    actObj.summaryDTO && typeof actObj.summaryDTO === 'object' && !Array.isArray(actObj.summaryDTO)
+      ? (actObj.summaryDTO as Record<string, unknown>)
+      : root.summaryDTO && typeof root.summaryDTO === 'object' && !Array.isArray(root.summaryDTO)
+        ? (root.summaryDTO as Record<string, unknown>)
+        : {};
+  const detailsObj =
+    root.details && typeof root.details === 'object' && !Array.isArray(root.details)
+      ? (root.details as Record<string, unknown>)
+      : actObj.details && typeof actObj.details === 'object' && !Array.isArray(actObj.details)
+        ? (actObj.details as Record<string, unknown>)
+        : {};
+  const brief =
+    actObj.brief && typeof actObj.brief === 'object' && !Array.isArray(actObj.brief)
+      ? (actObj.brief as Record<string, unknown>)
+      : {};
+
+  const num = (...vals: unknown[]): number | null => {
+    for (const v of vals) {
+      const n = toFiniteNumber(v);
+      if (n !== null) return n;
+    }
+    return null;
+  };
+  const mToFt = (m: number | null) => (m !== null ? Math.round(m * 3.28084) : null);
+
+  const gearArr = Array.isArray(actObj.gear)
+    ? actObj.gear
+    : Array.isArray(root.gear)
+      ? root.gear
+      : Array.isArray(detailsObj.gear)
+        ? detailsObj.gear
+        : [];
+  const gear0 = gearArr[0] && typeof gearArr[0] === 'object' ? (gearArr[0] as Record<string, unknown>) : null;
+  const gearName = gear0 ? String(gear0.name ?? gear0.model ?? gear0.customMakeModel ?? '').trim() || null : null;
+
+  const strideRaw = num(summaryDTO.avgStrideLength, actObj.avgStrideLength, actObj.stride_length_m);
+  const strideM =
+    strideRaw !== null
+      ? strideRaw > 10
+        ? Number((strideRaw / 100).toFixed(2))
+        : Number(strideRaw.toFixed(2))
+      : null;
+
+  const vOscRaw = num(summaryDTO.avgVerticalOscillation, actObj.avgVerticalOscillation);
+  const vOscCm =
+    vOscRaw !== null
+      ? vOscRaw > 25
+        ? Number((vOscRaw / 10).toFixed(1))
+        : Number(vOscRaw.toFixed(1))
+      : null;
+
+  const powerZones: ActivityPowerZone[] = [];
+  for (let z = 1; z <= 5; z++) {
+    const secs = num(summaryDTO[`powerTimeInZone_${z}`], actObj[`powerTimeInZone_${z}`]);
+    if (secs !== null && secs >= 0) {
+      powerZones.push({ zone_number: z, secs_in_zone: Math.round(secs) });
+    }
+  }
+
+  const summary: ActivityDetailSummary = {
+    aerobic_te: num(summaryDTO.aerobicTrainingEffect, actObj.aerobicTrainingEffect, brief.aerobic_te),
+    anaerobic_te: num(summaryDTO.anaerobicTrainingEffect, actObj.anaerobicTrainingEffect, brief.anaerobic_te),
+    te_label:
+      typeof (summaryDTO.trainingEffectLabel ?? actObj.trainingEffectLabel) === 'string'
+        ? String(summaryDTO.trainingEffectLabel ?? actObj.trainingEffectLabel).trim() || null
+        : null,
+    activity_training_load: num(summaryDTO.activityTrainingLoad, actObj.activityTrainingLoad, brief.training_load),
+    diff_body_battery: num(summaryDTO.differenceBodyBattery, actObj.differenceBodyBattery),
+    vo2max: num(summaryDTO.vO2MaxValue, actObj.vO2MaxValue, brief.vo2max),
+    moderate_intensity_min: num(summaryDTO.moderateIntensityMinutes, actObj.moderateIntensityMinutes),
+    vigorous_intensity_min: num(summaryDTO.vigorousIntensityMinutes, actObj.vigorousIntensityMinutes),
+    avg_speed_mps: num(summaryDTO.averageSpeed, actObj.averageSpeed),
+    gap_speed_mps: num(summaryDTO.avgGradeAdjustedSpeed, actObj.avgGradeAdjustedSpeed),
+    max_speed_mps: num(summaryDTO.maxSpeed, actObj.maxSpeed),
+    duration_s: num(summaryDTO.duration, actObj.duration, brief.duration_s),
+    moving_duration_s: num(summaryDTO.movingDuration, actObj.movingDuration),
+    elapsed_duration_s: num(summaryDTO.elapsedDuration, actObj.elapsedDuration),
+    fastest_1000_s: num(summaryDTO.fastestSplit_1000, actObj.fastestSplit_1000),
+    fastest_1609_s: num(summaryDTO.fastestSplit_1609, actObj.fastestSplit_1609),
+    fastest_5000_s: num(summaryDTO.fastestSplit_5000, actObj.fastestSplit_5000),
+    avg_power_w: num(summaryDTO.avgPower, actObj.avgPower, brief.avg_power_w),
+    norm_power_w: num(summaryDTO.normPower, actObj.normPower),
+    max_power_w: num(summaryDTO.maxPower, actObj.maxPower),
+    avg_cadence: num(
+      summaryDTO.averageRunningCadenceInStepsPerMinute,
+      actObj.averageRunningCadenceInStepsPerMinute,
+      brief.avg_run_cadence_spm
+    ),
+    max_cadence: num(
+      summaryDTO.maxRunningCadenceInStepsPerMinute,
+      actObj.maxRunningCadenceInStepsPerMinute
+    ),
+    stride_length_m: strideM,
+    ground_contact_time_ms: num(summaryDTO.avgGroundContactTime, actObj.avgGroundContactTime),
+    vertical_oscillation_cm: vOscCm,
+    vertical_ratio_pct: num(summaryDTO.avgVerticalRatio, actObj.avgVerticalRatio),
+    elev_gain_ft: mToFt(num(summaryDTO.elevationGain, actObj.elevationGain, brief.elevation_gain_m)),
+    elev_loss_ft: mToFt(num(summaryDTO.elevationLoss, actObj.elevationLoss)),
+    min_elev_ft: mToFt(num(summaryDTO.minElevation, actObj.minElevation)),
+    max_elev_ft: mToFt(num(summaryDTO.maxElevation, actObj.maxElevation)),
+    calories: num(summaryDTO.calories, actObj.calories),
+    bmr_calories: num(summaryDTO.bmrCalories, actObj.bmrCalories),
+    water_estimated_ml: num(summaryDTO.waterEstimated, actObj.waterEstimated),
+    steps: num(summaryDTO.steps, actObj.steps),
+    gear_name: gearName,
+  };
+
+  const splitsContainer =
+    detailsObj.splits && typeof detailsObj.splits === 'object'
+      ? (detailsObj.splits as Record<string, unknown>)
+      : root.splits && typeof root.splits === 'object'
+        ? (root.splits as Record<string, unknown>)
+        : {};
+  const rawLaps = Array.isArray(splitsContainer.lapDTOs)
+    ? splitsContainer.lapDTOs
+    : Array.isArray(actObj.lapDTOs)
+      ? actObj.lapDTOs
+      : Array.isArray(root.lapDTOs)
+        ? root.lapDTOs
+        : [];
+
+  const splits: ActivitySplitRow[] = rawLaps
+    .filter((l): l is Record<string, unknown> => Boolean(l) && typeof l === 'object')
+    .map((l, idx) => {
+      const distM = toFiniteNumber(l.distance) ?? 0;
+      const durS = toFiniteNumber(l.duration ?? l.movingDuration) ?? 0;
+      const distMi = distM / 1609.344;
+      const avgSpd = toFiniteNumber(l.averageSpeed);
+      const paceS =
+        avgSpd !== null && avgSpd > 0.5
+          ? 1609.344 / avgSpd
+          : distMi > 0 && durS > 0
+            ? durS / distMi
+            : null;
+      const gapSpd = toFiniteNumber(l.avgGradeAdjustedSpeed);
+      const gapS = gapSpd !== null && gapSpd > 0.5 ? 1609.344 / gapSpd : null;
+      return {
+        index: idx + 1,
+        label: String(idx + 1),
+        distance_m: Math.round(distM),
+        distance_mi: Number(distMi.toFixed(2)),
+        duration_s: Number(durS.toFixed(1)),
+        pace_s_per_mi: paceS !== null ? Number(paceS.toFixed(1)) : null,
+        gap_s_per_mi: gapS !== null ? Number(gapS.toFixed(1)) : null,
+        avg_hr: num(l.averageHR, l.avg_hr),
+        max_hr: num(l.maxHR, l.max_hr),
+        elev_gain_ft: mToFt(num(l.elevationGain)),
+        elev_loss_ft: mToFt(num(l.elevationLoss)),
+        avg_cadence: num(l.averageRunCadence, l.averageRunningCadenceInStepsPerMinute, l.avg_cadence),
+        avg_power_w: num(l.averagePower, l.avgPower),
+        start_lat: normalizeCoord(l.startLatitude, 90),
+        start_lng: normalizeCoord(l.startLongitude, 180),
+      };
+    });
+
+  const rawZones = Array.isArray(detailsObj.hr_zones)
+    ? detailsObj.hr_zones
+    : Array.isArray(root.hr_zones)
+      ? root.hr_zones
+      : Array.isArray(actObj.hr_zones)
+        ? actObj.hr_zones
+        : [];
+  const hrZones: ActivityHrZone[] = rawZones
+    .filter((z): z is Record<string, unknown> => Boolean(z) && typeof z === 'object')
+    .map((z, idx) => ({
+      zone_number: toFiniteNumber(z.zoneNumber ?? z.zone_number) ?? idx + 1,
+      low_bpm: Math.round(toFiniteNumber(z.zoneLowBoundary ?? z.low_bpm) ?? 0),
+      secs_in_zone: Math.round(toFiniteNumber(z.secsInZone ?? z.secs_in_zone) ?? 0),
+    }))
+    .sort((a, b) => a.zone_number - b.zone_number);
+
+  const wRaw =
+    detailsObj.weather && typeof detailsObj.weather === 'object' && !Array.isArray(detailsObj.weather)
+      ? (detailsObj.weather as Record<string, unknown>)
+      : root.weather && typeof root.weather === 'object' && !Array.isArray(root.weather)
+        ? (root.weather as Record<string, unknown>)
+        : null;
+  let weather: ActivityWeather | null = null;
+  if (wRaw) {
+    const wt =
+      wRaw.weatherTypeDTO && typeof wRaw.weatherTypeDTO === 'object'
+        ? (wRaw.weatherTypeDTO as Record<string, unknown>)
+        : null;
+    weather = {
+      temp_f: num(wRaw.temp, wRaw.temperature),
+      apparent_temp_f: num(wRaw.apparentTemp, wRaw.feelsLike),
+      humidity_pct: num(wRaw.relativeHumidity, wRaw.humidity),
+      dew_point_f: num(wRaw.dewPoint),
+      wind_mph: num(wRaw.windSpeed),
+      wind_dir:
+        typeof wRaw.windDirectionCompassPoint === 'string'
+          ? wRaw.windDirectionCompassPoint.trim().toUpperCase() || null
+          : null,
+      condition:
+        wt && typeof wt.desc === 'string'
+          ? wt.desc.trim() || null
+          : typeof wRaw.condition === 'string'
+            ? wRaw.condition.trim() || null
+            : null,
+    };
+  }
+
+  return {
+    activity_id: activityId,
+    summary,
+    splits,
+    hr_zones: hrZones,
+    power_zones: powerZones,
+    weather,
+    timeseries: parseTimeseriesPayload(timeseriesRaw),
+  };
+}
+
 /**
  * Compute real 6-week average weekly miles and longest run from synced watch activities.
  */

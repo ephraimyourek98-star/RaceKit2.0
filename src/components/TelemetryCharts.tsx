@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
+import type { ActivitySplitRow, ActivityTimeseriesPoint } from '../lib/watchData';
+
 interface ElevationProfileChartProps {
   profile?: number[];
   courseName: string;
@@ -436,6 +438,370 @@ export function ElevationProfileChart({
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// ── Zero-Dependency GPS Route Map (CartoDB Dark Matter + SVG fallback) ─────
+
+function latLngToWorldPx(lat: number, lng: number, zoom: number): { x: number; y: number } {
+  const scale = 256 * Math.pow(2, zoom);
+  const sinLat = Math.max(-0.9999, Math.min(0.9999, Math.sin((lat * Math.PI) / 180)));
+  const x = ((lng + 180) / 360) * scale;
+  const y = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * scale;
+  return { x, y };
+}
+
+export function ActivityRouteMap({
+  timeseries,
+  splits = [],
+}: {
+  timeseries: ActivityTimeseriesPoint[];
+  splits?: ActivitySplitRow[];
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(560);
+  const [tileErrors, setTileErrors] = useState<Record<string, boolean>>({});
+  const height = 240;
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const update = (w: number) => {
+      if (w > 0) setWidth(Math.max(240, Math.round(w)));
+    };
+    update(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      if (entries[0]) update(entries[0].contentRect.width);
+    });
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, []);
+
+  const gpsPoints = useMemo(
+    () =>
+      timeseries.filter(
+        (p): p is ActivityTimeseriesPoint & { lat: number; lng: number } =>
+          p.lat !== null && p.lng !== null && Number.isFinite(p.lat) && Number.isFinite(p.lng)
+      ),
+    [timeseries]
+  );
+
+  const mapData = useMemo(() => {
+    if (gpsPoints.length < 2) return null;
+    let minLat = gpsPoints[0].lat;
+    let maxLat = gpsPoints[0].lat;
+    let minLng = gpsPoints[0].lng;
+    let maxLng = gpsPoints[0].lng;
+    for (const p of gpsPoints) {
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lng < minLng) minLng = p.lng;
+      if (p.lng > maxLng) maxLng = p.lng;
+    }
+
+    const pad = 28;
+    const innerW = Math.max(80, width - pad * 2);
+    const innerH = Math.max(80, height - pad * 2);
+    let zoom = 16;
+    for (let z = 17; z >= 9; z--) {
+      const a = latLngToWorldPx(maxLat, minLng, z);
+      const b = latLngToWorldPx(minLat, maxLng, z);
+      if (Math.abs(b.x - a.x) <= innerW && Math.abs(b.y - a.y) <= innerH) {
+        zoom = z;
+        break;
+      }
+    }
+
+    const centerLat = (minLat + maxLat) / 2;
+    const centerLng = (minLng + maxLng) / 2;
+    const centerPx = latLngToWorldPx(centerLat, centerLng, zoom);
+    const leftWorld = centerPx.x - width / 2;
+    const topWorld = centerPx.y - height / 2;
+
+    const toSvg = (lat: number, lng: number) => {
+      const wp = latLngToWorldPx(lat, lng, zoom);
+      return { x: wp.x - leftWorld, y: wp.y - topWorld };
+    };
+
+    const svgPts = gpsPoints.map((p) => toSvg(p.lat, p.lng));
+    const poly = svgPts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+
+    const mileMarkers: Array<{ label: string; x: number; y: number }> = [];
+    let cumMi = 0;
+    let nextMile = 1;
+    const totalMi = splits.reduce((acc, s) => acc + s.distance_mi, 0);
+    for (const s of splits) {
+      cumMi += s.distance_mi;
+      if (cumMi >= nextMile && totalMi > 0) {
+        const pt =
+          s.start_lat !== null && s.start_lng !== null
+            ? toSvg(s.start_lat, s.start_lng)
+            : svgPts[Math.min(svgPts.length - 1, Math.round((cumMi / totalMi) * (svgPts.length - 1)))];
+        if (pt) mileMarkers.push({ label: String(nextMile), x: pt.x, y: pt.y });
+        nextMile += 1;
+      }
+    }
+
+    const maxTileIdx = Math.pow(2, zoom) - 1;
+    const tx0 = Math.max(0, Math.floor(leftWorld / 256));
+    const tx1 = Math.min(maxTileIdx, Math.floor((leftWorld + width) / 256));
+    const ty0 = Math.max(0, Math.floor(topWorld / 256));
+    const ty1 = Math.min(maxTileIdx, Math.floor((topWorld + height) / 256));
+    const tiles: Array<{ key: string; url: string; left: number; top: number }> = [];
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let ty = ty0; ty <= ty1; ty++) {
+        const key = `${zoom}/${tx}/${ty}`;
+        tiles.push({
+          key,
+          url: `https://basemaps.cartocdn.com/dark_all/${zoom}/${tx}/${ty}@2x.png`,
+          left: tx * 256 - leftWorld,
+          top: ty * 256 - topWorld,
+        });
+      }
+    }
+
+    return {
+      poly,
+      start: svgPts[0],
+      end: svgPts[svgPts.length - 1],
+      mileMarkers,
+      tiles,
+    };
+  }, [gpsPoints, splits, width]);
+
+  if (!mapData) return null;
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#0f0f10]"
+      style={{ height }}
+      aria-label="GPS route map"
+    >
+      <div
+        className="pointer-events-none absolute inset-0 opacity-20"
+        style={{
+          backgroundImage:
+            'linear-gradient(to right, rgba(237,237,237,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(237,237,237,0.08) 1px, transparent 1px)',
+          backgroundSize: '32px 32px',
+        }}
+      />
+
+      {mapData.tiles.map(
+        (t) =>
+          !tileErrors[t.key] && (
+            <img
+              key={t.key}
+              src={t.url}
+              alt=""
+              draggable={false}
+              onError={() => setTileErrors((prev) => ({ ...prev, [t.key]: true }))}
+              className="pointer-events-none absolute select-none"
+              style={{ width: 256, height: 256, left: t.left, top: t.top }}
+            />
+          )
+      )}
+
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        className="pointer-events-none absolute inset-0 block"
+      >
+        <polyline
+          points={mapData.poly}
+          fill="none"
+          stroke="#0f0f10"
+          strokeOpacity={0.65}
+          strokeWidth={5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <polyline
+          points={mapData.poly}
+          fill="none"
+          stroke="#FF5A36"
+          strokeWidth={2.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {mapData.mileMarkers.map((m) => (
+          <g key={m.label}>
+            <circle cx={m.x} cy={m.y} r={8} fill="#141415" stroke="rgba(237,237,237,0.35)" strokeWidth={1} />
+            <text
+              x={m.x}
+              y={m.y + 3.5}
+              textAnchor="middle"
+              fill="#ededed"
+              fontSize={9}
+              style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+            >
+              {m.label}
+            </text>
+          </g>
+        ))}
+        <circle cx={mapData.start.x} cy={mapData.start.y} r={5} fill="#4cc38a" stroke="#0f0f10" strokeWidth={1.5} />
+        <circle cx={mapData.end.x} cy={mapData.end.y} r={5} fill="#ededed" stroke="#FF5A36" strokeWidth={2} />
+      </svg>
+    </div>
+  );
+}
+
+// ── Synchronized Elevation, HR & Pace Timeseries Charts ────────────────────
+
+function formatPaceShort(secPerMi: number): string {
+  if (!Number.isFinite(secPerMi) || secPerMi <= 0) return '—';
+  let m = Math.floor(secPerMi / 60);
+  let s = Math.round(secPerMi % 60);
+  if (s === 60) {
+    m += 1;
+    s = 0;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function ActivityTelemetryCharts({
+  timeseries,
+  distanceMi,
+}: {
+  timeseries: ActivityTimeseriesPoint[];
+  distanceMi: number;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(540);
+  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const update = (w: number) => {
+      if (w > 0) setWidth(Math.max(240, Math.round(w)));
+    };
+    update(node.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      if (entries[0]) update(entries[0].contentRect.width);
+    });
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, []);
+
+  const hasElev = timeseries.filter((p) => p.altitude_ft !== null).length >= 2;
+  const hasHr = timeseries.filter((p) => p.hr !== null).length >= 2;
+  const hasPace = timeseries.filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi < 1080).length >= 2;
+  if (!hasElev && !hasHr && !hasPace) return null;
+
+  const padL = 44;
+  const padR = 10;
+  const padT = 8;
+  const padB = 18;
+  const h = 92;
+  const plotW = Math.max(100, width - padL - padR);
+  const plotH = h - padT - padB;
+
+  const onMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const rel = (e.clientX - rect.left - padL) / plotW;
+    setHoverFrac(Math.max(0, Math.min(1, rel)));
+  };
+
+  const renderSeries = (
+    label: string,
+    unit: string,
+    color: string,
+    vals: Array<{ frac: number; v: number }>,
+    opts: { invert?: boolean; area?: boolean; fmt: (v: number) => string }
+  ) => {
+    if (vals.length < 2) return null;
+    const rawMin = Math.min(...vals.map((d) => d.v));
+    const rawMax = Math.max(...vals.map((d) => d.v));
+    const span = Math.max(rawMax - rawMin, 1);
+
+    const pts = vals.map((d) => {
+      const x = padL + d.frac * plotW;
+      const norm = (d.v - rawMin) / span;
+      const y = opts.invert ? padT + norm * plotH : padT + plotH - norm * plotH;
+      return { x, y, v: d.v, frac: d.frac };
+    });
+
+    const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    const area = `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+
+    let hoverPt = null as (typeof pts)[0] | null;
+    if (hoverFrac !== null) {
+      hoverPt = pts.reduce((best, curr) =>
+        Math.abs(curr.frac - hoverFrac) < Math.abs(best.frac - hoverFrac) ? curr : best
+      );
+    }
+
+    return (
+      <div key={label} className="border-t border-white/[0.06] pt-3 first:border-t-0 first:pt-0">
+        <div className="mb-1 flex items-center justify-between text-xs">
+          <span className="text-[#85858b]">{label}</span>
+          <span className="font-mono tabular-nums text-[#ededed]">
+            {hoverPt
+              ? `${opts.fmt(hoverPt.v)}${unit} · ${(hoverPt.frac * distanceMi).toFixed(2)} mi`
+              : `${opts.fmt(opts.invert ? rawMin : rawMax)}–${opts.fmt(opts.invert ? rawMax : rawMin)}${unit}`}
+          </span>
+        </div>
+        <svg
+          width={width}
+          height={h}
+          viewBox={`0 0 ${width} ${h}`}
+          className="block w-full touch-none select-none"
+          onPointerMove={onMove}
+          onPointerLeave={() => setHoverFrac(null)}
+        >
+          <line x1={padL} y1={padT + plotH} x2={width - padR} y2={padT + plotH} stroke="rgba(237,237,237,0.08)" />
+          <text x={padL - 6} y={padT + 9} textAnchor="end" fill="#85858b" fontSize={10} style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
+            {opts.fmt(opts.invert ? rawMin : rawMax)}
+          </text>
+          <text x={padL - 6} y={padT + plotH} textAnchor="end" fill="#85858b" fontSize={10} style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
+            {opts.fmt(opts.invert ? rawMax : rawMin)}
+          </text>
+          {opts.area && <path d={area} fill={color} fillOpacity={0.14} />}
+          <path d={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+          {hoverPt && (
+            <>
+              <line x1={hoverPt.x} y1={padT} x2={hoverPt.x} y2={padT + plotH} stroke="rgba(237,237,237,0.28)" strokeDasharray="3 3" />
+              <circle cx={hoverPt.x} cy={hoverPt.y} r={3.5} fill={color} stroke="#0f0f10" strokeWidth={1.5} />
+            </>
+          )}
+        </svg>
+      </div>
+    );
+  };
+
+  return (
+    <div ref={containerRef} className="space-y-3">
+      {hasElev &&
+        renderSeries(
+          'Elevation',
+          ' ft',
+          '#a1a1a6',
+          timeseries.filter((p) => p.altitude_ft !== null).map((p) => ({ frac: p.frac, v: p.altitude_ft! })),
+          { area: true, fmt: (v) => String(Math.round(v)) }
+        )}
+      {hasHr &&
+        renderSeries(
+          'Heart rate',
+          ' bpm',
+          '#FF5A36',
+          timeseries.filter((p) => p.hr !== null).map((p) => ({ frac: p.frac, v: p.hr! })),
+          { fmt: (v) => String(Math.round(v)) }
+        )}
+      {hasPace &&
+        renderSeries(
+          'Pace',
+          '/mi',
+          '#4cc38a',
+          timeseries
+            .filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi < 1080)
+            .map((p) => ({ frac: p.frac, v: p.pace_s_per_mi! })),
+          { invert: true, fmt: formatPaceShort }
+        )}
     </div>
   );
 }

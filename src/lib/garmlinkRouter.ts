@@ -16,8 +16,10 @@ import {
   type SyncGarmlinkOptions,
 } from './garmlinkClient';
 import {
+  normalizeGarmlinkActivityDetail,
   parseGarmlinkExerciseSets,
   summarizeStrengthHistory,
+  type NormalizedActivityDetail,
   type StrengthActivitySummary,
 } from './watchData';
 
@@ -269,6 +271,8 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
   const garmlinkSessions = new Map<string, GarmlinkSession>();
   const inFlightTokenRefreshes = new Map<string, Promise<string>>();
   const inFlightSyncs = new Map<string, Promise<Awaited<ReturnType<typeof syncGarmlinkLiveData>>>>();
+  const activityDetailCache = new Map<string, { detail: NormalizedActivityDetail; cachedAt: number }>();
+  const ACTIVITY_DETAIL_TTL_MS = 30 * 60 * 1000;
 
   const persistSessions = () => {
     if (disableDiskPersist) return;
@@ -1159,6 +1163,139 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         return;
       }
       res.status(502).json({ error: message, retryable: true });
+    }
+  });
+
+  // On-demand full activity detail + timeseries (cached per activity_id)
+  router.get('/api/garmlink/activity/:id/detail', async (req: Request, res: Response) => {
+    setNoStore(res);
+    const rawId = String(req.params.id ?? '').replace(/^garmin-/, '').trim();
+    if (!rawId || !/^[A-Za-z0-9_-]+$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid activity ID' });
+      return;
+    }
+
+    const { session, accessToken, sessionKeyHash } = getActiveAccessToken(req);
+    if (!accessToken) {
+      res.status(401).json({ error: 'Connect Garmlink to load full activity details.' });
+      return;
+    }
+
+    const cacheKey = `${sessionKeyHash ?? 'env'}:${rawId}`;
+    const cached = activityDetailCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < ACTIVITY_DETAIL_TTL_MS) {
+      res.json({ ...cached.detail, cached: true });
+      return;
+    }
+
+    const fetchDetail = async (forceRefresh: boolean): Promise<NormalizedActivityDetail> => {
+      const validToken = session
+        ? await refreshSessionIfNeeded(session, sessionKeyHash, forceRefresh)
+        : accessToken;
+      let mcpSession: Awaited<ReturnType<typeof openGarmlinkMcpSession>> | null = null;
+      try {
+        mcpSession = await openGarmlinkMcpSession(validToken, { mcpUrl, fetchImpl });
+        const getKey = (toolName: string, regex: RegExp, fallback: string) => {
+          const td = mcpSession?.tools.find((t) => t.name === toolName);
+          const props =
+            td?.inputSchema &&
+            typeof td.inputSchema === 'object' &&
+            'properties' in td.inputSchema &&
+            td.inputSchema.properties &&
+            typeof td.inputSchema.properties === 'object'
+              ? Object.keys(td.inputSchema.properties as Record<string, unknown>)
+              : [];
+          return props.find((k) => regex.test(k)) ?? fallback;
+        };
+
+        const idArg = /^\d+$/.test(rawId) ? Number(rawId) : rawId;
+        const actIdKey = getKey('garmlink_activity_get', /activity.*id/i, 'activity_id');
+        const tsIdKey = getKey('garmlink_activity_timeseries', /activity.*id/i, 'activity_id');
+
+        const [actRes, tsRes] = await Promise.allSettled([
+          callGarmlinkMcpTool(
+            validToken,
+            mcpSession.mcpSessionId,
+            'garmlink_activity_get',
+            {
+              [actIdKey]: idArg,
+              include: ['splits', 'typed_splits', 'hr_zones', 'weather'],
+            },
+            1,
+            { mcpUrl, fetchImpl, timeoutMs: 25_000 }
+          ),
+          callGarmlinkMcpTool(
+            validToken,
+            mcpSession.mcpSessionId,
+            'garmlink_activity_timeseries',
+            {
+              [tsIdKey]: idArg,
+              metrics: [
+                'position_lat',
+                'position_long',
+                'enhanced_altitude',
+                'heart_rate',
+                'enhanced_speed',
+              ],
+              points: 250,
+            },
+            2,
+            { mcpUrl, fetchImpl, timeoutMs: 25_000 }
+          ),
+        ]);
+
+        if (actRes.status === 'rejected' && actRes.reason instanceof GarmlinkAuthError) {
+          throw actRes.reason;
+        }
+        if (tsRes.status === 'rejected' && tsRes.reason instanceof GarmlinkAuthError) {
+          throw tsRes.reason;
+        }
+
+        const actRaw = actRes.status === 'fulfilled' ? actRes.value : null;
+        const tsRaw = tsRes.status === 'fulfilled' ? tsRes.value : null;
+        if (actRaw === null && tsRaw === null) {
+          const reason =
+            actRes.status === 'rejected'
+              ? (actRes.reason instanceof Error ? actRes.reason.message : String(actRes.reason))
+              : 'No data returned';
+          throw new Error(reason);
+        }
+
+        return normalizeGarmlinkActivityDetail(actRaw, tsRaw, rawId);
+      } finally {
+        if (mcpSession?.mcpSessionId) {
+          const closeToken = session?.access_token ?? validToken;
+          await closeGarmlinkMcpSession(closeToken, mcpSession.mcpSessionId, { mcpUrl, fetchImpl }).catch(() => {});
+        }
+      }
+    };
+
+    try {
+      let detail: NormalizedActivityDetail;
+      try {
+        detail = await fetchDetail(false);
+      } catch (err) {
+        if (err instanceof GarmlinkAuthError && session?.refresh_token) {
+          detail = await fetchDetail(true);
+        } else {
+          throw err;
+        }
+      }
+
+      if (activityDetailCache.size >= 100) {
+        const oldestKey = activityDetailCache.keys().next().value;
+        if (oldestKey) activityDetailCache.delete(oldestKey);
+      }
+      activityDetailCache.set(cacheKey, { detail, cachedAt: Date.now() });
+      res.json({ ...detail, cached: false });
+    } catch (err) {
+      if (err instanceof GarmlinkAuthError) {
+        res.status(401).json({ error: 'Garmlink session expired.', session_expired: true });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to load activity details.',
+      });
     }
   });
 

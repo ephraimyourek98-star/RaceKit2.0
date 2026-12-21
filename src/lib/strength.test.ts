@@ -233,76 +233,63 @@ test('callMultiProviderLlm sends Groq reasoning/max_tokens, omits Gemini 3+ temp
   );
 });
 
-test('buildStrengthPrompt rotates splits, enforces freshness vs last Garmin lift, and passes excludeExercises', () => {
-  const upperExercises = ['Dumbbell Bench Press', 'Bent Over Row', 'Shoulder Press', 'Bicep Curl'];
+test('buildStrengthPrompt prescribes high-effort hypertrophy & speed directly from today practice', async () => {
+  const { analyzeTodayPractice } = await import('./strengthPrescription');
+  const upperExercises = ['Dumbbell Bench Press', 'Incline Push Up', 'Overhead Press', 'Lateral Raise'];
   assert.equal(classifySplitBias(upperExercises), 'upper');
   assert.equal(classifySplitBias(['Bulgarian Split Squat', 'Romanian Deadlift', 'Calf Raise']), 'lower');
 
-  // Easy day + previous lift was Upper -> rotate to Legs & Speed + Core
-  const legsRotation = buildStrengthPrompt({
-    equipment: ['Dumbbells', 'Bands'],
-    strengthHistory: [{ exercise: 'Dumbbell Bench Press', last_weight_lbs: 40, last_date: '2026-12-18' }],
-    recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: upperExercises }],
-    todayRun: { distance_mi: 4, intensity: 'easy' },
-    readiness: { score: 82, acwr_ratio: 1.02 },
-    focusMode: 'auto',
-    excludeExercises: ['Goblet Squat', 'Dumbbell RDL'],
-  });
+  // Cooldown run after a hard track workout must NOT mask the hard workout
+  const practiceHard = analyzeTodayPractice(
+    [
+      { id: '1', name: 'Track Intervals 6x800', date: '2026-12-20', activity_type: 'running', distance_m: 6437, duration_s: 1500, avg_hr: 184 },
+      { id: '2', name: 'Easy Cooldown', date: '2026-12-20', activity_type: 'running', distance_m: 1609, duration_s: 540, avg_hr: 142 },
+    ] as any,
+    [],
+    '2026-12-20'
+  );
+  assert.equal(practiceHard.practice_tier, 'hard');
+  assert.equal(practiceHard.run_count, 2);
+  assert.ok(practiceHard.total_distance_mi >= 4.9);
 
-  assert.equal(legsRotation.lastSessionBias, 'upper');
-  assert.equal(legsRotation.recommendedSplit, 'Legs & Speed + Core');
-  assert.match(legsRotation.systemPrompt, /At least 4 out of 5 exercises/i);
-  assert.match(legsRotation.systemPrompt, /exclude_exercises/i);
-  assert.match(legsRotation.systemPrompt, /NEVER copy or repeat/i);
-  const parsedUser = JSON.parse(legsRotation.userPrompt) as Record<string, unknown>;
-  assert.deepEqual(parsedUser.last_session_exercises, upperExercises);
-  assert.deepEqual(parsedUser.exclude_exercises, ['Goblet Squat', 'Dumbbell RDL']);
-  assert.ok(Array.isArray(parsedUser.strength_history_load_calibration_only));
-
-  // Hard track day right after Upper rotates to Core & Athletic Mobility (never repeats Upper back-to-back)
-  const hardDayRotation = buildStrengthPrompt({
-    equipment: ['Dumbbells', 'Bench'],
-    strengthHistory: [],
-    recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: upperExercises }],
-    todayRun: { distance_mi: 6, intensity: 'track intervals' },
-    readiness: { score: 65, acwr_ratio: 1.15 },
-    focusMode: 'auto',
-  });
-  assert.equal(hardDayRotation.recommendedSplit, 'Core & Athletic Mobility');
-
-  // Low readiness after Upper Body rotates to Low-Impact Legs, Glute & Calf Power + Mobility (not Upper again)
-  const lowReadinessRotation = buildStrengthPrompt({
+  // Hard track day after push-heavy upper rotates to Upper Pull + Weighted Core (35-45 min, not soft fluff)
+  const hardAfterPush = buildStrengthPrompt({
     equipment: ['Dumbbells', 'Bodyweight'],
     strengthHistory: [],
-    recentSessions: [{ date: '2026-12-19', name: 'Upper Lift', exercises: upperExercises }],
-    todayRun: { distance_mi: 4, intensity: 'easy' },
-    readiness: { score: 42, acwr_ratio: 1.05 },
+    recentSessions: [{ date: '2026-12-19', name: 'Upper Push', exercises: upperExercises }],
+    todayPractice: practiceHard,
+    todayRun: practiceHard.today_run,
+    readiness: { score: 15, acwr_ratio: 1.2 },
+  });
+  assert.match(hardAfterPush.recommendedSplit, /Upper Pull/i);
+  assert.ok(hardAfterPush.targetMinutes >= 35);
+  assert.match(hardAfterPush.systemPrompt, /35-45 min/i);
+
+  // Rest day (nothing synced) scales to 45-55 min full hypertrophy & track power
+  const restDay = buildStrengthPrompt({
+    equipment: ['Dumbbells', 'Bodyweight'],
+    strengthHistory: [{ exercise: 'Dumbbell Bench Press', last_weight_lbs: 30, last_date: '2026-12-18' }],
+    recentSessions: [{ date: '2026-12-18', name: 'Upper Lift', exercises: upperExercises }],
+    todayPractice: { practice_tier: 'rest', already_lifted_today: false },
+    todayRun: null,
+    readiness: { score: 75, acwr_ratio: 1.0 },
     weeklySplitCounts: { upper: 2, legs: 0, core: 0 },
-    focusMode: 'auto',
   });
-  assert.equal(lowReadinessRotation.recommendedSplit, 'Low-Impact Legs, Glute & Calf Power + Mobility');
+  assert.equal(restDay.targetMinutes, 50);
+  assert.match(restDay.recommendedSplit, /Lower Body Strength/i);
+  assert.match(restDay.systemPrompt, /45-55 min/i);
 
-  // Regenerate in Auto rotates away from lastDisplayedSplit toward under-represented weekly split
-  const regenRotation = buildStrengthPrompt({
+  // Easy run day scales to 45-50 min super-effective session
+  const easyDay = buildStrengthPrompt({
     equipment: ['Dumbbells', 'Bodyweight'],
     strengthHistory: [],
-    recentSessions: [],
-    todayRun: { distance_mi: 4, intensity: 'easy' },
-    readiness: { score: 80, acwr_ratio: 1.0 },
-    weeklySplitCounts: { upper: 2, legs: 2, core: 0 },
-    lastDisplayedSplit: 'upper',
-    focusMode: 'auto',
+    recentSessions: [{ date: '2026-12-19', name: 'Leg Day', exercises: ['Bulgarian Split Squat', 'Romanian Deadlift'] }],
+    todayPractice: { practice_tier: 'easy', already_lifted_today: false },
+    todayRun: { distance_mi: 3.0, intensity: 'easy' },
+    readiness: { score: 35, acwr_ratio: 1.05 },
+    weeklySplitCounts: { upper: 0, legs: 2, core: 0 },
   });
-  assert.equal(regenRotation.recommendedSplit, 'Core & Athletic Mobility');
-  const regenUser = JSON.parse(regenRotation.userPrompt) as Record<string, unknown>;
-  assert.deepEqual(regenUser.weekly_split_counts, { upper: 2, legs: 2, core: 0 });
-  assert.equal(regenUser.last_displayed_split, 'upper');
-
-  // Explicit focus pill overrides auto rotation
-  const quickMode = buildStrengthPrompt({
-    equipment: ['Bodyweight'],
-    strengthHistory: [],
-    focusMode: 'quick_15m',
-  });
-  assert.match(quickMode.systemPrompt, /3-4 exercises/i);
+  assert.equal(easyDay.targetMinutes, 45);
+  assert.match(easyDay.recommendedSplit, /Upper Body Hypertrophy/i);
+  assert.match(easyDay.systemPrompt, /45-50 min/i);
 });

@@ -103,6 +103,11 @@ export function isTrackWorkoutActivity(activity: Pick<WatchActivity, 'activity_t
   );
 }
 
+/** Format track distances strictly in meters (e.g. 7,360 m, 600 m). */
+export function formatTrackMeters(meters: number): string {
+  return `${Math.max(0, Math.round(meters)).toLocaleString('en-US')} m`;
+}
+
 function fmtMinSec(sec: number): string {
   const rounded = Math.max(0, Math.round(sec));
   const m = Math.floor(rounded / 60);
@@ -165,8 +170,9 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   const all = ctx.allActivities ?? [];
   const intervals = ctx.intervals && ctx.intervals.work_count >= 2 ? ctx.intervals : null;
 
-  const distMi = Math.max(0, activity.distance_m / 1609.344);
-  const distKm = Math.max(0, activity.distance_m / 1000);
+  const distM = Math.max(0, activity.distance_m);
+  const distMi = distM / 1609.344;
+  const distKm = distM / 1000;
   const durS = Math.max(0, activity.duration_s);
   const paceSPerMi = distMi > 0.05 && durS > 0 ? durS / distMi : null;
   const paceSPerKm = distKm > 0.08 && durS > 0 ? durS / distKm : null;
@@ -188,8 +194,8 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     activity.avg_cadence != null && activity.avg_cadence > 0 ? activity.avg_cadence : null;
   const estSteps = avgCadence != null && durS > 0 ? Math.round((avgCadence * durS) / 60) : null;
   const estStrideM =
-    estSteps != null && estSteps > 0 && activity.distance_m > 50 && avgCadence != null && avgCadence >= 110
-      ? Number((activity.distance_m / estSteps).toFixed(2))
+    estSteps != null && estSteps > 0 && distM > 50 && avgCadence != null && avgCadence >= 110
+      ? Number((distM / estSteps).toFixed(2))
       : null;
 
   const marathonPace = zones?.marathon?.pace_s ?? 430;
@@ -197,11 +203,13 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   const intervalPace = zones?.interval?.pace_s ?? 355;
 
   const isTrack = isTrackWorkoutActivity(activity);
+  const distDisplay = isTrack ? formatTrackMeters(distM) : `${distMi.toFixed(2)} mi`;
+
   const isVeryShort = distMi < 0.75 || durS < 300;
   const isMileEffort = distMi >= 0.85 && distMi <= 1.25 && paceSPerMi != null && paceSPerMi <= thresholdPace;
   const isFastPace = paceSPerMi != null && paceSPerMi <= intervalPace + 12;
-  const isFastShortRep = paceSPerKm != null && paceSPerKm <= 235; // <= ~3:55/km (~6:18/mi)
-  const isWarmupCooldownShort = paceSPerKm != null && paceSPerKm > 235 && paceSPerKm <= 360; // 3:56-6:00/km
+  const isFastShortRep = paceSPerMi != null && paceSPerMi <= 378; // <= ~6:18/mi
+  const isWarmupCooldownShort = paceSPerMi != null && paceSPerMi > 378 && paceSPerMi <= 580; // 6:19–9:40/mi
   const isThresholdPace = paceSPerMi != null && paceSPerMi <= thresholdPace + 18;
   const isSteadyPace = paceSPerMi != null && paceSPerMi <= marathonPace + 18;
   const isHighHr = pctMaxHr != null && pctMaxHr >= 88;
@@ -245,7 +253,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     filterGroup = 'short';
   } else if (isMileEffort) {
     category = 'race';
-    categoryLabel = 'Mile Time Trial';
+    categoryLabel = '1600m / Mile Effort';
     filterGroup = 'hard';
   } else if (distMi >= 2.8 && distMi <= 3.35 && paceSPerMi != null && paceSPerMi <= thresholdPace + 10) {
     category = 'race';
@@ -281,14 +289,23 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     filterGroup = 'easy';
   }
 
-  const workPaceKmFmt =
-    intervals?.work_pace_s_per_km != null ? `${fmtMinSec(intervals.work_pace_s_per_km)}/km` : null;
+  // Pace is ALWAYS min/mile; track distances are ALWAYS meters
   const workPaceMiFmt =
-    intervals?.work_pace_s_per_mi != null ? `${fmtMinSec(intervals.work_pace_s_per_mi)}/mi` : null;
+    intervals?.work_pace_s_per_mi != null
+      ? `${fmtMinSec(intervals.work_pace_s_per_mi)}/mi`
+      : intervals?.work_pace_s_per_km != null
+        ? `${fmtMinSec(intervals.work_pace_s_per_km * 1.609344)}/mi`
+        : null;
+  const fastestRepMiFmt =
+    intervals?.fastest_rep_pace_s_per_mi != null
+      ? `${fmtMinSec(intervals.fastest_rep_pace_s_per_mi)}/mi`
+      : intervals?.fastest_rep_pace_s_per_km != null
+        ? `${fmtMinSec(intervals.fastest_rep_pace_s_per_km * 1.609344)}/mi`
+        : null;
   const workDistLabel = intervals
-    ? intervals.work_distance_m >= 1000
-      ? `${(intervals.work_distance_m / 1000).toFixed(2)} km`
-      : `${intervals.work_distance_m} m`
+    ? isTrack
+      ? formatTrackMeters(intervals.work_distance_m)
+      : `${(intervals.work_distance_m / 1609.344).toFixed(2)} mi`
     : null;
 
   const runningPeers = all.filter((a) => a.id !== activity.id && a.distance_m >= 1200);
@@ -313,14 +330,12 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   let score = 78;
 
   // ── 1. Pace vs Heart Rate Efficiency ──
-  if (intervals && workPaceKmFmt) {
+  if (intervals && workPaceMiFmt) {
     score += 10;
     well.push({
       title: `Fast work reps (${intervals.work_count} intervals)`,
-      detail: `Averaged ${workPaceKmFmt}${workPaceMiFmt ? ` (${workPaceMiFmt})` : ''} across ${workDistLabel} of active work${
-        intervals.fastest_rep_pace_s_per_km
-          ? `, peaking at ${fmtMinSec(intervals.fastest_rep_pace_s_per_km)}/km`
-          : ''
+      detail: `Averaged ${workPaceMiFmt} across ${workDistLabel} of active work${
+        fastestRepMiFmt ? `, peaking at ${fastestRepMiFmt}` : ''
       }.`,
     });
     if (activity.max_hr != null && activity.max_hr >= maxHrRef - 16) {
@@ -352,7 +367,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
       score += 10;
       well.push({
         title: 'Committed race-level output',
-        detail: `Held ${paceFmt} over ${distMi.toFixed(2)} mi at ${activity.avg_hr} bpm avg${
+        detail: `Held ${paceFmt} over ${distDisplay} at ${activity.avg_hr} bpm avg${
           activity.max_hr ? ` (peaking at ${activity.max_hr} bpm)` : ''
         }.`,
       });
@@ -367,7 +382,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
         score += 8;
         well.push({
           title: 'High-intensity track interval stimulus',
-          detail: `Averaged ${activity.avg_hr} bpm${activity.max_hr ? ` (peak ${activity.max_hr} bpm)` : ''} across ${distKm.toFixed(2)} km total including recovery reps.`,
+          detail: `Averaged ${activity.avg_hr} bpm${activity.max_hr ? ` (peak ${activity.max_hr} bpm)` : ''} across ${distDisplay} total including recovery reps.`,
         });
       } else if (zoneInfo && zoneInfo.index >= 4) {
         score += 6;
@@ -405,7 +420,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
       score -= 8;
       bad.push({
         title: `Frequent pauses or walking (${avgCadence} spm avg)`,
-        detail: `${distMi.toFixed(2)} mi took ${formatTime(durS)} (${paceFmt}), pulling average cadence down to ${avgCadence} spm.`,
+        detail: `${distDisplay} took ${formatTime(durS)} (${paceFmt}), pulling average cadence down to ${avgCadence} spm.`,
       });
       fixes.push({
         action: 'Swap unplanned stops for steady jogging or structured walk/run intervals',
@@ -466,7 +481,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     if (!isFastShortRep) {
       bad.push({
         title: 'Short standalone clip',
-        detail: `At ${isTrack ? `${Math.round(activity.distance_m)} m` : `${distMi.toFixed(2)} mi`} (${formatTime(durS)}), this looks like a warmup, cooldown, or drill rather than a full workout.`,
+        detail: `At ${distDisplay} (${formatTime(durS)}), this looks like a warmup, cooldown, or drill rather than a full workout.`,
       });
       fixes.push({
         action: 'Keep logging reps inside one structured workout when tracking full-session load',
@@ -477,7 +492,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     score += 4;
     well.push({
       title: 'Above-average session volume',
-      detail: `${distMi.toFixed(2)} mi is ${Math.round(((distMi / peerAvgDistMi) - 1) * 100)}% longer than your recent average (${peerAvgDistMi.toFixed(2)} mi).`,
+      detail: `${distDisplay} is ${Math.round(((distMi / peerAvgDistMi) - 1) * 100)}% longer than your recent average (${peerAvgDistMi.toFixed(2)} mi).`,
     });
   }
 
@@ -514,11 +529,11 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     });
   }
 
-  // ── Ensure every section has crisp, honest, non-empty guidance ──
+  // ── Ensure every section has crisp, honest guidance ──
   if (well.length === 0) {
     well.push({
       title: isFastShortRep ? 'Sharp turnover rep' : 'Consistent training logged',
-      detail: `Completed ${isTrack ? (activity.distance_m < 1000 ? `${Math.round(activity.distance_m)} m` : `${distKm.toFixed(2)} km`) : `${distMi.toFixed(2)} mi`} in ${formatTime(durS)} (${isTrack ? paceKmFmt : paceFmt}).`,
+      detail: `Completed ${distDisplay} in ${formatTime(durS)} (${paceFmt}).`,
     });
   }
   if (bad.length === 0) {
@@ -541,9 +556,9 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
         : 'Repeat this disciplined pacing next session',
       target:
         category === 'race'
-          ? 'Even first half, then build through the final mile'
-          : isTrackIntervals && workPaceKmFmt
-            ? `Target ${workPaceKmFmt} work rep average with controlled first rep`
+          ? 'Even first half, then build through the final stretch'
+          : isTrackIntervals && workPaceMiFmt
+            ? `Target ${workPaceMiFmt} work rep average with controlled first rep`
             : `Easy days ${zones?.easy?.label ?? 'conversational'} · Work days ${zones?.threshold?.label ?? 'controlled threshold'}`,
     });
   }
@@ -642,13 +657,13 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   else if (score >= 72) verdict = 'Solid';
   else verdict = 'Push Carefully';
 
-  let headline = `${categoryLabel} logged at ${isTrack ? paceKmFmt : paceFmt}`;
-  if (intervals && workPaceKmFmt) {
-    headline = `${intervals.work_count} fast reps averaging ${workPaceKmFmt}${workPaceMiFmt ? ` (${workPaceMiFmt})` : ''} across ${workDistLabel} of work.`;
+  let headline = `${categoryLabel} logged at ${paceFmt}`;
+  if (intervals && workPaceMiFmt) {
+    headline = `${intervals.work_count} fast reps averaging ${workPaceMiFmt} across ${workDistLabel} of work.`;
   } else if (isTrackIntervals) {
-    headline = `Track interval session · ${distKm.toFixed(2)} km total${activity.max_hr ? ` (peak ${activity.max_hr} bpm)` : ''}.`;
+    headline = `Track interval session · ${distDisplay} total${activity.max_hr ? ` (peak ${activity.max_hr} bpm)` : ''}.`;
   } else if (category === 'race') {
-    headline = `High-output ${distMi.toFixed(2)} mi effort at ${paceFmt}${elevPerMiFt >= 45 ? ' over rolling terrain' : ''}.`;
+    headline = `High-output ${distDisplay} effort at ${paceFmt}${elevPerMiFt >= 45 ? ' over rolling terrain' : ''}.`;
   } else if (category === 'threshold' && isVeryHighHr && !isThresholdPace) {
     headline = `Solid work, though heart rate ran hot for ${paceFmt}.`;
   } else if (category === 'easy' && verdict === 'Easy Win') {
@@ -657,26 +672,26 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     headline = `Stop-and-go session — steady effort beats breaks for endurance gains.`;
   } else if (category === 'short') {
     headline = isFastShortRep
-      ? `Fast ${formatTime(durS)} speed rep at ${isTrack ? paceKmFmt : paceFmt}.`
+      ? `Fast ${formatTime(durS)} speed rep at ${paceFmt}.`
       : isWarmupCooldownShort
-        ? `Easy ${isTrack ? `${Math.round(activity.distance_m)} m` : `${distMi.toFixed(2)} mi`} warmup / cooldown at ${isTrack ? paceKmFmt : paceFmt}.`
+        ? `Easy ${distDisplay} warmup / cooldown at ${paceFmt}.`
         : `Short ${formatTime(durS)} shakeout / drill.`;
   } else if (category === 'long') {
-    headline = `Strong endurance builder covering ${distMi.toFixed(2)} mi.`;
+    headline = `Strong endurance builder covering ${distDisplay}.`;
   }
 
   const summary =
-    intervals && workPaceKmFmt
-      ? `Total session ${distKm.toFixed(2)} km (${distMi.toFixed(2)} mi) in ${formatTime(durS)} — ${intervals.work_count} active reps totaled ${workDistLabel} in ${formatTime(intervals.work_duration_s)} at ${workPaceKmFmt}${activity.avg_hr != null ? `, avg HR ${activity.avg_hr} bpm` : ''}${activity.max_hr != null ? ` (max ${activity.max_hr} bpm)` : ''}.`
-      : `You covered ${isTrack ? `${distKm.toFixed(2)} km (${distMi.toFixed(2)} mi)` : `${distMi.toFixed(2)} mi (${distKm.toFixed(2)} km)`} in ${formatTime(durS)} at ${isTrack ? paceKmFmt : paceFmt}${
+    intervals && workPaceMiFmt
+      ? `Total session ${distDisplay} in ${formatTime(durS)} — ${intervals.work_count} active reps totaled ${workDistLabel} in ${formatTime(intervals.work_duration_s)} at ${workPaceMiFmt}${activity.avg_hr != null ? `, avg HR ${activity.avg_hr} bpm` : ''}${activity.max_hr != null ? ` (max ${activity.max_hr} bpm)` : ''}.`
+      : `You covered ${distDisplay} in ${formatTime(durS)} at ${paceFmt}${
           activity.avg_hr != null ? `, averaging ${activity.avg_hr} bpm` : ''
         }${elevFt > 0 ? ` with +${Math.round(elevFt)} ft of climb` : ''}.${
           avgCadence != null && !isTrackIntervals ? ` Average cadence was ${avgCadence} spm.` : ''
         }`;
 
-  const coachPrompt = intervals && workPaceKmFmt
-    ? `Analyze my interval workout from ${activity.date} (${activity.name}): ${intervals.work_count} work reps totaling ${workDistLabel} at ${workPaceKmFmt} (${workPaceMiFmt ?? paceFmt}), total session ${distKm.toFixed(2)} km in ${formatTime(durS)}, avg HR ${activity.avg_hr ?? 'N/A'} bpm, max HR ${activity.max_hr ?? 'N/A'} bpm. Break down my rep pacing, what it built, and how to execute the next track session.`
-    : `Analyze this run from ${activity.date} (${activity.name}): ${isTrack ? `${distKm.toFixed(2)} km` : `${distMi.toFixed(2)} mi`} in ${formatTime(durS)} (${isTrack ? paceKmFmt : paceFmt}), avg HR ${
+  const coachPrompt = intervals && workPaceMiFmt
+    ? `Analyze my interval workout from ${activity.date} (${activity.name}): ${intervals.work_count} work reps totaling ${workDistLabel} at ${workPaceMiFmt}, total session ${distDisplay} in ${formatTime(durS)}, avg HR ${activity.avg_hr ?? 'N/A'} bpm, max HR ${activity.max_hr ?? 'N/A'} bpm. Break down my rep pacing, what it built, and how to execute the next track session.`
+    : `Analyze this run from ${activity.date} (${activity.name}): ${distDisplay} in ${formatTime(durS)} (${paceFmt}), avg HR ${
         activity.avg_hr ?? 'N/A'
       } bpm, max HR ${activity.max_hr ?? 'N/A'} bpm, elevation +${Math.round(elevFt)} ft, avg cadence ${
         avgCadence ?? 'N/A'

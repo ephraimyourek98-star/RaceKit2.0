@@ -17,6 +17,7 @@ import {
 import { formatTime } from '../lib/predictionEngine';
 import {
   analyzeRun,
+  formatTrackMeters,
   formatTrainingEffectLabel,
   isTrackWorkoutActivity,
 } from '../lib/runAnalysis';
@@ -53,28 +54,21 @@ function fmtDurShort(sec: number | null | undefined): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
-/** Format seconds-per-unit strictly as M:SS with NO hardcoded "/mi" suffix. */
-function fmtPaceCore(secPerUnit: number | null | undefined): string {
-  if (secPerUnit == null || !Number.isFinite(secPerUnit) || secPerUnit <= 0) return '—';
-  let m = Math.floor(secPerUnit / 60);
-  let s = Math.round(secPerUnit % 60);
+/** Format seconds-per-mile cleanly as M:SS/mi. */
+function fmtPaceMi(secPerMi: number | null | undefined): string {
+  if (secPerMi == null || !Number.isFinite(secPerMi) || secPerMi <= 0) return '—';
+  let m = Math.floor(secPerMi / 60);
+  let s = Math.round(secPerMi % 60);
   if (s === 60) {
     m += 1;
     s = 0;
   }
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}/mi`;
 }
 
-function fmtPaceWithUnit(secPerUnit: number | null | undefined, useMetric: boolean): string {
-  const core = fmtPaceCore(secPerUnit);
-  if (core === '—') return '—';
-  return `${core}${useMetric ? '/km' : '/mi'}`;
-}
-
-function speedToPaceFmt(mps: number | null | undefined, useMetric: boolean): string | null {
+function speedToPaceMiFmt(mps: number | null | undefined): string | null {
   if (mps == null || !Number.isFinite(mps) || mps <= 0.5) return null;
-  const sec = useMetric ? 1000 / mps : 1609.344 / mps;
-  return fmtPaceWithUnit(sec, useMetric);
+  return fmtPaceMi(1609.344 / mps);
 }
 
 function teBadgeClasses(raw: string | null | undefined): string {
@@ -133,7 +127,6 @@ export function RunDetailDrawer({
   allActivities,
   health,
   zones,
-  unitSystem,
   onClose,
   onSelectActivity,
 }: RunDetailDrawerProps) {
@@ -232,10 +225,9 @@ export function RunDetailDrawer({
   const weather = detail?.weather ?? null;
   const timeseries = detail?.timeseries ?? [];
 
+  // Track workouts: distances strictly in meters (m). Non-track runs: miles (mi).
+  // ALL paces everywhere: strictly min/mile (/mi).
   const isTrack = isTrackWorkoutActivity(activity);
-  const isMetric = unitSystem === 'metric';
-  // Track workouts always show splits in metric (m / km); road/XC follow unitSystem (default miles)
-  const useMetricSplits = isTrack || isMetric;
 
   const workSplits = splits.filter((s) => s.split_role === 'work');
   const hasIntervalSplits = Boolean(intervals && intervals.work_count >= 2 && workSplits.length >= 2);
@@ -283,7 +275,7 @@ export function RunDetailDrawer({
     }
   })();
 
-  // Real split pacing feedback (uses work reps for intervals, or full splits >= 0.8 mi for continuous runs)
+  // Real split pacing feedback (always in /mi)
   const isStaleSplitMsg = (text: string) =>
     /not included in this summary sync|summary sync.*split|no per-mile splits|per-mile splits are not/i.test(text);
 
@@ -294,19 +286,21 @@ export function RunDetailDrawer({
   );
 
   if (hasIntervalSplits) {
-    const validReps = workSplits.filter((s) => s.pace_s_per_km != null && Number.isFinite(s.pace_s_per_km));
+    const validReps = workSplits.filter((s) => s.pace_s_per_mi != null && Number.isFinite(s.pace_s_per_mi));
     if (validReps.length >= 2) {
       let fastest = validReps[0];
       let slowest = validReps[0];
       for (const r of validReps) {
-        if (r.pace_s_per_km! < fastest.pace_s_per_km!) fastest = r;
-        if (r.pace_s_per_km! > slowest.pace_s_per_km!) slowest = r;
+        if (r.pace_s_per_mi! < fastest.pace_s_per_mi!) fastest = r;
+        if (r.pace_s_per_mi! > slowest.pace_s_per_mi!) slowest = r;
       }
-      const fastFmt = fmtPaceWithUnit(fastest.pace_s_per_km!, true);
-      const slowFmt = fmtPaceWithUnit(slowest.pace_s_per_km!, true);
+      const fastFmt = fmtPaceMi(fastest.pace_s_per_mi!);
+      const slowFmt = fmtPaceMi(slowest.pace_s_per_mi!);
+      const fastDist = isTrack ? formatTrackMeters(fastest.distance_m) : `${fastest.distance_mi.toFixed(2)} mi`;
+      const slowDist = isTrack ? formatTrackMeters(slowest.distance_m) : `${slowest.distance_mi.toFixed(2)} mi`;
       displayWell.unshift({
         title: `Interval range: ${fastFmt} fastest rep`,
-        detail: `${validReps.length} active reps ranged from ${fastFmt} (${fastest.distance_m} m) to ${slowFmt} (${slowest.distance_m} m).`,
+        detail: `${validReps.length} active reps ranged from ${fastFmt} (${fastDist}) to ${slowFmt} (${slowDist}).`,
       });
     }
   } else if (splits.length > 0) {
@@ -334,26 +328,26 @@ export function RunDetailDrawer({
       if (spreadS <= 10) {
         displayWell.unshift({
           title: 'Even pacing across splits',
-          detail: `Full splits stayed within ${spreadS}s/mi (${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)} on split ${fastest.label} to ${fmtPaceWithUnit(slowest.pace_s_per_mi!, false)} on split ${slowest.label}).`,
+          detail: `Full splits stayed within ${spreadS}s/mi (${fmtPaceMi(fastest.pace_s_per_mi!)} on split ${fastest.label} to ${fmtPaceMi(slowest.pace_s_per_mi!)} on split ${slowest.label}).`,
         });
       } else if (deltaS <= -4) {
         displayWell.unshift({
           title: 'Negative split finish',
-          detail: `Second half averaged ${fmtPaceWithUnit(secondAvg, false)} vs ${fmtPaceWithUnit(firstAvg, false)} early (fastest split ${fastest.label} at ${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)}).`,
+          detail: `Second half averaged ${fmtPaceMi(secondAvg)} vs ${fmtPaceMi(firstAvg)} early (fastest split ${fastest.label} at ${fmtPaceMi(fastest.pace_s_per_mi!)}).`,
         });
       } else if (deltaS >= 8) {
         displayBad.unshift({
           title: 'Positive split fade',
-          detail: `Slowed from ${fmtPaceWithUnit(firstAvg, false)} in the first half to ${fmtPaceWithUnit(secondAvg, false)} late (${spreadS}s/mi spread: split ${fastest.label} ${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)} vs split ${slowest.label} ${fmtPaceWithUnit(slowest.pace_s_per_mi!, false)}).`,
+          detail: `Slowed from ${fmtPaceMi(firstAvg)} in the first half to ${fmtPaceMi(secondAvg)} late (${spreadS}s/mi spread: split ${fastest.label} ${fmtPaceMi(fastest.pace_s_per_mi!)} vs split ${slowest.label} ${fmtPaceMi(slowest.pace_s_per_mi!)}).`,
         });
         displayFixes.unshift({
           action: `Open closer to average pace instead of surging split ${fastest.label}`,
-          target: `${fmtPaceWithUnit(Math.round(avgPaceS), false)} through mile 1`,
+          target: `${fmtPaceMi(Math.round(avgPaceS))} through mile 1`,
         });
       } else {
         displayBad.unshift({
           title: 'Mile-to-mile pace swing',
-          detail: `${spreadS}s/mi spread between split ${fastest.label} (${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)}) and split ${slowest.label} (${fmtPaceWithUnit(slowest.pace_s_per_mi!, false)}).`,
+          detail: `${spreadS}s/mi spread between split ${fastest.label} (${fmtPaceMi(fastest.pace_s_per_mi!)}) and split ${slowest.label} (${fmtPaceMi(slowest.pace_s_per_mi!)}).`,
         });
         displayFixes.unshift({
           action: 'Smooth out effort surges across rolling splits',
@@ -364,12 +358,11 @@ export function RunDetailDrawer({
   }
 
   const workPacePrimary =
-    intervals && intervals.work_pace_s_per_km && intervals.work_pace_s_per_mi
-      ? fmtPaceWithUnit(
-          useMetricSplits ? intervals.work_pace_s_per_km : intervals.work_pace_s_per_mi,
-          useMetricSplits
-        )
-      : null;
+    intervals && intervals.work_pace_s_per_mi
+      ? fmtPaceMi(intervals.work_pace_s_per_mi)
+      : intervals && intervals.work_pace_s_per_km
+        ? fmtPaceMi(intervals.work_pace_s_per_km * 1.609344)
+        : null;
 
   // Build populated-only stat rows (hide every empty "—" metric)
   const aerobicTe = ds?.aerobic_te ?? activity.aerobic_te ?? null;
@@ -424,15 +417,10 @@ export function RunDetailDrawer({
     { label: 'Work rep pace', value: workPacePrimary },
     {
       label: workPacePrimary ? 'Overall pace (w/ rest)' : 'Avg pace',
-      value:
-        ds?.avg_speed_mps != null
-          ? speedToPaceFmt(ds.avg_speed_mps, useMetricSplits)
-          : useMetricSplits
-            ? debrief.paceKmFmt
-            : debrief.paceFmt,
+      value: ds?.avg_speed_mps != null ? speedToPaceMiFmt(ds.avg_speed_mps) : debrief.paceFmt,
     },
-    { label: 'GAP', value: speedToPaceFmt(ds?.gap_speed_mps, useMetricSplits) },
-    { label: 'Max pace', value: speedToPaceFmt(ds?.max_speed_mps, useMetricSplits) },
+    { label: 'GAP', value: speedToPaceMiFmt(ds?.gap_speed_mps) },
+    { label: 'Max pace', value: speedToPaceMiFmt(ds?.max_speed_mps) },
     {
       label: timingParts.length === 3 ? 'Moving / Timer / Elapsed' : timingParts.length === 2 ? 'Moving / Timer' : 'Duration',
       value: timingParts.length > 0 ? timingParts.join(' / ') : null,
@@ -533,17 +521,15 @@ export function RunDetailDrawer({
       const repLines = hasIntervalSplits
         ? workSplits.map((r, i) => ({
             rep: i + 1,
-            distance_m: r.distance_m,
+            distance: isTrack ? formatTrackMeters(r.distance_m) : `${r.distance_mi.toFixed(2)} mi`,
             time: fmtDurShort(r.duration_s),
-            pace_per_km: r.pace_s_per_km ? fmtPaceWithUnit(r.pace_s_per_km, true) : '—',
+            pace: fmtPaceMi(r.pace_s_per_mi),
             avg_hr: r.avg_hr,
           }))
         : splits.slice(0, 12).map((s) => ({
             split: s.label,
-            distance: useMetricSplits ? `${s.distance_m}m` : `${s.distance_mi.toFixed(2)} mi`,
-            pace: useMetricSplits
-              ? fmtPaceWithUnit(s.pace_s_per_km, true)
-              : fmtPaceWithUnit(s.pace_s_per_mi, false),
+            distance: isTrack ? formatTrackMeters(s.distance_m) : `${s.distance_mi.toFixed(2)} mi`,
+            pace: fmtPaceMi(s.pace_s_per_mi),
             avg_hr: s.avg_hr,
           }));
 
@@ -559,15 +545,13 @@ export function RunDetailDrawer({
               date: activity.date,
               name: activity.name,
               category: debrief.categoryLabel,
-              distanceFormatted: useMetricSplits
-                ? `${debrief.distKm.toFixed(2)} km`
+              distanceFormatted: isTrack
+                ? formatTrackMeters(activity.distance_m)
                 : `${debrief.distMi.toFixed(2)} mi`,
               durationFormatted: formatTime(ds?.duration_s ?? activity.duration_s),
               avgPaceFormatted: workPacePrimary
                 ? `${workPacePrimary} (work reps)`
-                : useMetricSplits
-                  ? debrief.paceKmFmt
-                  : debrief.paceFmt,
+                : debrief.paceFmt,
               avgHr: activity.avg_hr,
               maxHr: activity.max_hr,
               trainingEffectLabel: formattedTeLabel !== '—' ? formattedTeLabel : null,
@@ -691,22 +675,20 @@ export function RunDetailDrawer({
             <p className="mt-3 text-xs leading-relaxed text-[#94A3B8]">{debrief.summary}</p>
           </div>
 
-          {/* Primary Summary Strip */}
+          {/* Primary Summary Strip — Track distance in meters, ALL paces in /mi */}
           <div className="flex flex-wrap items-start gap-x-8 gap-y-4 rounded-xl border border-white/[0.11] bg-[#18202E] px-5 py-4">
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-[#94A3B8]">Total Distance</div>
               <div className="mt-1 text-2xl font-semibold leading-tight tabular-nums text-[#F8FAFC] whitespace-nowrap">
-                {useMetricSplits
-                  ? activity.distance_m < 1000
-                    ? `${Math.round(activity.distance_m)} m`
-                    : `${debrief.distKm.toFixed(2)} km`
+                {isTrack
+                  ? formatTrackMeters(activity.distance_m)
                   : `${debrief.distMi.toFixed(2)} mi`}
               </div>
               {intervals && (
                 <div className="mt-0.5 text-[11px] tabular-nums text-[#CBD5E1]">
-                  {intervals.work_distance_m >= 1000
-                    ? `${(intervals.work_distance_m / 1000).toFixed(2)} km`
-                    : `${intervals.work_distance_m} m`}{' '}
+                  {isTrack
+                    ? formatTrackMeters(intervals.work_distance_m)
+                    : `${(intervals.work_distance_m / 1609.344).toFixed(2)} mi`}{' '}
                   work · {intervals.work_count} reps
                 </div>
               )}
@@ -721,11 +703,11 @@ export function RunDetailDrawer({
                   workPacePrimary ? 'text-[#1A9FFF]' : 'text-[#F8FAFC]'
                 }`}
               >
-                {workPacePrimary ?? (useMetricSplits ? debrief.paceKmFmt : debrief.paceFmt)}
+                {workPacePrimary ?? debrief.paceFmt}
               </div>
               {workPacePrimary && (
                 <div className="mt-0.5 text-[11px] tabular-nums text-[#94A3B8]">
-                  Overall {useMetricSplits ? debrief.paceKmFmt : debrief.paceFmt} w/ rest
+                  Overall {debrief.paceFmt} w/ rest
                 </div>
               )}
             </div>
@@ -758,19 +740,20 @@ export function RunDetailDrawer({
             />
           )}
 
-          {/* Synced Garmin-Style Telemetry Charts */}
+          {/* Synced Garmin-Style Telemetry Charts (Pace ALWAYS /mi, distance in meters on track) */}
           {timeseries.length > 0 && (
             <section className="space-y-3 border-t border-white/[0.11] pt-6">
               <h3 className="text-xs font-semibold text-[#F8FAFC]">Telemetry</h3>
               <ActivityTelemetryCharts
                 timeseries={timeseries}
                 distanceMi={debrief.distMi}
-                useMetric={useMetricSplits}
+                distanceM={activity.distance_m}
+                isTrack={isTrack}
               />
             </section>
           )}
 
-          {/* Per-Split Table — Track in m / km (Work reps first), Road/XC in miles */}
+          {/* Per-Split Table — Track distances strictly in meters, ALL paces in /mi */}
           {splits.length > 0 && (
             <section className="space-y-3 border-t border-white/[0.11] pt-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -808,7 +791,7 @@ export function RunDetailDrawer({
                   )}
                 </div>
                 <span className="text-[11px] font-medium tabular-nums text-[#94A3B8]">
-                  {isTrack ? 'Track · Metric (m / km)' : useMetricSplits ? 'Kilometers' : 'Miles'}
+                  {isTrack ? 'Track · Meters · Pace /mi' : 'Miles · Pace /mi'}
                 </span>
               </div>
 
@@ -820,9 +803,7 @@ export function RunDetailDrawer({
                         {hasIntervalSplits && splitFilter === 'work' ? 'Rep' : 'Split'}
                       </th>
                       <th scope="col" className="py-2 px-2 text-right font-medium">Time</th>
-                      <th scope="col" className="py-2 px-2 text-right font-medium">
-                        Pace ({useMetricSplits ? '/km' : '/mi'})
-                      </th>
+                      <th scope="col" className="py-2 px-2 text-right font-medium">Pace (/mi)</th>
                       <th scope="col" className="py-2 px-2 text-right font-medium">HR (avg/max)</th>
                       <th scope="col" className="py-2 px-2 text-right font-medium">Cad</th>
                       <th scope="col" className="py-2 pl-2 text-right font-medium">Pwr</th>
@@ -834,14 +815,9 @@ export function RunDetailDrawer({
                         s.split_role === 'recovery' ||
                         s.split_role === 'rest' ||
                         s.split_role === 'cooldown';
-                      const distText = useMetricSplits
-                        ? s.distance_m < 1000
-                          ? `${s.distance_m} m`
-                          : `${(s.distance_m / 1000).toFixed(2)} km`
+                      const distText = isTrack
+                        ? formatTrackMeters(s.distance_m)
                         : `${s.distance_mi.toFixed(2)} mi`;
-                      const paceVal = useMetricSplits
-                        ? s.pace_s_per_km ?? (s.pace_s_per_mi != null ? s.pace_s_per_mi / 1.609344 : null)
-                        : s.pace_s_per_mi;
                       return (
                         <tr key={`${s.index}-${rowIdx}`} className={isRestRow ? 'opacity-55' : ''}>
                           <td className="py-2.5 pr-3 text-[#F8FAFC] whitespace-nowrap">
@@ -865,7 +841,7 @@ export function RunDetailDrawer({
                             {fmtDurShort(s.duration_s)}
                           </td>
                           <td className="py-2.5 px-2 text-right font-semibold text-[#1A9FFF] whitespace-nowrap">
-                            {paceVal != null ? fmtPaceWithUnit(paceVal, useMetricSplits) : '—'}
+                            {fmtPaceMi(s.pace_s_per_mi)}
                           </td>
                           <td className="py-2.5 px-2 text-right text-[#CBD5E1] whitespace-nowrap">
                             {s.avg_hr != null ? Math.round(s.avg_hr) : '—'}

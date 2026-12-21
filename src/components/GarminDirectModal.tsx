@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, KeyRound, Link2, Loader2, ShieldCheck, X } from 'lucide-react';
+import { getSupabaseAccessToken } from '../lib/supabaseClient';
 
 interface GarminDirectModalProps {
   isOpen: boolean;
@@ -29,7 +30,12 @@ export function GarminDirectModal({
     setApiKey('');
 
     let active = true;
-    fetch('/api/garmin/status', { credentials: 'same-origin' })
+    void getSupabaseAccessToken()
+      .then((sbTok) => {
+        const headers: Record<string, string> = {};
+        if (sbTok) headers['x-supabase-token'] = sbTok;
+        return fetch('/api/garmin/status', { headers, credentials: 'same-origin' });
+      })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { hybrid_garmlink_linked?: boolean } | null) => {
         if (active && data) {
@@ -131,7 +137,7 @@ export function GarminDirectModal({
             <p className="mt-1.5 leading-relaxed text-[#94A3B8]">
               Garmin Direct pulls unlimited 365-day runs, sleep, HRV, and raw .FIT splits instantly.
               Linking Garmlink alongside it also fills Training Readiness, 4-Week Load Focus,
-              Lactate Threshold, Watch Race Forecast, and Shoe Mileage.
+              Lactate Threshold, Watch Race Forecast, Accepted PRs, and Shoe Mileage.
             </p>
           </div>
 

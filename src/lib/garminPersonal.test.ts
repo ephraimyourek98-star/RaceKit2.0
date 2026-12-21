@@ -72,7 +72,7 @@ test('extractFitFromArchive extracts .FIT from deflated ZIP, stored ZIP, and raw
   assert.deepEqual(extractFitFromArchive(makeSimpleZip('12345_ACTIVITY.fit', fakeFit, false)), fakeFit);
 });
 
-test('exchangePersonalApiKey parses plain-text JWT, caches 24h, derives PRs/VO2max/intensity/BB, and ignores 403 on optional endpoints', async () => {
+test('exchangePersonalApiKey parses plain-text JWT, caches 24h, derives predictor-compatible PRs/VO2max/intensity/BB, and ignores 403 on optional endpoints', async () => {
   clearBearerTokenCache();
   const futureExp = Math.floor(Date.now() / 1000) + 86400;
   const jwt = makeFakeJwt(futureExp);
@@ -179,6 +179,8 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, derives PRs/VO2m
   assert.equal(synced.activities[0].aerobic_te, 4.3);
   assert.equal(synced.activities[0].anaerobic_te, 2.6);
   assert.equal(synced.health?.vo2max, 54.6); // Running only, never cycling 62.0
+  assert.equal((synced.health as unknown as { vo2max_display?: number }).vo2max_display, 55);
+  assert.equal((synced.health as unknown as { vo2max_precise?: number }).vo2max_precise, 54.6);
   assert.equal(synced.health?.hrv_last_night, 64);
   assert.equal(synced.health?.sleep_score, 84);
   assert.equal(synced.health?.body_battery, 74); // From bodyBatteryValuesArray latest reading
@@ -187,6 +189,7 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, derives PRs/VO2m
   assert.equal(synced.health?.intensity_week_goal, 150);
   assert.equal(synced.health?.respiration_avg_sleep, 13.5);
   assert.equal(synced.prs.length, 3);
+  assert.equal(synced.prs[0].source, 'garmlink_pr'); // Must match PredictionEngine + App PR filter
   assert.equal(synced.health?.hr_zones?.length, 5);
   assert.equal(synced.warnings.length, 0); // Optional 403s must never add noisy warnings
 
@@ -196,14 +199,25 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, derives PRs/VO2m
 
   const vo2Hist = extractPersonalVo2MaxHistory([{ calendarDate: '2026-12-19', generic: { sport: 'RUNNING', vo2MaxPreciseValue: 54.6 } }]);
   assert.equal(vo2Hist[0].precise, 54.6);
-  const prs = derivePrsFromRawActivities([{ activityType: { typeKey: 'running' }, startTimeLocal: '2026-12-19', distance: 5000, duration: 1140 }]);
+  const prs = derivePrsFromRawActivities(
+    [
+      { activityType: { typeKey: 'running' }, startTimeLocal: '2026-01-01', distance: 5000, duration: 1000 }, // >180d old ignored
+      { activityType: { typeKey: 'running' }, startTimeLocal: '2026-12-19', distance: 5000, duration: 1140 },
+    ],
+    '2026-12-20'
+  );
+  assert.equal(prs.length, 1);
   assert.equal(prs[0].label, '5K');
+  assert.equal(prs[0].time_s, 1140);
+  assert.equal(prs[0].source, 'garmlink_pr');
 });
 
-test('mergeHybridSupplement enriches missing Garmin Direct metrics without overwriting live Direct data', () => {
+test('mergeHybridSupplement enriches missing Garmin Direct metrics, prioritizes accepted Garmlink PRs, and merges VO2max history', () => {
   const direct = {
     activities: [],
-    prs: [{ id: 'gm-pr-5k', distance_m: 5000, time_s: 1145, label: '5K', date: '2026-11-21', source: 'garmin_pr' as const }],
+    prs: [
+      { id: 'gm-pr-5k', distance_m: 5000, time_s: 1110, label: '5K', date: '2026-11-21', source: 'garmlink_pr' as const },
+    ],
     gear: [],
     health: {
       date: '2026-12-20',
@@ -228,7 +242,7 @@ test('mergeHybridSupplement enriches missing Garmin Direct metrics without overw
     health_history: [],
     strength_activities: [],
     strength_history: [],
-    vo2max_history: [],
+    vo2max_history: [{ value: 55, precise: 54.6, date: '2026-12-19', source: 'max_metrics' as const }],
     hr_zone_floors: null,
     days_synced: 365,
     endpoints_called: ['/activitylist-service/activities/search/activities'],
@@ -260,6 +274,7 @@ test('mergeHybridSupplement enriches missing Garmin Direct metrics without overw
       },
       garmin_race_predictions: { time_5k_s: 1113, time_10k_s: 2410, time_half_s: 5480, time_marathon_s: 12000 },
     },
+    vo2max_history: [{ value: 52, precise: 51.7, date: '2026-11-22', source: 'max_metrics' as const }],
     gear: [
       {
         gear_id: 'shoe-1',
@@ -276,8 +291,11 @@ test('mergeHybridSupplement enriches missing Garmin Direct metrics without overw
         date_added: '2026-09-07',
       },
     ],
-    prs: [{ id: 'gm-pr-1-mile', distance_m: 1609.344, time_s: 318.88, label: '1 Mile', date: '2026-11-19', source: 'garmin_pr' }],
-    tools_called: ['garmlink_readiness_get', 'garmlink_gear_list'],
+    prs: [
+      { id: 'gm-pr-1-mile', distance_m: 1609.344, time_s: 318.88, label: '1 Mile', date: '2026-11-19', source: 'garmlink_pr' },
+      { id: 'gm-pr-5k', distance_m: 5000, time_s: 1144.75, label: '5K', date: '2026-11-21', source: 'garmlink_pr' },
+    ],
+    tools_called: ['garmlink_readiness_get', 'garmlink_gear_list', 'garmlink_personal_records_get'],
   });
 
   assert.equal(merged.health?.hrv_last_night, 64); // Direct value preserved
@@ -288,6 +306,9 @@ test('mergeHybridSupplement enriches missing Garmin Direct metrics without overw
   assert.equal(merged.health?.garmin_race_predictions?.time_5k_s, 1113);
   assert.equal(merged.gear.length, 1);
   assert.equal(merged.prs.length, 2);
+  // Official accepted Garmlink 5K PR (1144.75s) takes priority over noisy derived split (1110s)
+  assert.equal(merged.prs.find((p) => p.label === '5K')?.time_s, 1144.75);
+  assert.equal(merged.vo2max_history.length, 2);
 });
 
 test('garminPersonalRouter: sealed HttpOnly cookie persists key across simulated server restart', async () => {

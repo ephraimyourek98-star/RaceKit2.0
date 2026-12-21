@@ -17,16 +17,19 @@ import {
   openGarmlinkMcpSession,
   pickTool,
   resolveAllowedOrigin,
+  runWithConcurrency,
   type ResolveOriginOptions,
 } from './garmlinkClient';
 import { GARMLINK_AUTH_BASE, GARMLINK_SEALED_COOKIE_NAME } from './garmlinkRouter';
 import {
+  buildVo2MaxHistory,
   normalizeGarminExtras,
   normalizeGarmlinkGear,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
   type GarmlinkGearItem,
   type NormalizedActivityDetail,
+  type Vo2MaxReading,
 } from './watchData';
 import type { Effort, HealthSnapshot } from './types';
 
@@ -57,10 +60,17 @@ interface SealedGarmlinkToken {
 }
 
 export interface GarmlinkHybridSupplement {
-  health_patch: Partial<HealthSnapshot>;
+  health_patch: Partial<HealthSnapshot> & {
+    vo2max_display?: number | null;
+    vo2max_precise?: number | null;
+    vo2max_date?: string | null;
+    vo2max_history?: Vo2MaxReading[];
+  };
+  vo2max_history?: Vo2MaxReading[];
   gear: GarmlinkGearItem[];
   prs: Effort[];
   tools_called: string[];
+  error?: string | null;
 }
 
 function sha256Hex(val: string): string {
@@ -71,20 +81,21 @@ function deriveKey(secret: string): Buffer {
   return crypto.createHash('sha256').update(secret, 'utf8').digest();
 }
 
-function encryptText(plaintext: string, secret: string): string {
+function encryptRawJson(plaintext: string, secret: string): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', deriveKey(secret), iv);
   const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return Buffer.from(
-    JSON.stringify({
-      v: 1,
-      iv: iv.toString('base64'),
-      tag: tag.toString('base64'),
-      data: enc.toString('base64'),
-    }),
-    'utf8'
-  ).toString('base64url');
+  return JSON.stringify({
+    v: 1,
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: enc.toString('base64'),
+  });
+}
+
+function encryptText(plaintext: string, secret: string): string {
+  return Buffer.from(encryptRawJson(plaintext, secret), 'utf8').toString('base64url');
 }
 
 function decryptText(blob: string, secret: string): string | null {
@@ -171,7 +182,7 @@ function isRequestHttps(req: Request, envAppUrl?: string): boolean {
   return Boolean(envAppUrl?.startsWith('https://'));
 }
 
-const HYBRID_SUPPLEMENT_HEALTH_KEYS: Array<keyof HealthSnapshot> = [
+const HYBRID_SUPPLEMENT_HEALTH_KEYS: Array<string> = [
   'readiness',
   'garmin_race_predictions',
   'lthr_bpm',
@@ -201,13 +212,29 @@ const HYBRID_SUPPLEMENT_HEALTH_KEYS: Array<keyof HealthSnapshot> = [
   'respiration_avg_sleep',
   'respiration_avg_waking',
   'respiration_avg',
+  'vo2max',
+  'vo2max_display',
+  'vo2max_precise',
+  'vo2max_date',
 ];
+
+function mergeVo2HistoryLists(a: Vo2MaxReading[], b: Vo2MaxReading[]): Vo2MaxReading[] {
+  const byDate = new Map<string, Vo2MaxReading>();
+  for (const r of [...a, ...b]) {
+    if (!r.date) continue;
+    const prev = byDate.get(r.date);
+    if (!prev || (prev.precise == null && r.precise != null)) {
+      byDate.set(r.date, r);
+    }
+  }
+  return [...byDate.values()].sort((x, y) => (y.date ?? '').localeCompare(x.date ?? ''));
+}
 
 /**
  * Merge Garmin-exclusive calculated metrics from Garmlink (Readiness, 4-Week Load Focus,
- * Watch Race Forecast, Lactate Threshold/Power Zones, Gear, Accepted PRs) into a live
- * Garmin Direct sync result while keeping Garmin Direct's 365-day activities, sleep, HRV,
- * and daily vitals authoritative.
+ * Watch Race Forecast, Lactate Threshold/Power Zones, Gear, Accepted PRs, VO2max history)
+ * into a live Garmin Direct sync result while keeping Garmin Direct's 365-day activities,
+ * sleep, HRV, and daily vitals authoritative.
  */
 export function mergeHybridSupplement(
   direct: GarminPersonalSyncResult,
@@ -215,15 +242,29 @@ export function mergeHybridSupplement(
 ): GarminPersonalSyncResult {
   if (!supplement) return direct;
 
+  const mergedVo2History = mergeVo2HistoryLists(
+    direct.vo2max_history ?? [],
+    supplement.vo2max_history ?? supplement.health_patch.vo2max_history ?? []
+  );
+
   let mergedHealth = direct.health;
-  if (mergedHealth && Object.keys(supplement.health_patch).length > 0) {
+  if (mergedHealth && (Object.keys(supplement.health_patch).length > 0 || mergedVo2History.length > 0)) {
     const next: Record<string, unknown> = { ...mergedHealth };
+    const patchRec = supplement.health_patch as Record<string, unknown>;
     for (const key of HYBRID_SUPPLEMENT_HEALTH_KEYS) {
-      const val = supplement.health_patch[key];
+      const val = patchRec[key];
       if (val === null || val === undefined) continue;
       if (Array.isArray(val) && val.length === 0) continue;
       if (next[key] == null || (Array.isArray(next[key]) && (next[key] as unknown[]).length === 0)) {
         next[key] = val;
+      }
+    }
+    if (mergedVo2History.length > 0) {
+      next.vo2max_history = mergedVo2History;
+      if (next.vo2max == null) next.vo2max = mergedVo2History[0].precise ?? mergedVo2History[0].value;
+      if (next.vo2max_display == null) next.vo2max_display = mergedVo2History[0].value;
+      if (next.vo2max_precise == null && mergedVo2History[0].precise != null) {
+        next.vo2max_precise = mergedVo2History[0].precise;
       }
     }
     mergedHealth = next as unknown as HealthSnapshot;
@@ -231,13 +272,21 @@ export function mergeHybridSupplement(
 
   const gear = direct.gear.length > 0 ? direct.gear : supplement.gear;
 
+  // Authoritative Garmin ACCEPTED PRs from Garmlink take priority over raw derived splits
   const prByDist = new Map<string, Effort>();
-  for (const p of [...direct.prs, ...supplement.prs]) {
+  for (const p of supplement.prs) {
     if (!Number.isFinite(p.time_s) || p.time_s <= 0) continue;
     const key = String(Math.round(p.distance_m));
     const prev = prByDist.get(key);
     if (!prev || p.time_s < prev.time_s) {
-      prByDist.set(key, p);
+      prByDist.set(key, { ...p, source: 'garmlink_pr' });
+    }
+  }
+  for (const p of direct.prs) {
+    if (!Number.isFinite(p.time_s) || p.time_s <= 0) continue;
+    const key = String(Math.round(p.distance_m));
+    if (!prByDist.has(key)) {
+      prByDist.set(key, { ...p, source: 'garmlink_pr' });
     }
   }
   const prs = [...prByDist.values()].sort((a, b) => a.distance_m - b.distance_m);
@@ -245,6 +294,7 @@ export function mergeHybridSupplement(
   return {
     ...direct,
     health: mergedHealth,
+    vo2max_history: mergedVo2History,
     gear,
     prs,
     endpoints_called: Array.from(new Set([...direct.endpoints_called, ...supplement.tools_called])),
@@ -271,9 +321,7 @@ function mergeSyncResults(
   }
   const prs = [...prMap.values()].sort((a, b) => a.distance_m - b.distance_m);
 
-  const vo2Map = new Map(older.vo2max_history.map((v) => [v.date, v]));
-  for (const v of newer.vo2max_history) vo2Map.set(v.date, v);
-  const vo2max_history = [...vo2Map.values()].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+  const vo2max_history = mergeVo2HistoryLists(older.vo2max_history, newer.vo2max_history);
 
   const strMap = new Map(older.strength_activities.map((s) => [s.activity_id, s]));
   for (const s of newer.strength_activities) strMap.set(s.activity_id, s);
@@ -284,8 +332,9 @@ function mergeSyncResults(
   let mergedHealth = newer.health;
   if (mergedHealth && older.health) {
     const next: Record<string, unknown> = { ...mergedHealth };
+    const oldRec = older.health as unknown as Record<string, unknown>;
     for (const key of HYBRID_SUPPLEMENT_HEALTH_KEYS) {
-      const oldVal = older.health[key];
+      const oldVal = oldRec[key];
       if (next[key] == null && oldVal != null) {
         next[key] = oldVal;
       }
@@ -391,6 +440,57 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     }
   };
 
+  const persistRefreshedGarmlinkToken = async (
+    req: Request,
+    res: Response,
+    sess: SealedGarmlinkToken
+  ): Promise<void> => {
+    const compact = JSON.stringify({
+      a: sess.access_token,
+      r: sess.refresh_token ?? null,
+      e: sess.expires_at,
+      c: sess.client_id ?? null,
+    });
+    const isHttps = isRequestHttps(req, originOpts.envAppUrl ?? originOpts.renderExternalUrl);
+    const sameSite = isHttps ? 'SameSite=Lax; Secure' : 'SameSite=Lax';
+    const cookieSealed = encryptText(compact, sealingSecret);
+    if (cookieSealed.length <= 3800) {
+      appendSetCookie(
+        res,
+        `${GARMLINK_SEALED_COOKIE_NAME}=${encodeURIComponent(cookieSealed)}; Path=/; HttpOnly; Max-Age=${30 * 86400}; ${sameSite}`
+      );
+    }
+
+    if (!supabaseUrl || !supabaseAnonKey) return;
+    const jwt = getSupabaseJwt(req);
+    if (!jwt) return;
+    try {
+      const uRes = await fetchImpl(`${supabaseUrl}/auth/v1/user`, {
+        headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
+      });
+      if (!uRes.ok) return;
+      const u = (await uRes.json()) as { id?: string };
+      if (!u?.id) return;
+      const encrypted = `rk_enc_v1:${encryptRawJson(compact, sealingSecret)}`;
+      await fetchImpl(`${supabaseUrl}/rest/v1/user_garmlink_configs?on_conflict=user_id`, {
+        method: 'POST',
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          user_id: u.id,
+          access_token: encrypted,
+          connected_at: new Date().toISOString(),
+        }),
+      });
+    } catch {
+      // non-fatal
+    }
+  };
+
   const getSupabaseJwt = (req: Request): string | null => {
     const raw = req.header('x-supabase-token');
     if (!raw) return null;
@@ -475,9 +575,17 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     return await loadAccountGarmlinkToken(req);
   };
 
-  const getValidGarmlinkAccessToken = async (sess: SealedGarmlinkToken): Promise<string | null> => {
-    if (Date.now() < sess.expires_at - 60_000) return sess.access_token;
-    if (!sess.refresh_token) return null;
+  const getValidGarmlinkAccessToken = async (
+    req: Request,
+    res: Response,
+    sess: SealedGarmlinkToken
+  ): Promise<{ accessToken: string | null; error?: string }> => {
+    if (Date.now() < sess.expires_at - 60_000) {
+      return { accessToken: sess.access_token };
+    }
+    if (!sess.refresh_token) {
+      return { accessToken: null, error: 'Garmlink OAuth token expired (no refresh token). Reconnect Garmlink Companion.' };
+    }
     try {
       const body = new URLSearchParams({
         grant_type: 'refresh_token',
@@ -486,59 +594,105 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       });
       if (sess.client_id) body.set('client_id', sess.client_id);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8_000);
+      const timer = setTimeout(() => controller.abort(), 12_000);
       try {
-        const res = await fetchImpl(garmlinkTokenUrl, {
+        const tokenRes = await fetchImpl(garmlinkTokenUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
           body: body.toString(),
           signal: controller.signal,
         });
-        if (!res.ok) return null;
-        const data = (await res.json()) as { access_token?: string };
-        return typeof data.access_token === 'string' && data.access_token ? data.access_token : null;
+        if (!tokenRes.ok) {
+          return {
+            accessToken: null,
+            error: `Garmlink token refresh failed (HTTP ${tokenRes.status}). Reconnect Garmlink Companion.`,
+          };
+        }
+        const data = (await tokenRes.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          expires_in?: number | string;
+        };
+        if (typeof data.access_token !== 'string' || !data.access_token) {
+          return { accessToken: null, error: 'Garmlink token refresh returned no access token.' };
+        }
+        const ttl = Number(data.expires_in);
+        const updated: SealedGarmlinkToken = {
+          access_token: data.access_token,
+          refresh_token: typeof data.refresh_token === 'string' && data.refresh_token ? data.refresh_token : sess.refresh_token,
+          expires_at: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 3600) * 1000,
+          client_id: sess.client_id,
+        };
+        await persistRefreshedGarmlinkToken(req, res, updated);
+        return { accessToken: updated.access_token };
       } finally {
         clearTimeout(timer);
       }
-    } catch {
-      return null;
+    } catch (err) {
+      return {
+        accessToken: null,
+        error: err instanceof Error ? err.message : 'Garmlink token refresh failed',
+      };
     }
   };
 
   /**
-   * Lightweight read-only Garmlink MCP supplement: NEVER triggers `garmlink_sync_refresh`
-   * (zero impact on Garmlink's daily refresh quota), finishes in ~1-3s, and pulls only
-   * Garmin's calculated metrics (Readiness, 4-Week Load Balance, Race Forecast, LTHR/Power Zones,
-   * Gear, and Accepted PRs) to enrich a Garmin Direct sync.
+   * Cold-safe read-only Garmlink MCP supplement: NEVER triggers `garmlink_sync_refresh`
+   * (zero impact on Garmlink's daily refresh quota). Warms up with ONE tool call using a
+   * 45s timeout (Garmlink pauses ~25-40s on its first read after a 30 min gap), then pulls
+   * Readiness, 4-Week Load Balance, Race Forecast, LTHR/Power Zones, VO2max history, Gear,
+   * and Accepted PRs in parallel to enrich a Garmin Direct sync.
    */
   const fetchGarmlinkHybridSupplement = async (
+    req: Request,
+    res: Response,
     sess: SealedGarmlinkToken,
     anchorDate: string
-  ): Promise<GarmlinkHybridSupplement | null> => {
-    const accessToken = await getValidGarmlinkAccessToken(sess);
-    if (!accessToken) return null;
+  ): Promise<GarmlinkHybridSupplement> => {
+    const tokenResult = await getValidGarmlinkAccessToken(req, res, sess);
+    if (!tokenResult.accessToken) {
+      return {
+        health_patch: {},
+        vo2max_history: [],
+        gear: [],
+        prs: [],
+        tools_called: [],
+        error: tokenResult.error ?? 'Garmlink session unavailable',
+      };
+    }
+    const accessToken = tokenResult.accessToken;
 
     let mcpSessionId: string | null = null;
     try {
       const opened = await openGarmlinkMcpSession(accessToken, {
         mcpUrl,
         fetchImpl,
-        timeoutMs: 12_000,
-        maxRetries: 0,
+        timeoutMs: 25_000,
+        maxRetries: 1,
       });
       mcpSessionId = opened.mcpSessionId;
       const tools = opened.tools;
-      if (tools.length === 0) return null;
+      if (tools.length === 0) {
+        return {
+          health_patch: {},
+          vo2max_history: [],
+          gear: [],
+          prs: [],
+          tools_called: [],
+          error: 'Garmlink MCP returned 0 tools',
+        };
+      }
 
       const exact = (suffix: string) => pickTool(tools, [new RegExp(`${suffix}$`)]);
       const specs: Array<[string, string | null, Record<string, unknown>]> = [
-        ['readiness', exact('readiness_get')?.name ?? null, { limit: 7 }],
         ['training', exact('training_status_get')?.name ?? null, { limit: 3 }],
+        ['readiness', exact('readiness_get')?.name ?? null, { limit: 7 }],
         ['racePred', exact('race_predictions_get')?.name ?? null, { limit: 3 }],
         ['lactate', exact('lactate_threshold_get')?.name ?? null, { limit: 3 }],
         ['zones', exact('zones_get')?.name ?? null, {}],
         ['gear', (exact('gear_list') ?? pickTool(tools, [/gear_list/, /\bgear\b/]))?.name ?? null, { limit: 25 }],
         ['prs', pickTool(tools, [/personal_record/, /records/, /\bprs\b/])?.name ?? null, { limit: 3 }],
+        ['vo2max', exact('vo2max_history')?.name ?? null, { limit: 30 }],
         ['fitnessAge', exact('fitness_age_get')?.name ?? null, { limit: 3 }],
         ['intensity', exact('intensity_minutes_get')?.name ?? null, { limit: 7 }],
         ['respiration', exact('respiration_get')?.name ?? null, { limit: 7 }],
@@ -548,31 +702,64 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       const toolsCalled: string[] = [];
       const results: Record<string, unknown> = {};
 
-      await Promise.allSettled(
-        activeSpecs.map(async ([key, toolName, args], idx) => {
+      // Phase 1: Warm up with ONE call (45s timeout) so a cold Garmlink refresh doesn't time out all tools
+      const [firstSpec, ...restSpecs] = activeSpecs;
+      if (firstSpec) {
+        try {
           const raw = await callGarmlinkMcpTool(
             accessToken,
             mcpSessionId,
-            toolName,
-            args,
-            30 + idx,
-            { mcpUrl, fetchImpl, timeoutMs: 12_000, maxRetries: 0 }
+            firstSpec[1],
+            firstSpec[2],
+            30,
+            { mcpUrl, fetchImpl, timeoutMs: 45_000, maxRetries: 0 }
           );
-          toolsCalled.push(toolName);
-          results[key] = raw;
-        })
-      );
+          toolsCalled.push(firstSpec[1]);
+          results[firstSpec[0]] = raw;
+        } catch (err) {
+          logger.warn(
+            `[Garmin Hybrid] Warmup tool ${firstSpec[1]} failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+
+      // Phase 2: Fetch remaining supplement endpoints with bounded concurrency (4) and 20s timeout
+      if (restSpecs.length > 0) {
+        await runWithConcurrency(
+          restSpecs.map(([key, toolName, args], idx) => async () => {
+            try {
+              const raw = await callGarmlinkMcpTool(
+                accessToken,
+                mcpSessionId,
+                toolName,
+                args,
+                31 + idx,
+                { mcpUrl, fetchImpl, timeoutMs: 20_000, maxRetries: 1 }
+              );
+              toolsCalled.push(toolName);
+              results[key] = raw;
+            } catch (err) {
+              logger.warn(
+                `[Garmin Hybrid] Tool ${toolName} skipped: ${err instanceof Error ? err.message : String(err)}`
+              );
+            }
+          }),
+          4
+        );
+      }
 
       const trainingHealth = results.training
         ? normalizeGarmlinkHealth({ trainingRaw: results.training }, [], anchorDate)
         : null;
-      const { vo2max_running: _ignoredVo2, ...extras } = normalizeGarminExtras(
+      const { vo2max_running, ...extras } = normalizeGarminExtras(
         {
           prRaw: results.prs,
           readinessRaw: results.readiness,
           racePredRaw: results.racePred,
           lactateRaw: results.lactate,
           zonesRaw: results.zones,
+          vo2maxRaw: results.vo2max,
+          trainingRaw: results.training,
           fitnessAgeRaw: results.fitnessAge,
           intensityRaw: results.intensity,
           respirationRaw: results.respiration,
@@ -580,8 +767,15 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
         anchorDate
       );
 
-      const healthPatch: Partial<HealthSnapshot> = {
+      const vo2History = buildVo2MaxHistory({
+        trainingRaw: results.training,
+        vo2maxRaw: results.vo2max,
+      });
+
+      const healthPatch: GarmlinkHybridSupplement['health_patch'] = {
         ...extras,
+        ...(vo2max_running != null ? { vo2max: vo2max_running } : {}),
+        ...(vo2History.length > 0 ? { vo2max_history: vo2History } : {}),
         ...(trainingHealth?.training_status_phrase ? { training_status_phrase: trainingHealth.training_status_phrase } : {}),
         ...(trainingHealth?.training_balance_feedback ? { training_balance_feedback: trainingHealth.training_balance_feedback } : {}),
         ...(trainingHealth?.load_aerobic_low != null ? { load_aerobic_low: trainingHealth.load_aerobic_low } : {}),
@@ -601,15 +795,23 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
 
       return {
         health_patch: healthPatch,
+        vo2max_history: vo2History,
         gear: results.gear ? normalizeGarmlinkGear(results.gear) : [],
         prs: results.prs ? normalizeGarmlinkPrs(results.prs) : [],
         tools_called: toolsCalled,
+        error: toolsCalled.length === 0 ? 'All Garmlink hybrid supplement calls timed out or failed.' : null,
       };
     } catch (err) {
-      logger.warn(
-        `[Garmin Hybrid] Non-fatal Garmlink supplement skipped: ${err instanceof Error ? err.message : String(err)}`
-      );
-      return null;
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn(`[Garmin Hybrid] Non-fatal Garmlink supplement skipped: ${msg}`);
+      return {
+        health_patch: {},
+        vo2max_history: [],
+        gear: [],
+        prs: [],
+        tools_called: [],
+        error: msg,
+      };
     } finally {
       if (mcpSessionId) {
         await closeGarmlinkMcpSession(accessToken, mcpSessionId, { mcpUrl, fetchImpl }).catch(() => {});
@@ -771,32 +973,45 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
         hasWarmYearCache && prev ? mergeSyncResults(prev.result, fresh) : fresh;
 
       // Hybrid Sync: when Garmlink is also linked, fill Garmin-exclusive calculated cards
-      // (Training Readiness, 4-Week Load Focus, Watch Race Forecast, LTHR/Power Zones, Gear)
+      // (Training Readiness, 4-Week Load Focus, Watch Race Forecast, LTHR/Power Zones, Gear, Accepted PRs)
       const needsHybridFill = Boolean(
         garmlinkSess &&
           (!finalResult.health?.readiness ||
             !finalResult.health?.garmin_race_predictions ||
             finalResult.health?.lthr_bpm == null ||
             finalResult.health?.load_aerobic_low == null ||
-            finalResult.gear.length === 0)
+            finalResult.gear.length === 0 ||
+            finalResult.vo2max_history.length < 3)
       );
 
       let hybridApplied = false;
+      let hybridError: string | null = null;
+      let hybridToolsCalled: string[] = [];
+
       if (garmlinkSess && needsHybridFill) {
         const cachedSupp = supplementCache.get(keyHash);
         let supplement: GarmlinkHybridSupplement | null = null;
-        if (cachedSupp && !forceFullYear && Date.now() - cachedSupp.cachedAt < SUPPLEMENT_CACHE_TTL_MS) {
+        if (
+          cachedSupp &&
+          !forceFullYear &&
+          cachedSupp.supplement.tools_called.length > 0 &&
+          Date.now() - cachedSupp.cachedAt < SUPPLEMENT_CACHE_TTL_MS
+        ) {
           supplement = cachedSupp.supplement;
         } else {
           supplement = await fetchGarmlinkHybridSupplement(
+            req,
+            res,
             garmlinkSess,
             finalResult.health?.date ?? new Date().toISOString().slice(0, 10)
           );
-          if (supplement) {
+          if (supplement.tools_called.length > 0) {
             supplementCache.set(keyHash, { supplement, cachedAt: Date.now() });
           }
         }
-        if (supplement) {
+        hybridError = supplement.error ?? null;
+        hybridToolsCalled = supplement.tools_called;
+        if (supplement.tools_called.length > 0) {
           finalResult = mergeHybridSupplement(finalResult, supplement);
           hybridApplied = true;
         }
@@ -813,7 +1028,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       }
 
       logger.log(
-        `[Garmin Direct${hybridApplied ? '+Garmlink Hybrid' : ''}] Synced ${finalResult.activities.length} activities, ${finalResult.health_history.length} health days, ${finalResult.gear.length} gear (${daysBack}d fetch, ${finalResult.days_synced}d total).`
+        `[Garmin Direct${hybridApplied ? '+Garmlink Hybrid' : ''}] Synced ${finalResult.activities.length} activities, ${finalResult.health_history.length} health days, ${finalResult.gear.length} gear, ${finalResult.prs.length} PRs (${daysBack}d fetch, ${finalResult.days_synced}d total${hybridError ? `, hybrid note: ${hybridError}` : ''}).`
       );
 
       res.json({
@@ -828,6 +1043,8 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
         sync_source: 'garmin_direct',
         hybrid_garmlink_linked: Boolean(garmlinkSess),
         hybrid_enriched: hybridApplied,
+        hybrid_tools_called: hybridToolsCalled,
+        hybrid_error: hybridError,
         days_synced: finalResult.days_synced,
         tools_discovered: finalResult.endpoints_called,
         tools_called: finalResult.endpoints_called,

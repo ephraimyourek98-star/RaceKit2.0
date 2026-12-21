@@ -495,11 +495,17 @@ export function extractBodyBatteryByDay(
 
 /**
  * Derive genuine personal-best running efforts (1K, 1 Mile, 5K, 10K) directly from
- * raw Garmin activity summaries (`fastestSplit_*` + full-distance runs) so RaceKit's
- * Race Predictor stays accurate without requiring a separate PR endpoint.
+ * raw Garmin activity summaries (`fastestSplit_*` + full-distance runs) within the
+ * 180-day predictor window so RaceKit's Race Predictor stays accurate without requiring
+ * a separate PR endpoint. Tagged `garmlink_pr` so PredictionEngine + App accept them.
  */
-export function derivePrsFromRawActivities(rawActivities: Array<Record<string, unknown>>): Effort[] {
+export function derivePrsFromRawActivities(
+  rawActivities: Array<Record<string, unknown>>,
+  anchorDate?: string
+): Effort[] {
   const bests = new Map<string, Effort>();
+  const cutoffDate = anchorDate ? shiftIsoDate(anchorDate, -179) : null;
+
   const recordBest = (key: string, label: string, distM: number, timeS: number, date: string) => {
     if (!Number.isFinite(timeS) || timeS < 90) return;
     if (distM === 1000 && timeS < 130) return;
@@ -514,7 +520,7 @@ export function derivePrsFromRawActivities(rawActivities: Array<Record<string, u
         time_s: Number(timeS.toFixed(2)),
         label,
         date,
-        source: 'garmin_pr',
+        source: 'garmlink_pr',
       });
     }
   };
@@ -531,6 +537,8 @@ export function derivePrsFromRawActivities(rawActivities: Array<Record<string, u
       r.startTimeLocal ?? r.startTimeGMT ?? r.local_date ?? r.date ?? ''
     ).slice(0, 10);
     if (!dateRaw) continue;
+    // Keep derived PRs inside the 180-day predictor window so older splits don't shadow recent PRs
+    if (cutoffDate && dateRaw < cutoffDate) continue;
 
     const f1k = toNum(r.fastestSplit_1000);
     const f1mi = toNum(r.fastestSplit_1609);
@@ -675,15 +683,26 @@ function computeIntensityStatsFromSummaries(
   };
 }
 
+/**
+ * Prefer authoritative `primary` PRs (Garmin's accepted PR records) per distance bucket;
+ * fill any missing distances from `secondary` (raw activity splits).
+ */
 function mergeEffortsByDistance(primary: Effort[], secondary: Effort[]): Effort[] {
   const byDist = new Map<string, Effort>();
   const keyFor = (e: Effort) => `${Math.round(e.distance_m)}`;
-  for (const e of [...primary, ...secondary]) {
+  for (const e of primary) {
     if (!Number.isFinite(e.time_s) || e.time_s <= 0) continue;
     const k = keyFor(e);
     const prev = byDist.get(k);
     if (!prev || e.time_s < prev.time_s) {
-      byDist.set(k, e);
+      byDist.set(k, { ...e, source: 'garmlink_pr' });
+    }
+  }
+  for (const e of secondary) {
+    if (!Number.isFinite(e.time_s) || e.time_s <= 0) continue;
+    const k = keyFor(e);
+    if (!byDist.has(k)) {
+      byDist.set(k, { ...e, source: 'garmlink_pr' });
     }
   }
   return [...byDist.values()].sort((a, b) => a.distance_m - b.distance_m);
@@ -1180,7 +1199,7 @@ export async function syncGarminPersonalData(
     };
   });
 
-  const derivedPrs = derivePrsFromRawActivities(rawActivities);
+  const derivedPrs = derivePrsFromRawActivities(rawActivities, todayStr);
   const officialPrs = prRaw ? normalizeGarmlinkPrs(prRaw) : [];
   const prs = mergeEffortsByDistance(officialPrs, derivedPrs);
   const gear = gearRaw ? normalizeGarmlinkGear(gearRaw) : [];
@@ -1281,8 +1300,14 @@ export async function syncGarminPersonalData(
       if (gapFillOnly && merged[k] != null) continue;
       merged[k] = v;
     }
-    const latestVo2 = vo2maxHistory[0]?.precise ?? vo2max_running ?? null;
-    if (latestVo2 !== null) merged.vo2max = latestVo2;
+    const latestVo2Entry = vo2maxHistory[0] ?? null;
+    const latestVo2 = latestVo2Entry?.precise ?? latestVo2Entry?.value ?? vo2max_running ?? null;
+    if (latestVo2 !== null) {
+      merged.vo2max = latestVo2;
+      merged.vo2max_precise = latestVo2Entry?.precise ?? Number(latestVo2.toFixed(1));
+      merged.vo2max_display = latestVo2Entry?.value ?? Math.round(latestVo2);
+      if (latestVo2Entry?.date) merged.vo2max_date = latestVo2Entry.date;
+    }
     if (parsedHrZones) merged.hr_zones = parsedHrZones;
     if (vo2maxHistory.length > 0) merged.vo2max_history = vo2maxHistory;
     if (merged.acute_load == null && loadStats.acuteLoad !== null) merged.acute_load = loadStats.acuteLoad;

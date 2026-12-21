@@ -500,10 +500,10 @@ export function extractPersonalVo2MaxHistory(rawRows: Array<Record<string, unkno
       value: Math.round(rounded ?? precise),
       precise: Number(precise.toFixed(1)),
       date,
-      source: 'vo2max_history',
+      source: 'max_metrics',
     });
   }
-  return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
+  return [...byDate.values()].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
 }
 
 /** Compute 7-day Acute Load, 28-day Chronic Load, and ACWR from Garmin activityTrainingLoad. */

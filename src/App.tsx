@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { AiCoachView } from './components/AiCoachView';
 import { AuthModal } from './components/AuthModal';
+import { GarminDirectModal } from './components/GarminDirectModal';
 import { RacePredictorView } from './components/RacePredictorView';
 import { StrengthDayView } from './components/StrengthDayView';
 import { WatchSyncView } from './components/WatchSyncView';
@@ -178,6 +179,8 @@ export default function App() {
     }
   });
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [garminDirectModalOpen, setGarminDirectModalOpen] = useState(false);
+  const [garminDirectConnected, setGarminDirectConnected] = useState(false);
   const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
 
   // Core athlete state — sourced from Garmlink MCP & verified PRs
@@ -211,7 +214,7 @@ export default function App() {
     if (true) {
       if (
         persisted?.health &&
-        persisted.health.source === 'garmlink_mcp' &&
+        (persisted.health.source === 'garmlink_mcp' || persisted.health.source === 'garmin_direct') &&
         persisted.health.date >= '2026-11-23'
       ) {
         return persisted.health;
@@ -671,6 +674,141 @@ export default function App() {
       active = false;
     };
   }, [ownerPasscode, isOwnerUnlocked, currentUser?.id]);
+
+  // Check if Direct Garmin Connect Personal API key is already linked
+  useEffect(() => {
+    let active = true;
+    void getSupabaseAccessToken()
+      .then((sbTok) => {
+        const h: Record<string, string> = {};
+        if (sbTok) h['x-supabase-token'] = sbTok;
+        return fetch('/api/garmin/status', { headers: h, credentials: 'same-origin' });
+      })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { connected?: boolean; last_synced_at?: string | null } | null) => {
+        if (active && data?.connected) {
+          setGarminDirectConnected(true);
+          setGarmlink((prev) => ({
+            ...prev,
+            connected: true,
+            sync_source: 'garmin_direct',
+            tools_discovered: prev.tools_discovered.length > 0 ? prev.tools_discovered : ['garmin_personal_api'],
+            last_synced_at: prev.last_synced_at ?? data.last_synced_at ?? null,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [currentUser?.id]);
+
+  const syncFromGarminDirect = useCallback(
+    async (opts?: { fullYear?: boolean }) => {
+      setGarmlink((prev) => ({ ...prev, syncing: true, error: null }));
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const sbTok = await getSupabaseAccessToken();
+        if (sbTok) headers['x-supabase-token'] = sbTok;
+        const res = await fetch('/api/garmin/sync', {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          body: JSON.stringify({ full_year: Boolean(opts?.fullYear) }),
+        });
+        const data = (await res.json()) as {
+          activities?: WatchActivity[];
+          prs?: Effort[];
+          health?: HealthSnapshot | null;
+          health_history?: GarmlinkHistoryDay[];
+          strength_activities?: StrengthActivitySummary[];
+          strength_history?: ExerciseHistorySummary[];
+          days_synced?: number;
+          tools_discovered?: string[];
+          tools_called?: string[];
+          warnings?: string[];
+          synced_at?: string;
+          session_expired?: boolean;
+          error?: string;
+        };
+        if (!res.ok) {
+          if (res.status === 401 || data.session_expired) setGarminDirectConnected(false);
+          throw new Error(data.error || `Garmin direct sync failed (HTTP ${res.status})`);
+        }
+        const syncedActs = data.activities ?? [];
+        if (syncedActs.length > 0) {
+          setActivities(syncedActs);
+        }
+        if (data.health) setHealth(data.health);
+        const hist = Array.isArray(data.health_history) ? data.health_history : [];
+        setHealthHistory(hist);
+        try {
+          if (hist.length > 0) localStorage.setItem(HEALTH_HISTORY_KEY, JSON.stringify(hist));
+        } catch {}
+        setStrengthActivities(Array.isArray(data.strength_activities) ? data.strength_activities : []);
+        setStrengthHistory(Array.isArray(data.strength_history) ? data.strength_history : []);
+        if (data.prs && data.prs.length > 0) {
+          setEfforts(data.prs);
+        }
+        setGarminDirectConnected(true);
+        setGarmlink({
+          connected: true,
+          syncing: false,
+          last_synced_at: data.synced_at ?? new Date().toISOString(),
+          tools_discovered: data.tools_discovered ?? ['garmin_personal_api'],
+          tools_called: data.tools_called ?? [],
+          sync_source: 'garmin_direct',
+          warnings: data.warnings ?? [],
+          error: null,
+        });
+        notify(
+          `Synced ${syncedActs.length} activities & ${hist.length} nights directly from Garmin Connect (${data.days_synced ?? 365}d window)`,
+          'success'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Garmin direct sync failed';
+        setGarmlink((prev) => ({ ...prev, syncing: false, error: msg }));
+        notify(msg, 'error');
+      }
+    },
+    [notify]
+  );
+
+  const handleConnectGarminDirectKey = useCallback(
+    async (apiKey: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const sbTok = await getSupabaseAccessToken();
+        if (sbTok) headers['x-supabase-token'] = sbTok;
+        const res = await fetch('/api/garmin/connect', {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          body: JSON.stringify({ api_key: apiKey }),
+        });
+        const data = (await res.json()) as { connected?: boolean; error?: string };
+        if (!res.ok || !data.connected) {
+          return { ok: false, error: data.error || `Garmin rejected key (HTTP ${res.status})` };
+        }
+        setGarminDirectConnected(true);
+        void syncFromGarminDirect({ fullYear: true });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };
+      }
+    },
+    [syncFromGarminDirect]
+  );
+
+  const handleDisconnectGarminDirect = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      const sbTok = await getSupabaseAccessToken();
+      if (sbTok) headers['x-supabase-token'] = sbTok;
+      await fetch('/api/garmin/disconnect', { method: 'POST', headers, credentials: 'same-origin' });
+    } catch {}
+    setGarminDirectConnected(false);
+    await clearGarmlinkClientState(true);
+    notify('Disconnected Garmin Connect Direct', 'info');
+  }, [clearGarmlinkClientState, notify]);
 
   // Fetch local bridge activities only when explicitly unlocked as owner
   useEffect(() => {
@@ -1181,7 +1319,7 @@ export default function App() {
 
   // Strictly Garmlink-synced running telemetry for Race Predictor & engine
   const garmlinkActivities = useMemo(
-    () => (isAthleteActive ? activities.filter((a) => a.source === 'garmlink_mcp') : []),
+    () => (isAthleteActive ? activities.filter((a) => (a.source === 'garmlink_mcp' || a.source === 'garmin_direct')) : []),
     [isAthleteActive, activities]
   );
 
@@ -1975,7 +2113,7 @@ export default function App() {
               ) : garmlink.connected && garmlink.tools_discovered.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => void syncFromGarmlink(null, { triggerRefresh: true })}
+                  onClick={() => garminDirectConnected ? void syncFromGarminDirect() : void syncFromGarmlink(null, { triggerRefresh: true })}
                   className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#F8FAFC] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] whitespace-nowrap"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" aria-hidden="true" />
@@ -2029,9 +2167,9 @@ export default function App() {
                 activities={displayActivities}
                 efforts={runnerEfforts}
                 zones={zones}
-                onConnectGarmlink={() => void handleConnectGarmlink()}
-                onSyncGarmlink={() => void syncFromGarmlink(null, { triggerRefresh: true })}
-                onDisconnectGarmlink={() => void handleDisconnectGarmlink()}
+                onConnectGarmlink={() => setGarminDirectModalOpen(true)}
+                onSyncGarmlink={() => garminDirectConnected ? void syncFromGarminDirect() : void syncFromGarmlink(null, { triggerRefresh: true })}
+                onDisconnectGarmlink={() => garminDirectConnected ? void handleDisconnectGarminDirect() : void handleDisconnectGarmlink()}
                 onImportActivity={(act) =>
                   setActivities((prev) =>
                     [act, ...prev].sort((a, b) => b.date.localeCompare(a.date))
@@ -2102,7 +2240,15 @@ export default function App() {
           </main>
         </div>
       </div>
-<AuthModal
+<GarminDirectModal
+        isOpen={garminDirectModalOpen}
+        connected={garminDirectConnected}
+        onClose={() => setGarminDirectModalOpen(false)}
+        onConnectKey={handleConnectGarminDirectKey}
+        onDisconnect={handleDisconnectGarminDirect}
+        onFallbackGarmlink={() => void handleConnectGarmlink()}
+      />
+      <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         currentUser={currentUser}

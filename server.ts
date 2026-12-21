@@ -24,6 +24,7 @@ import {
   createGarmlinkRouter,
   timingSafeHexEqual,
 } from './src/lib/garmlinkRouter';
+import { createGarminPersonalRouter } from './src/lib/garminPersonalRouter';
 import {
   DEFAULT_GARMLINK_ACTIVITIES,
   DEFAULT_GARMLINK_HEALTH,
@@ -1380,6 +1381,12 @@ app.get('/api/weather', async (req: Request, res: Response) => {
 
 // ── Garmlink MCP OAuth 2.1 + PKCE + Sync Routes ────────────────────────────
 app.use(garmlinkHandle.router);
+const garminPersonalHandle = createGarminPersonalRouter({
+  encryptionSecret: process.env.GARMLINK_SESSION_SECRET,
+  envApiKey: process.env.GARMIN_PERSONAL_API_KEY,
+  isOwner,
+});
+app.use(garminPersonalHandle.router);
 
 app.post('/api/owner/verify-passcode', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');

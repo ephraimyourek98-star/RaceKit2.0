@@ -166,7 +166,7 @@ export function RunDetailDrawer({
       return;
     }
     const rawId = activity.id.replace(/^garmin-/, '');
-    if (!rawId || activity.source !== 'garmlink_mcp') {
+    if (!rawId || (activity.source !== 'garmlink_mcp' && activity.source !== 'garmin_direct')) {
       setDetail(null);
       setDetailError(null);
       setDetailLoading(false);
@@ -178,7 +178,8 @@ export function RunDetailDrawer({
     setDetailError(null);
     setDetailLoading(true);
 
-    fetch(`/api/garmlink/activity/${encodeURIComponent(rawId)}/detail`, {
+    const detailBase = activity.source === 'garmin_direct' ? '/api/garmin/activity' : '/api/garmlink/activity';
+    fetch(`${detailBase}/${encodeURIComponent(rawId)}/detail`, {
       credentials: 'same-origin',
       signal: controller.signal,
     })

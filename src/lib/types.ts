@@ -282,7 +282,7 @@ export interface HealthSnapshot extends GarminExtras {
   load_anaerobic_max?: number;
   training_balance_feedback?: string;
   consecutive_run_days: number;
-  source: 'garmlink_mcp' | 'manual';
+  source: 'garmin_direct' | 'garmlink_mcp' | 'manual';
   synced_at: string;
 }
 
@@ -366,7 +366,7 @@ export interface WatchActivity {
   avg_cadence: number | null;
   aerobic_te?: number;
   anaerobic_te?: number;
-  source: 'garmlink_mcp' | 'file_import';
+  source: 'garmin_direct' | 'garmlink_mcp' | 'file_import';
   source_label: string;
 }
 
@@ -376,7 +376,7 @@ export interface GarmlinkSyncMeta {
   last_synced_at: string | null;
   tools_discovered: string[];
   tools_called: string[];
-  sync_source?: 'garmlink_live' | 'local_bridge' | 'none' | null;
+  sync_source?: 'garmin_direct' | 'garmlink_live' | 'local_bridge' | 'none' | null;
   warnings?: string[];
   error: string | null;
 }

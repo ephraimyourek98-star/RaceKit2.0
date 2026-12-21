@@ -318,28 +318,109 @@ function sortRowsDesc(rows: Record<string, unknown>[]): Record<string, unknown>[
   });
 }
 
-/**
- * Read running VO2max strictly from the latest Garmlink `max_metrics` snapshot:
- * `data[0].generic.vo2MaxPreciseValue` (fallback `data[0].generic.vo2MaxValue`).
- * Never reads cycling metrics or estimates from race predictions.
- */
-export function extractVo2MaxFromMaxMetrics(raw: unknown): number | null {
-  const unwrapped = unwrapMcpToolResult(raw);
-  if (!unwrapped || typeof unwrapped !== 'object') return null;
+export interface Vo2MaxReading {
+  value: number;
+  precise: number | null;
+  date: string | null;
+  source: 'training_status' | 'max_metrics' | 'activity';
+}
 
-  const extractFromEntry = (entry: unknown): number | null => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-    const rec = entry as Record<string, unknown>;
-    const generic =
-      rec.generic && typeof rec.generic === 'object' && !Array.isArray(rec.generic)
-        ? (rec.generic as Record<string, unknown>)
-        : null;
-    if (!generic) return null;
-    const sport = String(generic.sport ?? 'RUNNING').toUpperCase();
-    if (/CYCL|BIK/.test(sport)) return null;
-    const precise = inRange(toFiniteNumber(generic.vo2MaxPreciseValue), 20, 90);
-    if (precise !== null) return precise;
-    return inRange(toFiniteNumber(generic.vo2MaxValue), 20, 90);
+function readGenericVo2(entry: unknown, fallbackDate: string | null, source: Vo2MaxReading['source']): Vo2MaxReading | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const rec = entry as Record<string, unknown>;
+  const generic =
+    rec.generic && typeof rec.generic === 'object' && !Array.isArray(rec.generic)
+      ? (rec.generic as Record<string, unknown>)
+      : null;
+  if (!generic) return null;
+  const sport = String(generic.sport ?? 'RUNNING').toUpperCase();
+  if (/CYCL|BIK/.test(sport)) return null;
+
+  const precise = inRange(toFiniteNumber(generic.vo2MaxPreciseValue), 20, 90);
+  const val = inRange(toFiniteNumber(generic.vo2MaxValue), 20, 90);
+  if (precise === null && val === null) return null;
+
+  const date =
+    (typeof generic.calendarDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(generic.calendarDate)
+      ? generic.calendarDate.slice(0, 10)
+      : null) ??
+    rowDate(generic) ??
+    rowDate(rec) ??
+    fallbackDate;
+
+  return {
+    value: val !== null ? Math.round(val) : Math.round(precise!),
+    precise: precise !== null ? Number(precise.toFixed(1)) : null,
+    date,
+    source,
+  };
+}
+
+function extractTrainingStatusVo2Readings(raw: unknown): Vo2MaxReading[] {
+  const unwrapped = unwrapMcpToolResult(raw);
+  if (!unwrapped || typeof unwrapped !== 'object') return [];
+
+  const rows: Record<string, unknown>[] = [];
+  if (Array.isArray(unwrapped)) {
+    for (const item of unwrapped) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        rows.push(item as Record<string, unknown>);
+      }
+    }
+  } else {
+    const rec = unwrapped as Record<string, unknown>;
+    if (Array.isArray(rec.snapshots)) {
+      for (const item of rec.snapshots) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          rows.push(item as Record<string, unknown>);
+        }
+      }
+    } else if (Array.isArray(rec.data)) {
+      for (const item of rec.data) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          rows.push(item as Record<string, unknown>);
+        }
+      }
+    } else {
+      rows.push(rec);
+    }
+  }
+
+  const sorted = sortRowsDesc(rows);
+  const out: Vo2MaxReading[] = [];
+  for (const row of sorted) {
+    const fallbackDate =
+      rowDate(row) ??
+      (typeof row.captured_on === 'string' && /^\d{4}-\d{2}-\d{2}/.test(row.captured_on)
+        ? row.captured_on.slice(0, 10)
+        : null);
+    const dataObj =
+      row.data && typeof row.data === 'object' && !Array.isArray(row.data)
+        ? (row.data as Record<string, unknown>)
+        : row;
+    const mostRecent = dataObj.mostRecentVO2Max ?? row.mostRecentVO2Max;
+    const reading = readGenericVo2(mostRecent, fallbackDate, 'training_status');
+    if (reading) out.push(reading);
+  }
+  return out;
+}
+
+/**
+ * Read running VO2max from the newest non-null `training_status` snapshot:
+ * `data.mostRecentVO2Max.generic.vo2MaxValue` and `vo2MaxPreciseValue`.
+ */
+export function extractVo2MaxFromTrainingStatus(raw: unknown): Vo2MaxReading | null {
+  return extractTrainingStatusVo2Readings(raw)[0] ?? null;
+}
+
+function extractMaxMetricsVo2Readings(raw: unknown): Vo2MaxReading[] {
+  const unwrapped = unwrapMcpToolResult(raw);
+  if (!unwrapped || typeof unwrapped !== 'object') return [];
+
+  const out: Vo2MaxReading[] = [];
+  const pushRow = (entry: unknown, fallbackDate: string | null) => {
+    const r = readGenericVo2(entry, fallbackDate, 'max_metrics');
+    if (r) out.push(r);
   };
 
   if (Array.isArray(unwrapped)) {
@@ -347,41 +428,109 @@ export function extractVo2MaxFromMaxMetrics(raw: unknown): number | null {
       unwrapped.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
     );
     for (const row of sorted) {
+      const fallbackDate =
+        rowDate(row) ??
+        (typeof row.captured_on === 'string' && /^\d{4}-\d{2}-\d{2}/.test(row.captured_on)
+          ? row.captured_on.slice(0, 10)
+          : null);
       if (Array.isArray(row.data) && row.data.length > 0) {
-        const inner = extractFromEntry(row.data[0]);
-        if (inner !== null) return inner;
+        const innerRows = sortRowsDesc(
+          row.data.filter((d): d is Record<string, unknown> => Boolean(d) && typeof d === 'object' && !Array.isArray(d))
+        );
+        for (const inner of innerRows) pushRow(inner, fallbackDate);
+      } else {
+        pushRow(row, fallbackDate);
       }
-      const direct = extractFromEntry(row);
-      if (direct !== null) return direct;
     }
-    return null;
+    return out;
   }
 
   const obj = unwrapped as Record<string, unknown>;
+  const objDate =
+    rowDate(obj) ??
+    (typeof obj.captured_on === 'string' && /^\d{4}-\d{2}-\d{2}/.test(obj.captured_on)
+      ? obj.captured_on.slice(0, 10)
+      : null);
   if (Array.isArray(obj.data) && obj.data.length > 0) {
-    const fromFirst = extractFromEntry(obj.data[0]);
-    if (fromFirst !== null) return fromFirst;
-    const sortedData = sortRowsDesc(
-      obj.data.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
+    const innerRows = sortRowsDesc(
+      obj.data.filter((d): d is Record<string, unknown> => Boolean(d) && typeof d === 'object' && !Array.isArray(d))
     );
-    for (const row of sortedData) {
-      const inner = extractFromEntry(row);
-      if (inner !== null) return inner;
-    }
+    for (const inner of innerRows) pushRow(inner, objDate);
+  } else {
+    pushRow(obj, objDate);
   }
-  return extractFromEntry(obj);
+  return out;
 }
 
-/** Fallback: read `vo2max` from the newest synced running activity (`brief.vo2max`). */
-function extractVo2MaxFromActivities(activities: WatchActivity[]): number | null {
+/**
+ * Read running VO2max strictly from the latest non-null Garmlink `max_metrics` snapshot:
+ * `data[0].generic.vo2MaxPreciseValue` (fallback `data[0].generic.vo2MaxValue`).
+ * Never reads cycling metrics or estimates from race predictions.
+ */
+export function extractVo2MaxFromMaxMetrics(raw: unknown): number | null {
+  const first = extractMaxMetricsVo2Readings(raw)[0];
+  if (!first) return null;
+  return first.precise ?? first.value;
+}
+
+/** Extract dated running VO2max readings from synced running activities (`brief.vo2max`). */
+function extractActivityVo2Readings(activities: WatchActivity[]): Vo2MaxReading[] {
   const runs = [...activities]
     .filter((a) => isRunningActivityType(a.activity_type))
     .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+  const out: Vo2MaxReading[] = [];
   for (const act of runs) {
     const v = inRange(toFiniteNumber((act as WatchActivity & { vo2max?: number | null }).vo2max), 20, 90);
-    if (v !== null) return v;
+    if (v !== null) {
+      out.push({
+        value: Math.round(v),
+        precise: Number(v.toFixed(1)),
+        date: act.date ? act.date.slice(0, 10) : null,
+        source: 'activity',
+      });
+    }
   }
-  return null;
+  return out;
+}
+
+/**
+ * Build a deduplicated, newest-first dated VO2max history combining
+ * `training_status`, `max_metrics`, and running activity `brief.vo2max`.
+ */
+export function buildVo2MaxHistory(payloads: {
+  trainingRaw?: unknown;
+  maxMetricsRaw?: unknown;
+  vo2maxRaw?: unknown;
+  activities?: WatchActivity[];
+}): Vo2MaxReading[] {
+  const byDate = new Map<string, Vo2MaxReading>();
+  const rank: Record<Vo2MaxReading['source'], number> = {
+    training_status: 3,
+    max_metrics: 2,
+    activity: 1,
+  };
+
+  const add = (r: Vo2MaxReading) => {
+    if (!r.date) return;
+    const prev = byDate.get(r.date);
+    if (!prev) {
+      byDate.set(r.date, r);
+      return;
+    }
+    const prevRank = rank[prev.source];
+    const nextRank = rank[r.source];
+    if (nextRank > prevRank) {
+      byDate.set(r.date, r);
+    } else if (nextRank === prevRank && prev.precise === null && r.precise !== null) {
+      byDate.set(r.date, r);
+    }
+  };
+
+  for (const r of extractTrainingStatusVo2Readings(payloads.trainingRaw)) add(r);
+  for (const r of extractMaxMetricsVo2Readings(payloads.maxMetricsRaw ?? payloads.vo2maxRaw)) add(r);
+  for (const r of extractActivityVo2Readings(payloads.activities ?? [])) add(r);
+
+  return [...byDate.values()].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
 }
 
 function extractRunningVo2Max(obj: unknown): number | null {
@@ -662,7 +811,12 @@ export function normalizeGarmlinkHealth(
   payloads: Record<string, unknown>,
   activities: WatchActivity[] = [],
   anchorDate?: string
-): HealthSnapshot | null {
+): (HealthSnapshot & {
+  vo2max_display?: number | null;
+  vo2max_precise?: number | null;
+  vo2max_date?: string | null;
+  vo2max_history?: Vo2MaxReading[];
+}) | null {
   const unwrapped = Object.values(payloads)
     .map((p) => unwrapMcpToolResult(p))
     .filter((p) => p !== null && p !== undefined);
@@ -708,12 +862,19 @@ export function normalizeGarmlinkHealth(
 
   const maxMetricsRaw =
     payloads.maxMetricsRaw ?? payloads.max_metrics ?? payloads.vo2maxRaw ?? payloads.vo2max;
+  const tsVo2Reading = extractVo2MaxFromTrainingStatus(payloads.trainingRaw ?? payloads.training);
+  const mmVo2Reading = extractMaxMetricsVo2Readings(maxMetricsRaw)[0] ?? null;
+  const actVo2Reading = extractActivityVo2Readings(activities)[0] ?? null;
+  const vo2Reading = tsVo2Reading ?? mmVo2Reading ?? actVo2Reading;
   const vo2max =
-    extractVo2MaxFromMaxMetrics(maxMetricsRaw) ??
-    extractVo2MaxFromActivities(activities) ??
-    extractRunningVo2Max(trainingObj) ??
-    extractRunningVo2Max(summaryToday) ??
-    extractRunningVo2Max(unwrapped);
+    vo2Reading !== null
+      ? (vo2Reading.precise ?? vo2Reading.value)
+      : extractRunningVo2Max(summaryToday) ?? extractRunningVo2Max(unwrapped);
+  const vo2maxHistory = buildVo2MaxHistory({
+    trainingRaw: payloads.trainingRaw ?? payloads.training,
+    maxMetricsRaw,
+    activities,
+  });
 
   // Never steal yesterday's HRV when today's row omits `last_night_avg` or today wasn't worn.
   const hrvLastNight = hrvToday
@@ -855,6 +1016,14 @@ export function normalizeGarmlinkHealth(
   return {
     date: snapshotDate,
     vo2max: vo2max !== null ? Number(vo2max.toFixed(1)) : null,
+    ...(vo2Reading
+      ? {
+          vo2max_display: vo2Reading.value,
+          vo2max_precise: vo2Reading.precise,
+          vo2max_date: vo2Reading.date,
+        }
+      : {}),
+    ...(vo2maxHistory.length > 0 ? { vo2max_history: vo2maxHistory } : {}),
     hrv_last_night: hrvLastNight !== null ? Math.round(hrvLastNight) : null,
     hrv_weekly_avg: hrvWeekly !== null ? Math.round(hrvWeekly) : null,
     hrv_status: normalizeHrvStatus(hrvStatusStr),
@@ -1192,6 +1361,10 @@ export function normalizeGarminExtras(
 ): GarminExtras &
   Partial<HealthSnapshot> & {
     vo2max_running?: number | null;
+    vo2max_display?: number | null;
+    vo2max_precise?: number | null;
+    vo2max_date?: string | null;
+    vo2max_history?: Vo2MaxReading[];
     lt_speed_mps?: number | null;
     lt_pace_s_per_mi?: number | null;
     lt_date?: string | null;
@@ -1199,6 +1372,10 @@ export function normalizeGarminExtras(
   const out: GarminExtras &
     Partial<HealthSnapshot> & {
       vo2max_running?: number | null;
+      vo2max_display?: number | null;
+      vo2max_precise?: number | null;
+      vo2max_date?: string | null;
+      vo2max_history?: Vo2MaxReading[];
       lt_speed_mps?: number | null;
       lt_pace_s_per_mi?: number | null;
       lt_date?: string | null;
@@ -1248,12 +1425,32 @@ export function normalizeGarminExtras(
     }
   }
 
-  // Running VO2max strictly from max_metrics `data[0].generic.vo2MaxPreciseValue` (fallback `vo2MaxValue`)
-  const vo2 = unwrapMcpToolResult(payloads.maxMetricsRaw ?? payloads.max_metrics ?? payloads.vo2maxRaw);
-  if (vo2) {
-    out.vo2max_running = r1(
-      inRange(extractVo2MaxFromMaxMetrics(vo2) ?? extractRunningVo2Max(vo2), 20, 90)
-    );
+  // Running VO2max: newest non-null training_status snapshot first, then max_metrics
+  const tsVo2 = extractVo2MaxFromTrainingStatus(payloads.trainingRaw ?? payloads.training);
+  const mmVo2 =
+    extractMaxMetricsVo2Readings(payloads.maxMetricsRaw ?? payloads.max_metrics ?? payloads.vo2maxRaw)[0] ??
+    null;
+  const chosenVo2 = tsVo2 ?? mmVo2;
+  if (chosenVo2) {
+    out.vo2max_running = r1(inRange(chosenVo2.precise ?? chosenVo2.value, 20, 90));
+    out.vo2max_display = chosenVo2.value;
+    out.vo2max_precise = chosenVo2.precise;
+    out.vo2max_date = chosenVo2.date;
+  } else {
+    const vo2 = unwrapMcpToolResult(payloads.maxMetricsRaw ?? payloads.max_metrics ?? payloads.vo2maxRaw);
+    if (vo2) {
+      out.vo2max_running = r1(
+        inRange(extractVo2MaxFromMaxMetrics(vo2) ?? extractRunningVo2Max(vo2), 20, 90)
+      );
+    }
+  }
+  const extraVo2Hist = buildVo2MaxHistory({
+    trainingRaw: payloads.trainingRaw ?? payloads.training,
+    maxMetricsRaw: payloads.maxMetricsRaw ?? payloads.max_metrics,
+    vo2maxRaw: payloads.vo2maxRaw,
+  });
+  if (extraVo2Hist.length > 0) {
+    out.vo2max_history = extraVo2Hist;
   }
 
   // SpO2 (explicitly track date when pulled from a prior night's row)

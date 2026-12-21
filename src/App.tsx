@@ -1142,9 +1142,10 @@ export default function App() {
   const garmlinkHealth = useMemo(() => {
     if (!isAthleteActive || !health || health.source !== 'garmlink_mcp') return null;
     return health as HealthSnapshot & {
-      lt_speed_mps?: number | null;
-      lt_pace_s_per_mi?: number | null;
-      lt_date?: string | null;
+      vo2max_display?: number | null;
+      vo2max_precise?: number | null;
+      vo2max_date?: string | null;
+      vo2max_history?: import('./lib/watchData').Vo2MaxReading[];
     };
   }, [isAthleteActive, health]);
 
@@ -1153,40 +1154,32 @@ export default function App() {
     [garmlinkActivities]
   );
 
-  const garmlinkLactateThreshold = useMemo(() => {
-    if (!garmlinkHealth) return null;
-    if (
-      garmlinkHealth.lt_speed_mps == null &&
-      garmlinkHealth.lt_pace_s_per_mi == null &&
-      garmlinkHealth.lthr_bpm == null
-    ) {
-      return null;
-    }
-    return {
-      speed_mps: garmlinkHealth.lt_speed_mps ?? null,
-      pace_s_per_mi: garmlinkHealth.lt_pace_s_per_mi ?? null,
-      hr_bpm: garmlinkHealth.lthr_bpm ?? null,
-      date: garmlinkHealth.lt_date ?? null,
-    };
-  }, [garmlinkHealth]);
+  const garmlinkVo2maxHistory = useMemo(
+    () => garmlinkHealth?.vo2max_history ?? [],
+    [garmlinkHealth]
+  );
 
-  // Derived prediction engine & fitness metrics (100% Garmlink-driven, zero fabricated fallbacks)
+  // Derived prediction engine & fitness metrics (pure log-log power law + VO2max scaling)
   const engine = useMemo(
     () =>
       PredictionEngine.fromGarmlink({
         activities: garmlinkActivities,
         personalRecords: garmlinkPersonalRecords,
-        lactateThreshold: garmlinkLactateThreshold,
         vo2max: garmlinkHealth?.vo2max ?? null,
+        vo2maxDisplay: garmlinkHealth?.vo2max_display ?? null,
+        vo2maxPrecise: garmlinkHealth?.vo2max_precise ?? null,
+        vo2maxHistory: garmlinkVo2maxHistory,
         volume4w: garmlinkVolume4w,
         garminPredictions: garmlinkHealth?.garmin_race_predictions ?? null,
       }),
     [
       garmlinkActivities,
       garmlinkPersonalRecords,
-      garmlinkLactateThreshold,
       garmlinkHealth?.vo2max,
+      garmlinkHealth?.vo2max_display,
+      garmlinkHealth?.vo2max_precise,
       garmlinkHealth?.garmin_race_predictions,
+      garmlinkVo2maxHistory,
       garmlinkVolume4w,
     ]
   );
@@ -2082,7 +2075,9 @@ export default function App() {
                 activities={garmlinkActivities}
                 personalRecords={garmlinkPersonalRecords}
                 health={garmlinkHealth}
-                lactateThreshold={garmlinkLactateThreshold}
+                vo2maxDisplay={garmlinkHealth?.vo2max_display ?? null}
+                vo2maxPrecise={garmlinkHealth?.vo2max_precise ?? null}
+                vo2maxHistory={garmlinkVo2maxHistory}
                 volume4w={garmlinkVolume4w}
                 garminPredictions={garmlinkHealth?.garmin_race_predictions ?? null}
                 selectedDistance={selectedDistance}

@@ -2,24 +2,24 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-  --font-display: "DM Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-  --font-serif: "DM Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-serif: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 
-  --color-sidebar: #0f0f10;
-  --color-canvas: #141415;
-  --color-surface: #19191b;
-  --color-surface-raised: #232325;
-  --color-hairline: rgba(237, 237, 237, 0.08);
-  --color-ink: #ededed;
-  --color-ink-secondary: #a1a1a6;
-  --color-ink-muted: #85858b;
-  --color-accent: #FF5A36;
-  --color-sage: #4cc38a;
-  --color-danger: #e5484d;
-  --color-amber: #d99b38;
-  --color-sleep: #7c93c3;
+  --color-sidebar: #0B0F17;
+  --color-canvas: #111621;
+  --color-surface: #18202E;
+  --color-surface-raised: #222C3D;
+  --color-hairline: rgba(255, 255, 255, 0.10);
+  --color-ink: #F8FAFC;
+  --color-ink-secondary: #CBD5E1;
+  --color-ink-muted: #94A3B8;
+  --color-accent: #1A9FFF;
+  --color-sage: #22C55E;
+  --color-danger: #EF4444;
+  --color-amber: #F59E0B;
+  --color-sleep: #60A5FA;
 }
 
 :root {
@@ -28,22 +28,22 @@
 
 @layer base {
   html {
-    background-color: #141415;
+    background-color: #111621;
     color-scheme: dark;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #141415;
-    color: #ededed;
-    letter-spacing: 0;
+    background-color: #111621;
+    color: #F8FAFC;
+    letter-spacing: -0.005em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4 {
     font-family: var(--font-sans);
-    letter-spacing: 0;
+    letter-spacing: -0.015em;
     text-wrap: balance;
   }
 
@@ -60,11 +60,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(237, 237, 237, 0.14);
+    background: rgba(148, 163, 184, 0.25);
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(237, 237, 237, 0.24);
+    background: rgba(148, 163, 184, 0.42);
   }
 }
 
@@ -80,10 +80,10 @@
   height: 20px;
   padding: 0 6px;
   border-radius: 4px;
-  border: 1px solid rgba(237, 237, 237, 0.08);
-  background: #232325;
-  color: #a1a1a6;
-  font-family: var(--font-mono);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #222C3D;
+  color: #CBD5E1;
+  font-family: var(--font-sans);
   font-size: 11px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -93,7 +93,7 @@
   outline: none;
 }
 .rk-focus:focus-visible {
-  box-shadow: 0 0 0 2px #141415, 0 0 0 4px rgba(255, 90, 54, 0.65);
+  box-shadow: 0 0 0 2px #111621, 0 0 0 4px rgba(26, 159, 255, 0.65);
 }
 
 /* Range slider */
@@ -101,7 +101,7 @@ input[type="range"].racekit-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 4px;
-  background: rgba(237, 237, 237, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 4px;
   outline: none;
 }
@@ -112,28 +112,28 @@ input[type="range"].racekit-slider::-webkit-slider-thumb {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #ededed;
+  background: #F8FAFC;
   cursor: pointer;
-  border: 2px solid #141415;
+  border: 2px solid #111621;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   transition: background-color 150ms var(--ease-rk), box-shadow 150ms var(--ease-rk);
 }
 
 input[type="range"].racekit-slider::-webkit-slider-thumb:hover {
-  background: #FF5A36;
+  background: #1A9FFF;
 }
 
 input[type="range"].racekit-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px #141415, 0 0 0 4px rgba(255, 90, 54, 0.65);
+  box-shadow: 0 0 0 2px #111621, 0 0 0 4px rgba(26, 159, 255, 0.65);
 }
 
 input[type="range"].racekit-slider::-moz-range-thumb {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #ededed;
+  background: #F8FAFC;
   cursor: pointer;
-  border: 2px solid #141415;
+  border: 2px solid #111621;
   transition: background-color 150ms var(--ease-rk), box-shadow 150ms var(--ease-rk);
 }
 
@@ -170,15 +170,15 @@ input[type="range"].racekit-slider::-moz-range-thumb {
 }
 
 .rk-drawer-in {
-  animation: rk-drawer-in 320ms var(--ease-rk) both;
+  animation: rk-drawer-in 260ms var(--ease-rk) both;
 }
 
 .rk-fade-in {
-  animation: rk-fade-in 180ms var(--ease-rk) both;
+  animation: rk-fade-in 160ms var(--ease-rk) both;
 }
 
 .rk-rise-in {
-  animation: rk-rise-in 280ms var(--ease-rk) both;
+  animation: rk-rise-in 220ms var(--ease-rk) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

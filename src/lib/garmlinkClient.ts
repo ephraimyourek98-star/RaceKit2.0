@@ -5,6 +5,7 @@ import {
   normalizeGarmlinkGear,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
+  unwrapMcpToolResult,
   type GarmlinkGearItem,
   type GarmlinkHistoryDay,
 } from './watchData';
@@ -16,7 +17,7 @@ export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const WARMUP_TIMEOUT_MS = 55_000;
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const DEFAULT_SYNC_DEADLINE_MS = 85_000;
-export const DEFAULT_SYNC_CONCURRENCY = 4;
+export const DEFAULT_SYNC_CONCURRENCY = 8;
 const MAX_RESPONSE_BYTES = 12 * 1024 * 1024; // 12 MiB cap for Render free-tier memory safety
 const MAX_TOOLS_PAGES = 10;
 
@@ -823,6 +824,7 @@ export interface GarmlinkLiveSyncResult {
   tools_called: string[];
   warnings: string[];
   refresh_in_progress: boolean;
+  refresh_trigger_status?: string | null;
   all_failed: boolean;
   synced_at: string;
 }
@@ -832,16 +834,18 @@ export interface SyncGarmlinkOptions extends SendMcpRpcOptions {
   deadlineMs?: number;
   concurrency?: number;
   todayStr?: string;
+  triggerRefresh?: boolean;
   onWarning?: (warning: string) => void;
 }
 
 /**
  * Full live Garmlink MCP sync orchestrator:
  * 1. Opens Streamable HTTP session (with cleanup on error) and discovers tools.
- * 2. Warms up with a SINGLE read tool (priority: activities -> daily summary -> HRV -> sleep)
- *    using a 55s timeout so any ~26–40s cold Garmin refresh completes once. If warmup times out,
- *    bails cleanly instead of firing a parallel timeout storm.
- * 3. Fetches remaining endpoints under a shared overall deadline with bounded concurrency (4)
+ * 2. When `triggerRefresh` is true (manual Sync watch click), non-fatally triggers
+ *    `garmlink_sync_refresh` so Garmlink kicks off a fresh Garmin Connect cloud pull.
+ * 3. Warms up with a SINGLE read tool (priority: activities -> daily summary -> HRV -> sleep)
+ *    using a 55s timeout so any cold Garmin refresh completes once.
+ * 4. Fetches remaining endpoints under a shared overall deadline with bounded concurrency (default 8)
  *    and serialized 404 session reopening so concurrent expiries never leak orphaned sessions.
  */
 export async function syncGarmlinkLiveData(
@@ -868,6 +872,7 @@ export async function syncGarmlinkLiveData(
   const warnings: string[] = [];
   let endpointFailureCount = 0;
   let refreshInProgress = false;
+  let refreshTriggerStatus: string | null = null;
   let authFailed: GarmlinkAuthError | null = null;
   let nextRpcId = 10;
   let reopenInFlight: Promise<string | null> | null = null;
@@ -967,6 +972,27 @@ export async function syncGarmlinkLiveData(
 
   try {
     const exact = (suffix: string) => pickTool(tools, [new RegExp(`${suffix}$`)]);
+
+    // Optional on-demand Garmlink -> Garmin Connect refresh when user clicks Sync watch
+    if (options.triggerRefresh) {
+      const refreshTool = exact('sync_refresh');
+      if (refreshTool) {
+        try {
+          const refreshRaw = await invokeWithSessionRetry(refreshTool, {}, 8_000, 0);
+          const parsed = unwrapMcpToolResult(refreshRaw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const st = (parsed as Record<string, unknown>).status;
+            if (typeof st === 'string' && st.trim()) {
+              refreshTriggerStatus = st.trim();
+            }
+          }
+        } catch (err) {
+          if (err instanceof GarmlinkAuthError) throw err;
+          // Non-fatal: rate-limited or transient refresh trigger should never block reading stored data
+        }
+      }
+    }
+
     const activitiesTool = pickTool(tools, [
       /activities_list/,
       /list_activities/,
@@ -1027,9 +1053,7 @@ export async function syncGarmlinkLiveData(
       gear: ['Gear', gearTool, { limit: 25 }],
     };
 
-    // Phase 1: Warm up with ONE priority read tool (max 55s, no double-55s retry) so any cold
-    // Garmin refresh finishes once. If warmup times out, fail cleanly instead of storming Phase 2.
-    // If warmup fails non-timeout (e.g. 502/503), keep Phase 2 serialized (concurrency=1) to avoid hammering.
+    // Phase 1: Warm up with ONE priority read tool so any cold Garmin refresh completes once.
     const warmupKey = (['activities', 'summary', 'hrv', 'sleep'] as const).find(
       (k) => allSpecs[k][1] !== null
     );
@@ -1166,6 +1190,7 @@ export async function syncGarmlinkLiveData(
       tools_called: toolsCalled,
       warnings,
       refresh_in_progress: refreshInProgress,
+      refresh_trigger_status: refreshTriggerStatus,
       all_failed: allFailed,
       synced_at: new Date().toISOString(),
     };

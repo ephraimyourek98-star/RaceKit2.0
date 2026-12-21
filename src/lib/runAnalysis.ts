@@ -27,6 +27,19 @@ export interface RunAdaptation {
   level: 'Primary' | 'Secondary';
 }
 
+export interface RunIntervalSummary {
+  work_count: number;
+  work_distance_m: number;
+  work_duration_s: number;
+  work_pace_s_per_km: number | null;
+  work_pace_s_per_mi: number | null;
+  fastest_rep_pace_s_per_km?: number | null;
+  fastest_rep_pace_s_per_mi?: number | null;
+  rest_count?: number;
+  rest_distance_m?: number;
+  rest_duration_s?: number;
+}
+
 export interface RunDebrief {
   category: RunCategory;
   categoryLabel: string;
@@ -54,6 +67,42 @@ export interface RunDebrief {
   coachPrompt: string;
 }
 
+const TRAINING_EFFECT_LABELS: Record<string, string> = {
+  ANAEROBIC_CAPACITY: 'Anaerobic Capacity',
+  VO2_MAX: 'VO2 Max',
+  LACTATE_THRESHOLD: 'Lactate Threshold',
+  TEMPO: 'Tempo',
+  AEROBIC_BASE: 'Aerobic Base',
+  HIGH_AEROBIC: 'High Aerobic',
+  RECOVERY: 'Recovery',
+  SPEED: 'Speed',
+  SPRINT: 'Sprint',
+  NO_BENEFIT: 'No Benefit',
+  OVERREACHING: 'Overreaching',
+};
+
+/** Format Garmin's raw trainingEffectLabel (e.g. ANAEROBIC_CAPACITY -> Anaerobic Capacity). */
+export function formatTrainingEffectLabel(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '—';
+  const trimmed = raw.trim();
+  if (!trimmed) return '—';
+  const upper = trimmed.toUpperCase();
+  if (TRAINING_EFFECT_LABELS[upper]) return TRAINING_EFFECT_LABELS[upper];
+  return trimmed
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .replace(/\bVo2\b/g, 'VO2');
+}
+
+/** Return true when an activity was logged on a track. */
+export function isTrackWorkoutActivity(activity: Pick<WatchActivity, 'activity_type' | 'name'>): boolean {
+  return (
+    /track/i.test(String(activity.activity_type ?? '')) ||
+    /\btrack\b/i.test(String(activity.name ?? ''))
+  );
+}
+
 function fmtMinSec(sec: number): string {
   const rounded = Math.max(0, Math.round(sec));
   const m = Math.floor(rounded / 60);
@@ -74,7 +123,11 @@ export function estimateMaxHr(
   return 202;
 }
 
-export function getHrZone(avgHr: number | null, maxHr: number, health: HealthSnapshot | null): {
+export function getHrZone(
+  avgHr: number | null,
+  maxHr: number,
+  health: HealthSnapshot | null
+): {
   index: number;
   label: string;
 } | null {
@@ -102,12 +155,15 @@ export interface RunAnalysisContext {
   health?: HealthSnapshot | null;
   zones?: TrainingZones | null;
   allActivities?: WatchActivity[];
+  intervals?: RunIntervalSummary | null;
+  teLabel?: string | null;
 }
 
 export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}): RunDebrief {
   const health = ctx.health ?? null;
   const zones = ctx.zones ?? null;
   const all = ctx.allActivities ?? [];
+  const intervals = ctx.intervals && ctx.intervals.work_count >= 2 ? ctx.intervals : null;
 
   const distMi = Math.max(0, activity.distance_m / 1609.344);
   const distKm = Math.max(0, activity.distance_m / 1000);
@@ -137,11 +193,11 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
       : null;
 
   // Classify pace relative to athlete's VDOT zones when available
-  const easyPace = zones?.easy?.pace_s ?? 480;
   const marathonPace = zones?.marathon?.pace_s ?? 430;
   const thresholdPace = zones?.threshold?.pace_s ?? 385;
   const intervalPace = zones?.interval?.pace_s ?? 355;
 
+  const isTrack = isTrackWorkoutActivity(activity);
   const isVeryShort = distMi < 0.75 || durS < 300;
   const isMileEffort = distMi >= 0.85 && distMi <= 1.25 && paceSPerMi != null && paceSPerMi <= thresholdPace;
   const isFastPace = paceSPerMi != null && paceSPerMi <= intervalPace + 12;
@@ -149,7 +205,27 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   const isSteadyPace = paceSPerMi != null && paceSPerMi <= marathonPace + 18;
   const isHighHr = pctMaxHr != null && pctMaxHr >= 88;
   const isVeryHighHr = pctMaxHr != null && pctMaxHr >= 92;
-  const isLowCadenceWalk = avgCadence != null && avgCadence < 120 && paceSPerMi != null && paceSPerMi > 660;
+  const hasHighPeakHr = activity.max_hr != null && activity.max_hr >= maxHrRef - 18;
+  const hasAnaerobicTe =
+    (activity.anaerobic_te != null && activity.anaerobic_te >= 2.2) ||
+    /ANAEROBIC|SPEED|SPRINT|VO2/i.test(String(ctx.teLabel ?? ''));
+
+  const isTrackIntervals =
+    !isVeryShort &&
+    (Boolean(intervals) ||
+      hasAnaerobicTe ||
+      (isTrack &&
+        ((activity.avg_hr != null && activity.avg_hr >= 152) ||
+          hasHighPeakHr ||
+          (distMi >= 1.5 && durS >= 600))));
+
+  const isLowCadenceWalk =
+    !isTrackIntervals &&
+    !isTrack &&
+    avgCadence != null &&
+    avgCadence < 120 &&
+    paceSPerMi != null &&
+    paceSPerMi > 660;
 
   let category: RunCategory = 'easy';
   let categoryLabel = 'Easy Aerobic';
@@ -157,8 +233,12 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
 
   if (isVeryShort) {
     category = 'short';
-    categoryLabel = isFastPace || isHighHr ? 'Speed Rep / Strides' : 'Short Shakeout / Drill';
+    categoryLabel = isFastPace || isHighHr || isTrack ? 'Speed Rep / Strides' : 'Short Shakeout / Drill';
     filterGroup = 'short';
+  } else if (intervals) {
+    category = 'speed';
+    categoryLabel = isTrack ? 'Track Intervals' : 'Intervals / Speed Work';
+    filterGroup = 'hard';
   } else if (isMileEffort) {
     category = 'race';
     categoryLabel = 'Mile Time Trial';
@@ -166,6 +246,10 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   } else if (distMi >= 2.8 && distMi <= 3.35 && paceSPerMi != null && paceSPerMi <= thresholdPace + 10) {
     category = 'race';
     categoryLabel = 'Hard 5K Effort';
+    filterGroup = 'hard';
+  } else if (isTrackIntervals) {
+    category = 'speed';
+    categoryLabel = isTrack ? 'Track Intervals' : 'Intervals / Speed Work';
     filterGroup = 'hard';
   } else if (distMi >= 7.0) {
     category = 'long';
@@ -193,6 +277,12 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     filterGroup = 'easy';
   }
 
+  const workPaceKmFmt =
+    intervals?.work_pace_s_per_km != null ? `${fmtMinSec(intervals.work_pace_s_per_km)}/km` : null;
+  const workPaceMiFmt =
+    intervals?.work_pace_s_per_mi != null ? `${fmtMinSec(intervals.work_pace_s_per_mi)}/mi` : null;
+  const workDistKmStr = intervals ? `${(intervals.work_distance_m / 1000).toFixed(2)} km` : null;
+
   // Context comparisons
   const runningPeers = all.filter((a) => a.id !== activity.id && a.distance_m >= 1200);
   const peerAvgDistMi =
@@ -216,13 +306,29 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   let score = 78;
 
   // ── 1. Pace vs Heart Rate Efficiency ──
-  if (activity.avg_hr != null && paceSPerMi != null) {
+  if (intervals && workPaceKmFmt) {
+    score += 10;
+    well.push({
+      title: `Fast work reps (${intervals.work_count} intervals)`,
+      detail: `Averaged ${workPaceKmFmt}${workPaceMiFmt ? ` (${workPaceMiFmt})` : ''} across ${workDistKmStr} of active work${
+        intervals.fastest_rep_pace_s_per_km
+          ? `, peaking at ${fmtMinSec(intervals.fastest_rep_pace_s_per_km)}/km`
+          : ''
+      }.`,
+    });
+    if (activity.max_hr != null && activity.max_hr >= maxHrRef - 10) {
+      well.push({
+        title: 'Strong anaerobic effort ceiling',
+        detail: `Peaked at ${activity.max_hr} bpm across the interval set — real VO2max and speed stimulus.`,
+      });
+    }
+  } else if (activity.avg_hr != null && paceSPerMi != null) {
     if (category === 'easy' || category === 'recovery') {
       if (zoneInfo && zoneInfo.index <= 2 && !isLowCadenceWalk) {
         score += 9;
         well.push({
           title: 'Controlled aerobic effort',
-          detail: `Averaged ${activity.avg_hr} bpm (${pctMaxHr}% of max) at ${paceFmt} — right in the sustainable fat-burning zone.`,
+          detail: `Averaged ${activity.avg_hr} bpm (${pctMaxHr}% of max) at ${paceFmt} — right in the sustainable aerobic zone.`,
         });
       } else if (pctMaxHr != null && pctMaxHr >= 84 && !isLowCadenceWalk) {
         score -= 11;
@@ -250,14 +356,20 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
         });
       }
     } else if (category === 'threshold' || category === 'speed') {
-      if (zoneInfo && zoneInfo.index >= 4) {
+      if (isTrackIntervals) {
+        score += 8;
+        well.push({
+          title: 'High-intensity track interval stimulus',
+          detail: `Averaged ${activity.avg_hr} bpm${activity.max_hr ? ` (peak ${activity.max_hr} bpm)` : ''} across ${distKm.toFixed(2)} km total including recovery reps.`,
+        });
+      } else if (zoneInfo && zoneInfo.index >= 4) {
         score += 6;
         well.push({
           title: 'Hit the intended intensity window',
           detail: `Averaged ${activity.avg_hr} bpm (${zoneInfo.label}) — solid stimulus at ${paceFmt}.`,
         });
       }
-      if (isVeryHighHr && distMi >= 2.5 && !isThresholdPace) {
+      if (!isTrackIntervals && isVeryHighHr && distMi >= 2.5 && !isThresholdPace) {
         score -= 9;
         bad.push({
           title: 'Cardiac strain exceeded pace output',
@@ -281,7 +393,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   }
 
   // ── 2. Cadence & Mechanics ──
-  if (avgCadence != null) {
+  if (avgCadence != null && !isTrackIntervals) {
     if (isLowCadenceWalk) {
       score -= 8;
       bad.push({
@@ -334,7 +446,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
         target: 'Hold steady breathing until the top, then recover over the first 100 m downhill',
       });
     }
-  } else if (distMi >= 2.0 && elevPerMiFt <= 12) {
+  } else if (distMi >= 2.0 && elevPerMiFt <= 12 && !isTrackIntervals) {
     well.push({
       title: 'Clean flat pacing course',
       detail: `Only +${Math.round(elevFt)} ft of gain — ideal surface for dialing in exact rhythm and checking fitness.`,
@@ -346,7 +458,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     score = Math.min(score, 76);
     bad.push({
       title: 'Short standalone clip',
-      detail: `At ${distMi.toFixed(2)} mi (${formatTime(durS)}), this looks like a warmup, cooldown, or rep rather than a standalone endurance stimulus.`,
+      detail: `At ${distMi.toFixed(2)} mi (${formatTime(durS)}), this looks like a warmup, cooldown, or single rep rather than a full session.`,
     });
     fixes.push({
       action: 'Keep logging reps inside one structured workout when tracking full-session load',
@@ -360,11 +472,11 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     });
   }
 
-  if ((category === 'race' || category === 'speed' || category === 'threshold') && isHighHr) {
+  if ((category === 'race' || category === 'speed' || category === 'threshold') && (isHighHr || hasHighPeakHr)) {
     if (isHrvSuppressed) {
       bad.push({
         title: 'Hard effort during suppressed HRV',
-        detail: `Latest HRV (${health?.hrv_last_night} ms) sits below your ${health?.hrv_baseline_low ?? 48} ms baseline — stacking high intensity increases recovery debt.`,
+        detail: `Latest HRV (${health?.hrv_last_night} ms) sits below your ${health?.hrv_baseline_low ?? 48} ms baseline — follow with easy recovery miles.`,
       });
       fixes.push({
         action: 'Pair this hard session with an easy aerobic or rest day next',
@@ -396,34 +508,34 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   // ── Ensure every section has crisp, honest, non-empty guidance ──
   if (well.length === 0) {
     well.push({
-      title: 'Showed up and logged consistent data',
-      detail: `Completed ${distMi.toFixed(2)} mi in ${formatTime(durS)} (${paceFmt}) — every logged session improves prediction accuracy.`,
+      title: 'Consistent training logged',
+      detail: `Completed ${isTrack ? `${distKm.toFixed(2)} km` : `${distMi.toFixed(2)} mi`} in ${formatTime(durS)} (${isTrack ? paceKmFmt : paceFmt}).`,
     });
   }
   if (bad.length === 0) {
     if (category === 'easy' || category === 'recovery') {
       bad.push({
-        title: 'Minor watch-out: keep it genuinely easy',
-        detail: 'No red flags detected in this effort. The main trap on good days is letting easy miles creep 15–20 sec/mi too fast.',
+        title: 'Keep easy days genuinely easy',
+        detail: 'No red flags in this effort. Avoid letting easy miles creep 15–20 sec/mi faster than Zone 2.',
       });
-    } else {
+    } else if (isTrackIntervals) {
       bad.push({
-        title: 'No major red flags from summary stats',
-        detail: 'Per-mile splits are not included in this summary sync, so double-check Garmin Connect for any opening-mile overpacing.',
+        title: 'Watch rep-to-rep pacing consistency',
+        detail: 'Check the work splits above to make sure early reps did not burn out the final set.',
       });
     }
   }
   if (fixes.length === 0) {
     fixes.push({
-      action: 'Repeat this disciplined pacing next session',
+      action: isTrackIntervals
+        ? 'Hold target rep rhythm across every set before kicking the final rep'
+        : 'Repeat this disciplined pacing next session',
       target:
         category === 'race'
           ? 'Even first half, then build through the final mile'
-          : `Easy days ${zones?.easy?.label ?? 'conversational'} · Work days ${zones?.threshold?.label ?? 'controlled threshold'}`,
-    });
-    fixes.push({
-      action: 'Prioritize post-run recovery',
-      target: 'Hydrate, refuel with carbs + protein within 45 min, and aim for 8+ hrs sleep',
+          : isTrackIntervals && workPaceKmFmt
+            ? `Target ${workPaceKmFmt} work rep average with controlled first rep`
+            : `Easy days ${zones?.easy?.label ?? 'conversational'} · Work days ${zones?.threshold?.label ?? 'controlled threshold'}`,
     });
   }
 
@@ -444,13 +556,13 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   } else if (category === 'speed') {
     helped.push(
       {
-        system: 'Neuromuscular Turnover & Speed Reserve',
-        impact: 'Sharpens stride power, ground-contact stiffness, and closing-kick mechanics.',
+        system: 'Anaerobic Capacity & Speed Reserve',
+        impact: 'Expands your D′ reserve and lactate tolerance for fast track reps, surges, and finishing kicks.',
         level: 'Primary',
       },
       {
-        system: 'Anaerobic Capacity',
-        impact: 'Expands your D′ reserve for surges, hills, and final-lap kicks.',
+        system: 'Neuromuscular Turnover & Stride Power',
+        impact: 'Sharpens ground-contact stiffness, stride length, and race-pace mechanics.',
         level: 'Secondary',
       }
     );
@@ -519,25 +631,41 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
   else if (score >= 72) verdict = 'Solid';
   else verdict = 'Push Carefully';
 
-  let headline = `${categoryLabel} logged at ${paceFmt}`;
-  if (category === 'race') headline = `High-output ${distMi.toFixed(2)} mi effort at ${paceFmt}${elevPerMiFt >= 45 ? ' over rolling terrain' : ''}.`;
-  else if (category === 'threshold' && isVeryHighHr && !isThresholdPace) headline = `Solid work, though heart rate ran hot for ${paceFmt}.`;
-  else if (category === 'easy' && verdict === 'Easy Win') headline = `Disciplined aerobic base work — right where easy days belong.`;
-  else if (isLowCadenceWalk) headline = `Stop-and-go session — steady effort beats breaks for endurance gains.`;
-  else if (category === 'short') headline = `Quick ${formatTime(durS)} effort with sharp turnover.`;
-  else if (category === 'long') headline = `Strong endurance builder covering ${distMi.toFixed(2)} mi.`;
+  let headline = `${categoryLabel} logged at ${isTrack ? paceKmFmt : paceFmt}`;
+  if (intervals && workPaceKmFmt) {
+    headline = `${intervals.work_count} fast reps averaging ${workPaceKmFmt}${workPaceMiFmt ? ` (${workPaceMiFmt})` : ''} across ${workDistKmStr} of work.`;
+  } else if (isTrackIntervals) {
+    headline = `Track interval session · ${distKm.toFixed(2)} km total${activity.max_hr ? ` (peak ${activity.max_hr} bpm)` : ''}.`;
+  } else if (category === 'race') {
+    headline = `High-output ${distMi.toFixed(2)} mi effort at ${paceFmt}${elevPerMiFt >= 45 ? ' over rolling terrain' : ''}.`;
+  } else if (category === 'threshold' && isVeryHighHr && !isThresholdPace) {
+    headline = `Solid work, though heart rate ran hot for ${paceFmt}.`;
+  } else if (category === 'easy' && verdict === 'Easy Win') {
+    headline = `Disciplined aerobic base work — right where easy days belong.`;
+  } else if (isLowCadenceWalk) {
+    headline = `Stop-and-go session — steady effort beats breaks for endurance gains.`;
+  } else if (category === 'short') {
+    headline = `Quick ${formatTime(durS)} effort with sharp turnover.`;
+  } else if (category === 'long') {
+    headline = `Strong endurance builder covering ${distMi.toFixed(2)} mi.`;
+  }
 
-  const summary = `You covered ${distMi.toFixed(2)} mi (${distKm.toFixed(2)} km) in ${formatTime(durS)} at ${paceFmt}${
-    activity.avg_hr != null ? `, averaging ${activity.avg_hr} bpm` : ''
-  }${elevFt > 0 ? ` with +${Math.round(elevFt)} ft of climb` : ''}.${
-    avgCadence != null ? ` Average cadence was ${avgCadence} spm.` : ''
-  }`;
+  const summary =
+    intervals && workPaceKmFmt
+      ? `Total session ${distKm.toFixed(2)} km (${distMi.toFixed(2)} mi) in ${formatTime(durS)} — ${intervals.work_count} active reps totaled ${workDistKmStr} in ${formatTime(intervals.work_duration_s)} at ${workPaceKmFmt}${activity.avg_hr != null ? `, avg HR ${activity.avg_hr} bpm` : ''}${activity.max_hr != null ? ` (max ${activity.max_hr} bpm)` : ''}.`
+      : `You covered ${distMi.toFixed(2)} mi (${distKm.toFixed(2)} km) in ${formatTime(durS)} at ${isTrack ? paceKmFmt : paceFmt}${
+          activity.avg_hr != null ? `, averaging ${activity.avg_hr} bpm` : ''
+        }${elevFt > 0 ? ` with +${Math.round(elevFt)} ft of climb` : ''}.${
+          avgCadence != null && !isTrackIntervals ? ` Average cadence was ${avgCadence} spm.` : ''
+        }`;
 
-  const coachPrompt = `Analyze this run from ${activity.date} (${activity.name}): ${distMi.toFixed(2)} mi in ${formatTime(durS)} (${paceFmt}), avg HR ${
-    activity.avg_hr ?? 'N/A'
-  } bpm, max HR ${activity.max_hr ?? 'N/A'} bpm, elevation +${Math.round(elevFt)} ft, avg cadence ${
-    avgCadence ?? 'N/A'
-  } spm. Tell me specifically what went well, what hurt my efficiency, how to execute the next similar workout better, and how it fits my current training week.`;
+  const coachPrompt = intervals && workPaceKmFmt
+    ? `Analyze my interval workout from ${activity.date} (${activity.name}): ${intervals.work_count} work reps totaling ${workDistKmStr} at ${workPaceKmFmt} (${workPaceMiFmt ?? paceFmt}), total session ${distKm.toFixed(2)} km in ${formatTime(durS)}, avg HR ${activity.avg_hr ?? 'N/A'} bpm, max HR ${activity.max_hr ?? 'N/A'} bpm. Break down my rep pacing, what it built, and how to execute the next track session.`
+    : `Analyze this run from ${activity.date} (${activity.name}): ${distMi.toFixed(2)} mi in ${formatTime(durS)} (${paceFmt}), avg HR ${
+        activity.avg_hr ?? 'N/A'
+      } bpm, max HR ${activity.max_hr ?? 'N/A'} bpm, elevation +${Math.round(elevFt)} ft, avg cadence ${
+        avgCadence ?? 'N/A'
+      } spm. Tell me specifically what went well, what hurt my efficiency, and how to execute the next similar workout better.`;
 
   return {
     category,

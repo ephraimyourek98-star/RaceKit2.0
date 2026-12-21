@@ -14,6 +14,7 @@ import {
   analyzeTodayPractice,
   classifySplitBucket,
   getLocalDateKey,
+  type CompletedLocalLift,
   type SplitBucket,
 } from '../lib/strengthPrescription';
 import type { HealthSnapshot, WatchActivity } from '../lib/types';
@@ -44,13 +45,6 @@ interface EquipmentState {
   notes: string;
 }
 
-interface LocalSplitEntry {
-  date: string;
-  split: SplitBucket;
-  focus: string;
-  source: 'generated';
-}
-
 export interface StrengthDayViewProps {
   activities: WatchActivity[];
   strengthActivities: StrengthActivitySummary[];
@@ -73,13 +67,13 @@ const QUICK_EQUIPMENT_PRESETS = [
   'Medicine Ball',
 ];
 
-function loadSplitLog(userKey: string, todayKey: string): LocalSplitEntry[] {
+function loadCompletedLifts(userKey: string, todayKey: string): CompletedLocalLift[] {
   try {
-    const raw = localStorage.getItem(`racekit_strength_split_log_${userKey}`);
+    const raw = localStorage.getItem(`racekit_strength_completed_log_${userKey}`);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as LocalSplitEntry[];
+    const parsed = JSON.parse(raw) as CompletedLocalLift[];
     if (!Array.isArray(parsed)) return [];
-    const cutoffMs = Date.parse(`${todayKey}T12:00:00Z`) - 7 * 86400 * 1000;
+    const cutoffMs = Date.parse(`${todayKey}T12:00:00Z`) - 30 * 86400 * 1000;
     return parsed.filter(
       (e) =>
         e &&
@@ -92,9 +86,9 @@ function loadSplitLog(userKey: string, todayKey: string): LocalSplitEntry[] {
   }
 }
 
-function saveSplitLog(userKey: string, entries: LocalSplitEntry[]) {
+function saveCompletedLifts(userKey: string, entries: CompletedLocalLift[]) {
   try {
-    localStorage.setItem(`racekit_strength_split_log_${userKey}`, JSON.stringify(entries));
+    localStorage.setItem(`racekit_strength_completed_log_${userKey}`, JSON.stringify(entries));
   } catch {
     // ignore storage errors
   }
@@ -113,16 +107,6 @@ function loadEquipment(userKey: string): EquipmentState {
         notes: typeof parsed.notes === 'string' ? parsed.notes : '',
       };
     }
-    const profileRaw = localStorage.getItem('racekit_runner_profile');
-    if (profileRaw) {
-      const profile = JSON.parse(profileRaw) as { equipment?: string[]; equipment_notes?: string };
-      if (Array.isArray(profile.equipment) && profile.equipment.length > 0) {
-        return {
-          tags: profile.equipment.map(String).filter(Boolean),
-          notes: typeof profile.equipment_notes === 'string' ? profile.equipment_notes : '',
-        };
-      }
-    }
   } catch {
     // ignore storage errors
   }
@@ -132,18 +116,6 @@ function loadEquipment(userKey: string): EquipmentState {
 function saveEquipment(userKey: string, state: EquipmentState) {
   try {
     localStorage.setItem(`racekit_strength_equipment_${userKey}`, JSON.stringify(state));
-    const profileRaw = localStorage.getItem('racekit_runner_profile');
-    if (profileRaw) {
-      const profile = JSON.parse(profileRaw) as Record<string, unknown>;
-      localStorage.setItem(
-        'racekit_runner_profile',
-        JSON.stringify({
-          ...profile,
-          equipment: state.tags,
-          equipment_notes: state.notes,
-        })
-      );
-    }
   } catch {
     // ignore storage errors
   }
@@ -164,6 +136,10 @@ export function StrengthDayView({
   const [draftEquipment, setDraftEquipment] = useState<EquipmentState>(() => loadEquipment(userKey));
   const [editingGear, setEditingGear] = useState(false);
   const [equipmentInput, setEquipmentInput] = useState('');
+
+  const [completedLifts, setCompletedLifts] = useState<CompletedLocalLift[]>(() =>
+    loadCompletedLifts(userKey, todayKey)
+  );
 
   const [session, setSession] = useState<GeneratedStrengthSession | null>(() => {
     try {
@@ -192,7 +168,8 @@ export function StrengthDayView({
     const loaded = loadEquipment(userKey);
     setEquipment(loaded);
     setDraftEquipment(loaded);
-  }, [userKey]);
+    setCompletedLifts(loadCompletedLifts(userKey, todayKey));
+  }, [userKey, todayKey]);
 
   useEffect(() => {
     try {
@@ -210,11 +187,18 @@ export function StrengthDayView({
     }
   }, [checkedSets, sessionStorageKey]);
 
-  const practice = useMemo(
-    () => analyzeTodayPractice(activities, strengthActivities, todayKey),
-    [activities, strengthActivities, todayKey]
+  // Only count completed lifts prior to today when deciding today's prescription (prevents checking off sets from regenerating mid-workout)
+  const pastCompletedLifts = useMemo(
+    () => completedLifts.filter((l) => l.date < todayKey),
+    [completedLifts, todayKey]
   );
 
+  const practice = useMemo(
+    () => analyzeTodayPractice(activities, strengthActivities, todayKey, pastCompletedLifts),
+    [activities, strengthActivities, todayKey, pastCompletedLifts]
+  );
+
+  // Weekly split balance strictly counts REAL completed lifts (Garmin + actually checked-off RaceKit sessions)
   const weeklyCounts = useMemo(() => {
     const cutoffMs = Date.parse(`${todayKey}T12:00:00Z`) - 7 * 86400 * 1000;
     const counts = { upper: 0, legs: 0, core: 0 };
@@ -227,13 +211,14 @@ export function StrengthDayView({
       const exNames = act.sets.map((s) => s.exercise).filter(Boolean);
       counts[classifySplitBucket(act.name, exNames)] += 1;
     }
-    const localLog = loadSplitLog(userKey, todayKey);
-    for (const entry of localLog) {
-      if (entry.date === todayKey || garminDates.has(entry.date)) continue;
+    for (const entry of completedLifts) {
+      const ms = Date.parse(`${entry.date}T12:00:00Z`);
+      if (!Number.isFinite(ms) || ms < cutoffMs) continue;
+      if (garminDates.has(entry.date)) continue;
       counts[entry.split] += 1;
     }
     return counts;
-  }, [strengthActivities, todayKey, userKey]);
+  }, [strengthActivities, completedLifts, todayKey]);
 
   const contextFingerprint = useMemo(() => {
     const gearKey = [...equipment.tags]
@@ -242,12 +227,15 @@ export function StrengthDayView({
       .join(',');
     const notesKey = equipment.notes.trim().toLowerCase();
     return [
-      'v2',
+      'v3',
       todayKey,
       practice.practice_tier,
       practice.run_count,
       practice.total_distance_mi.toFixed(1),
       practice.already_lifted_today ? 'lifted' : 'nolift',
+      practice.missed_yesterday ? 'missed' : 'onpace',
+      practice.days_since_last_lift ?? 'none',
+      practice.overdue_split ?? 'none',
       gearKey,
       notesKey,
     ].join('|');
@@ -260,11 +248,20 @@ export function StrengthDayView({
       setLoading(true);
       setError(null);
       try {
-        const recentSessions = strengthActivities.slice(0, 5).map((act) => ({
-          date: act.date,
-          name: act.name,
-          exercises: Array.from(new Set(act.sets.map((s) => s.exercise).filter(Boolean))),
-        }));
+        const recentSessions = [
+          ...strengthActivities.slice(0, 5).map((act) => ({
+            date: act.date,
+            name: act.name,
+            exercises: Array.from(new Set(act.sets.map((s) => s.exercise).filter(Boolean))),
+          })),
+          ...pastCompletedLifts.slice(0, 3).map((loc) => ({
+            date: loc.date,
+            name: loc.focus,
+            exercises: loc.exercises ?? [],
+          })),
+        ]
+          .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')))
+          .slice(0, 6);
 
         const res = await fetch('/api/strength/generate', {
           method: 'POST',
@@ -301,17 +298,6 @@ export function StrengthDayView({
           throw new Error(data.error || `Unable to build today’s lift (HTTP ${res.status})`);
         }
 
-        const localLog = loadSplitLog(userKey, todayKey);
-        const generatedSplit = classifySplitBucket(
-          data.focus,
-          (data.exercises ?? []).map((ex) => ex.name)
-        );
-        const nextLog = [
-          ...localLog.filter((e) => e.date !== todayKey),
-          { date: todayKey, split: generatedSplit, focus: data.focus, source: 'generated' as const },
-        ];
-        saveSplitLog(userKey, nextLog);
-
         setSession({
           ...data,
           effort_label: data.effort_label ?? practice.target_effort_label,
@@ -331,10 +317,19 @@ export function StrengthDayView({
         }
       }
     },
-    [equipment, health, onNotify, practice, strengthActivities, strengthHistory, todayKey, userKey, weeklyCounts]
+    [
+      equipment,
+      health,
+      onNotify,
+      pastCompletedLifts,
+      practice,
+      strengthActivities,
+      strengthHistory,
+      weeklyCounts,
+    ]
   );
 
-  // Automatically prescribe today's exact lift on load and whenever today's synced practice or saved gear changes
+  // Automatically prescribe today's exact lift on load and whenever synced practice, missed-lift status, or saved gear changes
   useEffect(() => {
     if (session?.context_fingerprint === contextFingerprint) return;
     if (inFlightFingerprintRef.current === contextFingerprint) return;
@@ -379,11 +374,6 @@ export function StrengthDayView({
     onNotify?.('Equipment updated for today’s lift', 'success');
   };
 
-  const toggleSet = (exIdx: number, setIdx: number) => {
-    const key = `${exIdx}-${setIdx}`;
-    setCheckedSets((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
   const totalSets = session ? session.exercises.reduce((acc, ex) => acc + ex.sets, 0) : 0;
   const doneSets = session
     ? session.exercises.reduce(
@@ -395,6 +385,54 @@ export function StrengthDayView({
       )
     : 0;
 
+  // Record today's lift as completed ONLY when >= 50% of sets are actually checked off (never on mere generation)
+  useEffect(() => {
+    if (!session || totalSets === 0) return;
+    const isCompleted = doneSets >= Math.ceil(totalSets * 0.5);
+    setCompletedLifts((prev) => {
+      const hasToday = prev.some((e) => e.date === todayKey);
+      if (isCompleted && !hasToday) {
+        const split: SplitBucket = classifySplitBucket(
+          session.focus,
+          session.exercises.map((ex) => ex.name)
+        );
+        const next: CompletedLocalLift[] = [
+          ...prev.filter((e) => e.date !== todayKey),
+          {
+            date: todayKey,
+            split,
+            focus: session.focus,
+            exercises: session.exercises.map((ex) => ex.name),
+          },
+        ];
+        saveCompletedLifts(userKey, next);
+        return next;
+      }
+      if (!isCompleted && hasToday) {
+        const next = prev.filter((e) => e.date !== todayKey);
+        saveCompletedLifts(userKey, next);
+        return next;
+      }
+      return prev;
+    });
+  }, [doneSets, session, todayKey, totalSets, userKey]);
+
+  const toggleSet = (exIdx: number, setIdx: number) => {
+    const key = `${exIdx}-${setIdx}`;
+    setCheckedSets((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const lastLiftLabel = (() => {
+    if (practice.already_lifted_today || (totalSets > 0 && doneSets >= Math.ceil(totalSets * 0.5))) {
+      return 'Completed today';
+    }
+    if (practice.lifted_yesterday) return 'Yesterday · On track';
+    if (practice.days_since_last_lift != null) {
+      return `${practice.days_since_last_lift}d ago · Makeup`;
+    }
+    return 'None recent · Full start';
+  })();
+
   return (
     <div className="space-y-7 rk-fade-in">
       {/* Header — zero choice, zero regenerate */}
@@ -404,7 +442,7 @@ export function StrengthDayView({
             Today&apos;s lift
           </h1>
           <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
-            Built from today&apos;s practice · {todayKey}
+            Built from synced practice &amp; lift history · {todayKey}
           </span>
         </div>
 
@@ -414,7 +452,7 @@ export function StrengthDayView({
             if (!editingGear) setDraftEquipment(equipment);
             setEditingGear((v) => !v);
           }}
-          className="rk-focus inline-flex items-center gap-2 rounded-lg border border-white/[0.11] bg-[#111621] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.2] hover:text-[#F8FAFC]"
+          className="rk-focus inline-flex items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.2] hover:text-[#F8FAFC]"
         >
           <span>{editingGear ? 'Close gear' : `Gear (${equipment.tags.length})`}</span>
           {editingGear ? (
@@ -445,29 +483,33 @@ export function StrengthDayView({
         </div>
 
         <div className="border-l border-white/[0.11] px-6">
-          <div className="text-[11px] text-[#94A3B8]">7-Day Balance</div>
-          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#F8FAFC]">
-            {practice.weekly_run_miles_7d.toFixed(1)} mi · {weeklyCounts.upper}U / {weeklyCounts.legs}L lifts
+          <div className="text-[11px] text-[#94A3B8]">Last Lift</div>
+          <div
+            className={`mt-0.5 font-mono text-sm font-medium tabular-nums ${
+              practice.missed_yesterday && !practice.already_lifted_today
+                ? 'text-[#F59E0B]'
+                : 'text-[#F8FAFC]'
+            }`}
+          >
+            {lastLiftLabel}
           </div>
         </div>
 
         <div className="border-l border-white/[0.11] pl-6">
-          <div className="text-[11px] text-[#94A3B8]">Readiness / ACWR</div>
+          <div className="text-[11px] text-[#94A3B8]">7-Day Balance</div>
           <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#F8FAFC]">
-            {health?.readiness?.score != null ? health.readiness.score : '—'}
-            {' / '}
-            {health?.acwr_ratio != null ? health.acwr_ratio.toFixed(2) : '—'}
+            {practice.weekly_run_miles_7d.toFixed(1)} mi · {weeklyCounts.upper}U / {weeklyCounts.legs}L lifts
           </div>
         </div>
       </section>
 
       {/* Collapsible Equipment Editor */}
       {editingGear && (
-        <section className="space-y-3 rounded-xl border border-white/[0.11] bg-[#111621] p-4">
+        <section className="space-y-3 rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-medium text-[#F8FAFC]">Available Equipment</h2>
             <span className="text-xs text-[#94A3B8]">
-              Saved to profile — updating automatically refreshes today&apos;s lift
+              Saved automatically — updating refreshes today&apos;s lift
             </span>
           </div>
 
@@ -496,7 +538,7 @@ export function StrengthDayView({
                 type="button"
                 aria-pressed="false"
                 onClick={() => handleAddDraftEquipment(preset)}
-                className="rk-focus inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.12] bg-transparent px-2.5 py-1 text-xs text-[#94A3B8] transition-colors hover:border-white/[0.25] hover:text-[#F8FAFC]"
+                className="rk-focus inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.14] bg-transparent px-2.5 py-1 text-xs text-[#94A3B8] transition-colors hover:border-white/[0.28] hover:text-[#F8FAFC]"
               >
                 <Plus className="h-3 w-3" strokeWidth={1.5} />
                 {preset}
@@ -521,7 +563,7 @@ export function StrengthDayView({
               />
               <button
                 type="submit"
-                className="rk-focus rounded-lg border border-white/[0.11] bg-[#18202E] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:bg-[#222C3D]"
+                className="rk-focus rounded-lg border border-white/[0.11] bg-[#222C3D] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:bg-white/[0.12]"
               >
                 Add
               </button>
@@ -551,7 +593,7 @@ export function StrengthDayView({
             <button
               type="button"
               onClick={handleSaveEquipment}
-              className="rk-focus rounded-lg bg-[#F8FAFC] px-4 py-1.5 text-xs font-medium text-[#0B0F17] hover:opacity-90"
+              className="rk-focus rounded-lg bg-[#1A9FFF] px-4 py-1.5 text-xs font-semibold text-[#0B0F17] hover:opacity-90"
             >
               Save gear
             </button>
@@ -560,7 +602,7 @@ export function StrengthDayView({
       )}
 
       {error && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#EF4444]/30 bg-[#111621] px-4 py-3 text-xs text-[#EF4444]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#EF4444]/30 bg-[#18202E] px-4 py-3 text-xs text-[#EF4444]">
           <span>{error}</span>
           <button
             type="button"
@@ -578,7 +620,7 @@ export function StrengthDayView({
       {loading && !session ? (
         <section className="flex items-center gap-3 border-y border-white/[0.11] py-10 text-xs text-[#CBD5E1]">
           <Loader2 className="h-4 w-4 animate-spin text-[#1A9FFF]" strokeWidth={1.5} />
-          <span>Prescribing today&apos;s lift from your practice load...</span>
+          <span>Prescribing today&apos;s lift from your synced practice and recent lifts...</span>
         </section>
       ) : session ? (
         <section className="space-y-4">
@@ -601,15 +643,15 @@ export function StrengthDayView({
             </div>
           </div>
 
-          <div className="overflow-x-auto border-y border-white/[0.11]">
+          <div className="overflow-x-auto rounded-xl border border-white/[0.11] bg-[#18202E] px-4 py-1">
             <table className="w-full min-w-[540px] border-collapse text-left">
               <thead>
                 <tr className="border-b border-white/[0.11] text-xs text-[#94A3B8]">
-                  <th scope="col" className="py-2.5 pr-4 font-normal">Exercise</th>
-                  <th scope="col" className="py-2.5 px-3 text-right font-normal">Target</th>
-                  <th scope="col" className="py-2.5 px-3 text-right font-normal">Load</th>
-                  <th scope="col" className="py-2.5 px-3 text-right font-normal">Rest</th>
-                  <th scope="col" className="py-2.5 pl-4 text-right font-normal">Sets</th>
+                  <th scope="col" className="py-2.5 pr-4 font-medium">Exercise</th>
+                  <th scope="col" className="py-2.5 px-3 text-right font-medium">Target</th>
+                  <th scope="col" className="py-2.5 px-3 text-right font-medium">Load</th>
+                  <th scope="col" className="py-2.5 px-3 text-right font-medium">Rest</th>
+                  <th scope="col" className="py-2.5 pl-4 text-right font-medium">Sets</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.08]">
@@ -618,7 +660,7 @@ export function StrengthDayView({
                     <td className="py-3.5 pr-4">
                       <div className="text-sm font-medium text-[#F8FAFC]">{ex.name}</div>
                       {ex.cue && (
-                        <div className="mt-0.5 font-mono text-[11px] text-[#94A3B8]">{ex.cue}</div>
+                        <div className="mt-0.5 text-[11px] text-[#94A3B8]">{ex.cue}</div>
                       )}
                     </td>
                     <td className="py-3.5 px-3 text-right font-mono text-xs tabular-nums text-[#CBD5E1] whitespace-nowrap">

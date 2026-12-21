@@ -319,7 +319,7 @@ function HrvTrendChart({
                 x={padL - 10}
                 y={getY(tick) + 4}
                 textAnchor="end"
-                fill="#85858b"
+                fill="#94A3B8"
                 fontSize="12"
                 fontFamily="JetBrains Mono, SF Mono, Menlo, monospace"
               >
@@ -336,7 +336,7 @@ function HrvTrendChart({
                 y={getY(baselineHigh!)}
                 width={plotW}
                 height={Math.max(2, getY(baselineLow!) - getY(baselineHigh!))}
-                fill="#4cc38a"
+                fill="#22C55E"
                 fillOpacity="0.1"
               />
               <line
@@ -344,7 +344,7 @@ function HrvTrendChart({
                 y1={getY(baselineHigh!)}
                 x2={chartWidth - padR}
                 y2={getY(baselineHigh!)}
-                stroke="#4cc38a"
+                stroke="#22C55E"
                 strokeOpacity="0.25"
                 strokeDasharray="3 4"
               />
@@ -353,7 +353,7 @@ function HrvTrendChart({
                 y1={getY(baselineLow!)}
                 x2={chartWidth - padR}
                 y2={getY(baselineLow!)}
-                stroke="#4cc38a"
+                stroke="#22C55E"
                 strokeOpacity="0.25"
                 strokeDasharray="3 4"
               />
@@ -378,7 +378,7 @@ function HrvTrendChart({
               <polyline
                 key={idx}
                 fill="none"
-                stroke="#4cc38a"
+                stroke="#22C55E"
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -439,7 +439,7 @@ function HrvTrendChart({
                     cy={getY(v)}
                     r={9}
                     fill="none"
-                    stroke="#FF5A36"
+                    stroke="#1A9FFF"
                     strokeOpacity="0.85"
                     strokeWidth="1.5"
                   />
@@ -448,8 +448,8 @@ function HrvTrendChart({
                   cx={getX(i)}
                   cy={getY(v)}
                   r={isSelected || isActive ? 5 : isLow ? 4 : 3}
-                  fill={isLow ? '#d99b38' : '#4cc38a'}
-                  stroke="#19191b"
+                  fill={isLow ? '#F59E0B' : '#22C55E'}
+                  stroke="#18202E"
                   strokeWidth="1.5"
                 />
               </g>
@@ -466,7 +466,7 @@ function HrvTrendChart({
                 x={getX(i)}
                 y={svgH - 8}
                 textAnchor={anchor}
-                fill="#85858b"
+                fill="#94A3B8"
                 fontSize="12"
                 fontFamily="JetBrains Mono, SF Mono, Menlo, monospace"
               >
@@ -479,7 +479,7 @@ function HrvTrendChart({
         {/* Pointer / keyboard focus tooltip */}
         {activeIdx != null && activeDate && (
           <div
-            className="pointer-events-none absolute top-2 z-20 min-w-[148px] rounded-lg border border-hairline bg-[#232325] px-3 py-2 text-xs text-ink shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+            className="pointer-events-none absolute top-2 z-20 min-w-[148px] rounded-lg border border-hairline bg-[#222C3D] px-3 py-2 text-xs text-ink shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
             style={
               flipTooltipLeft
                 ? { right: `${Math.max(2, 100 - tooltipLeftPct + 2)}%` }
@@ -871,10 +871,10 @@ export function WatchSyncView({
   }) => {
     const verdictDot =
       debrief.verdict === 'Strong' || debrief.verdict === 'Easy Win'
-        ? '#4cc38a'
+        ? '#22C55E'
         : debrief.verdict === 'Push Carefully'
-          ? '#d99b38'
-          : '#85858b';
+          ? '#F59E0B'
+          : '#94A3B8';
 
     return (
       <button
@@ -886,7 +886,7 @@ export function WatchSyncView({
       >
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="truncate text-sm font-medium text-ink group-hover:text-[#ededed]">
+            <span className="truncate text-sm font-medium text-ink group-hover:text-[#F8FAFC]">
               {activity.name}
             </span>
             <span className="inline-flex items-center gap-2 text-xs text-ink-muted">
@@ -1039,7 +1039,7 @@ export function WatchSyncView({
                 </div>
                 {minTickPct != null && (
                   <span
-                    className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#ededed]/60"
+                    className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#F8FAFC]/60"
                     style={{ left: `${minTickPct}%` }}
                     title={`Min target: ${b.min}`}
                   />
@@ -1166,7 +1166,7 @@ export function WatchSyncView({
             <button
               type="button"
               onClick={onConnectGarmlink}
-              className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
+              className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0B0F17] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
             >
               <Link2 className="h-4 w-4" strokeWidth={1.5} />
               <span>Connect Garmin</span>
@@ -1233,7 +1233,7 @@ export function WatchSyncView({
               type="button"
               disabled={garmlink.syncing}
               onClick={onConnectGarmlink}
-              className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
+              className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-[#0B0F17] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
             >
               <Link2 className="h-4 w-4" strokeWidth={1.5} />
               <span>Reconnect</span>
@@ -1296,7 +1296,7 @@ export function WatchSyncView({
               <button
                 type="button"
                 onClick={onConnectGarmlink}
-                className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-xs font-medium text-[#0B0F17] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
               >
                 <Link2 className="h-4 w-4" strokeWidth={1.5} />
                 <span>Connect Garmin</span>
@@ -1627,7 +1627,7 @@ export function WatchSyncView({
                   aria-pressed={runFilter === f.id}
                   className={`rk-focus rounded-lg px-3 py-2 text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                     runFilter === f.id
-                      ? 'bg-ink text-[#0f0f10]'
+                      ? 'bg-ink text-[#0B0F17]'
                       : 'text-ink-secondary hover:bg-surface hover:text-ink'
                   }`}
                 >
@@ -1779,8 +1779,8 @@ export function WatchSyncView({
                   <div className="flex h-3 w-full overflow-hidden rounded bg-[rgba(237,237,237,0.06)]">
                     <div className="bg-[#7c93c3]" style={{ width: `${deepPct}%` }} title={`Deep ${deepPct}%`} />
                     <div className="bg-[#7c93c3]/45" style={{ width: `${lightPct}%` }} title={`Light ${lightPct}%`} />
-                    <div className="bg-[#4cc38a]/75" style={{ width: `${remPct}%` }} title={`REM ${remPct}%`} />
-                    <div className="bg-[#d99b38]/80" style={{ width: `${awakePct}%` }} title={`Awake ${awakePct}%`} />
+                    <div className="bg-[#22C55E]/75" style={{ width: `${remPct}%` }} title={`REM ${remPct}%`} />
+                    <div className="bg-[#F59E0B]/80" style={{ width: `${awakePct}%` }} title={`Awake ${awakePct}%`} />
                   </div>
 
                   {/* Row 1: Sleep stages */}
@@ -1805,7 +1805,7 @@ export function WatchSyncView({
                     </div>
                     <div>
                       <div className="flex items-center gap-2 text-xs text-ink-muted">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#4cc38a]/75" /> REM
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]/75" /> REM
                       </div>
                       <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
                         {Math.floor(remS / 60)}m{' '}
@@ -1814,7 +1814,7 @@ export function WatchSyncView({
                     </div>
                     <div>
                       <div className="flex items-center gap-2 text-xs text-ink-muted">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]/80" /> Awake
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]/80" /> Awake
                       </div>
                       <div className="mt-1 font-mono text-lg font-medium tabular-nums text-ink">
                         {Math.floor(awakeS / 60)}m{' '}
@@ -1895,10 +1895,10 @@ export function WatchSyncView({
                   <span className="h-1.5 w-1.5 rounded-full bg-[#7c93c3]/45" /> Light
                 </span>
                 <span className="inline-flex items-center gap-2">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#4cc38a]/75" /> REM
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]/75" /> REM
                 </span>
                 <span className="inline-flex items-center gap-2">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]/80" /> Awake
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]/80" /> Awake
                 </span>
               </div>
             </div>
@@ -1909,7 +1909,7 @@ export function WatchSyncView({
                   {/* Exact h-40 bar plot area (zero internal padding so 8/9 target line is exact) */}
                   <div className="relative flex h-40 items-end gap-1">
                     <div
-                      className="pointer-events-none absolute right-0 left-0 z-10 border-b border-dashed border-[#4cc38a]/45"
+                      className="pointer-events-none absolute right-0 left-0 z-10 border-b border-dashed border-[#22C55E]/45"
                       style={{ bottom: `${(8 / 9) * 100}%` }}
                     >
                       <span className="absolute right-0 bottom-1 rounded bg-surface px-1 font-mono text-xs tabular-nums text-sage">
@@ -1951,20 +1951,20 @@ export function WatchSyncView({
                             <div
                               className={`flex w-full max-w-[20px] flex-col justify-end overflow-hidden rounded-t transition-opacity duration-150 ease-[var(--ease-rk)] ${
                                 isSelected
-                                  ? 'ring-1 ring-[#ededed]'
+                                  ? 'ring-1 ring-[#F8FAFC]'
                                   : 'opacity-80 group-hover:opacity-100'
                               }`}
                               style={{ height: `${hPct}%` }}
                             >
-                              <div className="w-full bg-[#d99b38]/80" style={{ height: `${(awake / winS) * 100}%` }} />
-                              <div className="w-full bg-[#4cc38a]/75" style={{ height: `${(rem / winS) * 100}%` }} />
+                              <div className="w-full bg-[#F59E0B]/80" style={{ height: `${(awake / winS) * 100}%` }} />
+                              <div className="w-full bg-[#22C55E]/75" style={{ height: `${(rem / winS) * 100}%` }} />
                               <div className="w-full bg-[#7c93c3]/45" style={{ height: `${(light / winS) * 100}%` }} />
                               <div className="w-full bg-[#7c93c3]" style={{ height: `${(deep / winS) * 100}%` }} />
                             </div>
                           ) : (
                             <div
                               className={`h-[2px] w-full max-w-[20px] rounded-sm ${
-                                isSelected ? 'bg-[#ededed]' : 'bg-[rgba(237,237,237,0.12)]'
+                                isSelected ? 'bg-[#F8FAFC]' : 'bg-[rgba(237,237,237,0.12)]'
                               }`}
                             />
                           )}
@@ -2189,12 +2189,12 @@ export function WatchSyncView({
                           />
                         </div>
                         <span
-                          className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#ededed]/35"
+                          className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#F8FAFC]/35"
                           style={{ left: '50%' }}
                           title="50% worn"
                         />
                         <span
-                          className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#ededed]/55"
+                          className="pointer-events-none absolute -top-1 -bottom-1 w-px bg-[#F8FAFC]/55"
                           style={{ left: '80%' }}
                           title="80% worn"
                         />

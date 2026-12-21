@@ -169,7 +169,7 @@ export function MetricInfoPopover({
         ref={triggerRef}
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className="rk-focus inline-flex min-h-[28px] min-w-[28px] items-center justify-center gap-1 rounded-lg px-1 text-[#85858b] transition-[color,transform] duration-150 ease-[var(--ease-rk)] hover:text-[#ededed] active:scale-[0.98]"
+        className="rk-focus inline-flex min-h-[28px] min-w-[28px] items-center justify-center gap-1 rounded-lg px-1 text-[#94A3B8] transition-[color,transform] duration-150 ease-[var(--ease-rk)] hover:text-[#F8FAFC] active:scale-[0.98]"
         aria-label={`Explain ${info.title}`}
         aria-expanded={isOpen}
         title={info.title}
@@ -193,13 +193,13 @@ export function MetricInfoPopover({
           aria-label={info.title}
         >
           <div
-            className="rk-rise-in relative rounded-xl border border-[#ededed]/[0.08] bg-[#232325] p-4 text-xs text-[#ededed] shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+            className="rk-rise-in relative rounded-xl border border-[#F8FAFC]/[0.08] bg-[#222C3D] p-4 text-xs text-[#F8FAFC] shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
             style={{ animationDuration: '180ms' }}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-[#ededed]/[0.08] pb-3">
+            <div className="flex items-start justify-between gap-3 border-b border-[#F8FAFC]/[0.08] pb-3">
               <div>
-                <div className="text-xs font-medium text-[#ededed]">{info.title}</div>
-                <div className="mt-1 text-xs text-[#a1a1a6]">{info.badge}</div>
+                <div className="text-xs font-medium text-[#F8FAFC]">{info.title}</div>
+                <div className="mt-1 text-xs text-[#CBD5E1]">{info.badge}</div>
               </div>
               <button
                 type="button"
@@ -208,32 +208,32 @@ export function MetricInfoPopover({
                   triggerRef.current?.focus();
                 }}
                 aria-label="Close"
-                className="rk-focus inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded-lg text-[#85858b] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#ededed]/[0.08] hover:text-[#ededed] active:scale-[0.98]"
+                className="rk-focus inline-flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded-lg text-[#94A3B8] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#F8FAFC]/[0.08] hover:text-[#F8FAFC] active:scale-[0.98]"
               >
                 <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
             </div>
 
-            <p className="mt-3 text-xs leading-relaxed text-[#ededed]">{info.summary}</p>
+            <p className="mt-3 text-xs leading-relaxed text-[#F8FAFC]">{info.summary}</p>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#a1a1a6]">{info.details}</p>
+            <p className="mt-2 text-xs leading-relaxed text-[#CBD5E1]">{info.details}</p>
 
             {info.formula && (
-              <div className="mt-3 rounded-md border border-[#ededed]/[0.08] bg-[#19191b] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]">
+              <div className="mt-3 rounded-md border border-[#F8FAFC]/[0.08] bg-[#18202E] px-3 py-2 font-mono text-xs tabular-nums text-[#F8FAFC]">
                 {info.formula}
               </div>
             )}
 
-            <div className="mt-3 border-t border-[#ededed]/[0.08] pt-3 text-xs leading-relaxed text-[#a1a1a6]">
-              <span className="font-medium text-[#ededed]">Note:</span> {info.actionableTip}
+            <div className="mt-3 border-t border-[#F8FAFC]/[0.08] pt-3 text-xs leading-relaxed text-[#CBD5E1]">
+              <span className="font-medium text-[#F8FAFC]">Note:</span> {info.actionableTip}
             </div>
 
             {/* Pointer caret */}
             <div
               className={`absolute -translate-x-1/2 border-4 border-transparent ${
                 openBelow
-                  ? 'bottom-full border-b-[#232325]'
-                  : 'top-full border-t-[#232325]'
+                  ? 'bottom-full border-b-[#222C3D]'
+                  : 'top-full border-t-[#222C3D]'
               }`}
               style={{ left: caretLeft != null ? `${caretLeft}px` : '50%' }}
             />

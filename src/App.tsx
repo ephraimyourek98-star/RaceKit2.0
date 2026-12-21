@@ -5,7 +5,6 @@ import {
   Dumbbell,
   Gauge,
   Menu,
-  MessageSquareText,
   RefreshCw,
   Watch,
   X,
@@ -694,7 +693,7 @@ export default function App() {
 
   // Execute real Garmlink MCP sync with request sequencing, cancellation, and client timeout
   const syncFromGarmlink = useCallback(
-    async (tokenOverride?: string | null) => {
+    async (tokenOverride?: string | null, opts?: { triggerRefresh?: boolean }) => {
       const seq = ++syncSeqRef.current;
       if (syncAbortRef.current) {
         syncAbortRef.current.abort();
@@ -720,6 +719,7 @@ export default function App() {
         const res = await fetch('/api/garmlink/sync', {
           method: 'POST',
           headers,
+          body: JSON.stringify({ trigger_refresh: Boolean(opts?.triggerRefresh) }),
           signal: controller.signal,
         });
         if (seq !== syncSeqRef.current) return;
@@ -735,6 +735,7 @@ export default function App() {
           strength_history?: ExerciseHistorySummary[];
           sync_source?: 'garmlink_live' | 'local_bridge' | 'none';
           refresh_in_progress?: boolean;
+          refresh_trigger_status?: string | null;
           session_expired?: boolean;
           retryable?: boolean;
           tools_discovered?: string[];
@@ -873,7 +874,9 @@ export default function App() {
             }${data.health?.garmin_race_predictions ? ', race forecast' : ''} (${toolsCalled.length} endpoints)`,
             'success'
           );
-          if (data.refresh_in_progress) {
+          if (data.refresh_trigger_status === 'started' || data.refresh_trigger_status === 'queued') {
+            notify('Started Garmin refresh on Garmlink — sync again in ~30s if a brand-new run is still uploading', 'info');
+          } else if (data.refresh_in_progress) {
             notify('Garmlink is still finishing a refresh from Garmin. Sync again in ~30s for the newest entries.', 'info');
           }
           const nonRefreshWarnings = warnings.filter((w) => !/background refresh/i.test(w));
@@ -1705,7 +1708,7 @@ export default function App() {
     { id: 'watch', label: 'Today', icon: Watch },
     { id: 'strength', label: 'Strength', icon: Dumbbell },
     { id: 'predictor', label: 'Predict', icon: Gauge },
-    { id: 'coach', label: 'Coach', icon: MessageSquareText },
+    // Coach tab paused until summer — run-level coach lives inside each run drawer
   ];
 
   const activeBreadcrumb =
@@ -1729,7 +1732,7 @@ export default function App() {
         : 'Guest';
 
   return (
-    <div className="min-h-screen bg-[#141415] text-[#ededed]">
+    <div className="min-h-screen bg-[#111621] text-[#F8FAFC]">
       {/* Toast Notifications */}
       {toasts.length > 0 && (
         <div
@@ -1739,12 +1742,12 @@ export default function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`rk-rise-in pointer-events-auto flex items-start justify-between gap-3 rounded-xl border bg-[#232325] px-4 py-3 text-xs font-normal shadow-[0_8px_24px_rgba(0,0,0,0.4)] ${
+              className={`rk-rise-in pointer-events-auto flex items-start justify-between gap-3 rounded-xl border bg-[#222C3D] px-4 py-3 text-xs font-normal shadow-[0_8px_24px_rgba(0,0,0,0.4)] ${
                 t.tone === 'success'
-                  ? 'border-[#4cc38a]/30 text-[#ededed]'
+                  ? 'border-[#22C55E]/30 text-[#F8FAFC]'
                   : t.tone === 'error'
-                    ? 'border-[#e5484d]/35 text-[#ededed]'
-                    : 'border-white/[0.08] text-[#ededed]'
+                    ? 'border-[#EF4444]/35 text-[#F8FAFC]'
+                    : 'border-white/[0.11] text-[#F8FAFC]'
               }`}
             >
               <div className="flex items-start gap-2">
@@ -1752,10 +1755,10 @@ export default function App() {
                   aria-hidden="true"
                   className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
                     t.tone === 'success'
-                      ? 'bg-[#4cc38a]'
+                      ? 'bg-[#22C55E]'
                       : t.tone === 'error'
-                        ? 'bg-[#e5484d]'
-                        : 'bg-[#85858b]'
+                        ? 'bg-[#EF4444]'
+                        : 'bg-[#94A3B8]'
                   }`}
                 />
                 <span className="leading-5">{t.message}</span>
@@ -1764,7 +1767,7 @@ export default function App() {
                 type="button"
                 onClick={() => dismissToast(t.id)}
                 aria-label="Dismiss notification"
-                className="rk-focus shrink-0 rounded-md p-1 text-[#85858b] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#ededed]"
+                className="rk-focus shrink-0 rounded-md p-1 text-[#94A3B8] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
               >
                 <X className="h-4 w-4" strokeWidth={1.5} />
               </button>
@@ -1775,10 +1778,10 @@ export default function App() {
 
       <div className="flex min-h-screen">
         {/* Desktop Sidebar */}
-        <aside className="hidden w-60 shrink-0 flex-col border-r border-white/[0.08] bg-[#0f0f10] lg:flex">
+        <aside className="hidden w-60 shrink-0 flex-col border-r border-white/[0.11] bg-[#0B0F17] lg:flex">
           <div className="flex h-14 items-center gap-2 px-4">
-            <span className="h-2 w-2 rounded-full bg-[#FF5A36]" aria-hidden="true" />
-            <span className="text-base font-semibold text-[#ededed] whitespace-nowrap">
+            <span className="h-2 w-2 rounded-full bg-[#1A9FFF]" aria-hidden="true" />
+            <span className="text-base font-semibold text-[#F8FAFC] whitespace-nowrap">
               RaceKit
             </span>
           </div>
@@ -1795,12 +1798,12 @@ export default function App() {
                   onClick={() => setActiveTab(item.id)}
                   className={`rk-focus flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] whitespace-nowrap ${
                     active
-                      ? 'bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                      : 'text-[#a1a1a6] hover:bg-white/[0.04] hover:text-[#ededed]'
+                      ? 'bg-[#222C3D] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                      : 'text-[#CBD5E1] hover:bg-white/[0.04] hover:text-[#F8FAFC]'
                   }`}
                 >
                   <Icon
-                    className={`h-4 w-4 shrink-0 ${active ? 'text-[#ededed]' : 'text-[#85858b]'}`}
+                    className={`h-4 w-4 shrink-0 ${active ? 'text-[#F8FAFC]' : 'text-[#94A3B8]'}`}
                     strokeWidth={1.5}
                     aria-hidden="true"
                   />
@@ -1814,20 +1817,20 @@ export default function App() {
           <button
             type="button"
             onClick={() => setProfileModalOpen(true)}
-            className="rk-focus w-full border-t border-white/[0.08] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
+            className="rk-focus w-full border-t border-white/[0.11] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-medium text-[#ededed]">{accountLabel}</span>
-              <span className="shrink-0 font-mono text-xs text-[#85858b]">{accountRole}</span>
+              <span className="truncate font-medium text-[#F8FAFC]">{accountLabel}</span>
+              <span className="shrink-0 font-mono text-xs text-[#94A3B8]">{accountRole}</span>
             </div>
-            <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+            <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
               {isAthleteActive
                 ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}`
                 : 'Profile and zones'}
             </div>
             {isAthleteActive && (
-              <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
-                {selectedDistance} · <span className="text-[#a1a1a6]">{activePrediction.time_fmt}</span>
+              <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
+                {selectedDistance} · <span className="text-[#CBD5E1]">{activePrediction.time_fmt}</span>
               </div>
             )}
           </button>
@@ -1845,18 +1848,18 @@ export default function App() {
               role="dialog"
               aria-modal="true"
               aria-label="Navigation menu"
-              className="rk-drawer-in relative z-10 flex w-60 flex-col border-r border-white/[0.08] bg-[#0f0f10]"
+              className="rk-drawer-in relative z-10 flex w-60 flex-col border-r border-white/[0.11] bg-[#0B0F17]"
             >
               <div className="flex h-14 items-center justify-between px-4">
                 <div className="flex items-center gap-2">
-                  <span className="h-2 w-2 rounded-full bg-[#FF5A36]" aria-hidden="true" />
-                  <span className="text-base font-semibold text-[#ededed]">RaceKit</span>
+                  <span className="h-2 w-2 rounded-full bg-[#1A9FFF]" aria-hidden="true" />
+                  <span className="text-base font-semibold text-[#F8FAFC]">RaceKit</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMobileNavOpen(false)}
                   aria-label="Close navigation menu"
-                  className="rk-focus rounded-lg p-2 text-[#85858b] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#ededed]"
+                  className="rk-focus rounded-lg p-2 text-[#94A3B8] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#F8FAFC]"
                 >
                   <X className="h-4 w-4" strokeWidth={1.5} />
                 </button>
@@ -1876,12 +1879,12 @@ export default function App() {
                       }}
                       className={`rk-focus flex h-9 w-full items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] whitespace-nowrap ${
                         active
-                          ? 'bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                          : 'text-[#a1a1a6] hover:bg-white/[0.04] hover:text-[#ededed]'
+                          ? 'bg-[#222C3D] text-[#F8FAFC] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                          : 'text-[#CBD5E1] hover:bg-white/[0.04] hover:text-[#F8FAFC]'
                       }`}
                     >
                       <Icon
-                        className={`h-4 w-4 shrink-0 ${active ? 'text-[#ededed]' : 'text-[#85858b]'}`}
+                        className={`h-4 w-4 shrink-0 ${active ? 'text-[#F8FAFC]' : 'text-[#94A3B8]'}`}
                         strokeWidth={1.5}
                         aria-hidden="true"
                       />
@@ -1896,20 +1899,20 @@ export default function App() {
                   setMobileNavOpen(false);
                   setProfileModalOpen(true);
                 }}
-                className="rk-focus w-full border-t border-white/[0.08] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
+                className="rk-focus w-full border-t border-white/[0.11] px-4 py-4 text-left text-xs transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.03]"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-[#ededed]">{accountLabel}</span>
-                  <span className="shrink-0 font-mono text-xs text-[#85858b]">{accountRole}</span>
+                  <span className="truncate font-medium text-[#F8FAFC]">{accountLabel}</span>
+                  <span className="shrink-0 font-mono text-xs text-[#94A3B8]">{accountRole}</span>
                 </div>
-                <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
                   {isAthleteActive
                     ? `VDOT ${fitness.vo2max ?? runnerProfile.vdot} · CS ${fitness.critical_speed_pace}`
                     : 'Profile and zones'}
                 </div>
                 {isAthleteActive && (
-                  <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
-                    {selectedDistance} · <span className="text-[#a1a1a6]">{activePrediction.time_fmt}</span>
+                  <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
+                    {selectedDistance} · <span className="text-[#CBD5E1]">{activePrediction.time_fmt}</span>
                   </div>
                 )}
               </button>
@@ -1918,31 +1921,31 @@ export default function App() {
         )}
 
         {/* Main Workspace Column */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#141415]">
+        <div className="flex min-w-0 flex-1 flex-col bg-[#111621]">
           {/* Single Slim Top Bar */}
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#141415] px-4 lg:px-8">
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.11] bg-[#111621] px-4 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
                 aria-label="Open navigation menu"
-                className="rk-focus rounded-lg p-2 text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#ededed] lg:hidden"
+                className="rk-focus rounded-lg p-2 text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-white/[0.06] hover:text-[#F8FAFC] lg:hidden"
               >
                 <Menu className="h-4 w-4" strokeWidth={1.5} />
               </button>
               <div className="flex items-center gap-2 truncate text-sm">
-                <span className="hidden whitespace-nowrap font-normal text-[#85858b] sm:inline">
+                <span className="hidden whitespace-nowrap font-normal text-[#94A3B8] sm:inline">
                   RaceKit
                 </span>
-                <span className="hidden text-[#85858b]/60 sm:inline" aria-hidden="true">/</span>
-                <span className="truncate font-medium text-[#ededed]">{activeBreadcrumb}</span>
+                <span className="hidden text-[#94A3B8]/60 sm:inline" aria-hidden="true">/</span>
+                <span className="truncate font-medium text-[#F8FAFC]">{activeBreadcrumb}</span>
                 {demoMode && (
                   <button
                     type="button"
                     onClick={handleExitDemo}
-                    className="rk-focus ml-2 hidden h-7 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] sm:inline-flex"
+                    className="rk-focus ml-2 hidden h-7 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#222C3D] hover:text-[#F8FAFC] sm:inline-flex"
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]" aria-hidden="true" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" aria-hidden="true" />
                     <span>Sample mode · Exit</span>
                   </button>
                 )}
@@ -1952,35 +1955,35 @@ export default function App() {
             <div className="flex shrink-0 items-center gap-2">
               {/* Single Watch Status Control */}
               {garmlink.syncing ? (
-                <span className="inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#ededed] whitespace-nowrap">
-                  <RefreshCw className="h-4 w-4 animate-spin text-[#a1a1a6]" strokeWidth={1.5} aria-hidden="true" />
+                <span className="inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#F8FAFC] whitespace-nowrap">
+                  <RefreshCw className="h-4 w-4 animate-spin text-[#CBD5E1]" strokeWidth={1.5} aria-hidden="true" />
                   <span>Syncing</span>
                 </span>
               ) : garmlink.connected && garmlink.tools_discovered.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => void syncFromGarmlink()}
-                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] whitespace-nowrap"
+                  onClick={() => void syncFromGarmlink(null, { triggerRefresh: true })}
+                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#F8FAFC] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] whitespace-nowrap"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#4cc38a]" aria-hidden="true" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" aria-hidden="true" />
                   <span>Sync watch</span>
                 </button>
               ) : garmlink.error ? (
                 <button
                   type="button"
                   onClick={() => void syncFromGarmlink()}
-                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-[#d99b38]/30 bg-[#d99b38]/10 px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#d99b38]/20 whitespace-nowrap"
+                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 text-xs font-medium text-[#F8FAFC] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#F59E0B]/20 whitespace-nowrap"
                 >
-                  <AlertCircle className="h-4 w-4 text-[#d99b38]" strokeWidth={1.5} aria-hidden="true" />
+                  <AlertCircle className="h-4 w-4 text-[#F59E0B]" strokeWidth={1.5} aria-hidden="true" />
                   <span>Retry sync</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setActiveTab('watch')}
-                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] hover:text-[#ededed] whitespace-nowrap"
+                  className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] hover:text-[#F8FAFC] whitespace-nowrap"
                 >
-                  <Watch className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} aria-hidden="true" />
+                  <Watch className="h-4 w-4 text-[#94A3B8]" strokeWidth={1.5} aria-hidden="true" />
                   <span>Connect watch</span>
                 </button>
               )}
@@ -1989,9 +1992,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] whitespace-nowrap"
+                className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#F8FAFC] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] whitespace-nowrap"
               >
-                <span className="flex h-5 w-5 items-center justify-center rounded bg-[#232325] font-mono text-xs text-[#a1a1a6]">
+                <span className="flex h-5 w-5 items-center justify-center rounded bg-[#222C3D] font-mono text-xs text-[#CBD5E1]">
                   {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : isOwnerUnlocked ? 'E' : demoMode ? 'S' : 'G'}
                 </span>
                 <span className="hidden sm:inline">
@@ -2004,7 +2007,7 @@ export default function App() {
                   type="button"
                   onClick={handleLockGuestMode}
                   title="Lock owner mode and return to guest mode"
-                  className="rk-focus inline-flex h-8 items-center rounded-lg border border-white/[0.08] bg-[#19191b] px-3 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#232325] hover:text-[#ededed]"
+                  className="rk-focus inline-flex h-8 items-center rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] hover:text-[#F8FAFC]"
                 >
                   Lock
                 </button>
@@ -2027,7 +2030,7 @@ export default function App() {
                 isDemoMode={demoMode}
                 onExploreDemo={handleExploreDemo}
                 onConnectGarmlink={() => void handleConnectGarmlink()}
-                onSyncGarmlink={() => void syncFromGarmlink()}
+                onSyncGarmlink={() => void syncFromGarmlink(null, { triggerRefresh: true })}
                 onDisconnectGarmlink={() => void handleDisconnectGarmlink()}
                 onImportActivity={(act) =>
                   setActivities((prev) =>

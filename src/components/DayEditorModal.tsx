@@ -345,10 +345,10 @@ export function DayEditorModal({
   };
 
   const inputClass =
-    'rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 py-2 text-xs text-[#ededed] placeholder:text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[#FF5A36]';
+    'rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#222C3D] px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[#1A9FFF]';
 
   const breakdownInputClass =
-    'rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-3 py-2 font-mono text-xs text-[#ededed] tabular-nums transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[#FF5A36]';
+    'rk-focus w-full rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#18202E] px-3 py-2 font-mono text-xs text-[#F8FAFC] tabular-nums transition-colors duration-150 ease-[var(--ease-rk)] focus:border-[#1A9FFF]';
 
   return (
     <div
@@ -360,14 +360,14 @@ export function DayEditorModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="rk-rise-in relative w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-6 space-y-5 shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
+      <div className="rk-rise-in relative w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#18202E] p-6 space-y-5 shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[rgba(237,237,237,0.08)] pb-4">
           <div>
-            <h2 id="day-editor-title" className="text-base font-medium text-[#ededed]">
+            <h2 id="day-editor-title" className="text-base font-medium text-[#F8FAFC]">
               Edit {day} workout
             </h2>
-            <p className="mt-1 text-xs text-[#85858b]">
+            <p className="mt-1 text-xs text-[#94A3B8]">
               Saved and pinned across plan regenerations
             </p>
           </div>
@@ -375,7 +375,7 @@ export function DayEditorModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rk-focus rounded-lg p-2 text-[#85858b] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#232325] hover:text-[#ededed] active:scale-[0.98]"
+            className="rk-focus rounded-lg p-2 text-[#94A3B8] transition-colors duration-150 ease-[var(--ease-rk)] hover:bg-[#222C3D] hover:text-[#F8FAFC] active:scale-[0.98]"
           >
             <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
@@ -386,7 +386,7 @@ export function DayEditorModal({
           <div>
             <span
               id="day-editor-day-label"
-              className="mb-2 block text-xs font-medium text-[#a1a1a6]"
+              className="mb-2 block text-xs font-medium text-[#CBD5E1]"
             >
               Day of week
             </span>
@@ -405,8 +405,8 @@ export function DayEditorModal({
                     onClick={() => setDay(d)}
                     className={`rk-focus rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                       active
-                        ? 'border-[#FF5A36] bg-[#FF5A36]/12 text-[#FF5A36]'
-                        : 'border-[rgba(237,237,237,0.08)] bg-[#232325] text-[#a1a1a6] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]'
+                        ? 'border-[#1A9FFF] bg-[#1A9FFF]/12 text-[#1A9FFF]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#222C3D] text-[#CBD5E1] hover:border-[rgba(237,237,237,0.16)] hover:text-[#F8FAFC]'
                     }`}
                   >
                     {d.slice(0, 3)}
@@ -420,7 +420,7 @@ export function DayEditorModal({
           <div>
             <span
               id="day-editor-type-label"
-              className="mb-2 block text-xs font-medium text-[#a1a1a6]"
+              className="mb-2 block text-xs font-medium text-[#CBD5E1]"
             >
               Workout category
             </span>
@@ -439,12 +439,12 @@ export function DayEditorModal({
                     onClick={() => handleTypeSelect(opt)}
                     className={`rk-focus flex flex-col justify-between rounded-lg border p-3 text-left transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] ${
                       isSelected
-                        ? 'border-[#FF5A36] bg-[#FF5A36]/10 text-[#ededed]'
-                        : 'border-[rgba(237,237,237,0.08)] bg-[#232325] text-[#a1a1a6] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]'
+                        ? 'border-[#1A9FFF] bg-[#1A9FFF]/10 text-[#F8FAFC]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#222C3D] text-[#CBD5E1] hover:border-[rgba(237,237,237,0.16)] hover:text-[#F8FAFC]'
                     }`}
                   >
                     <span className="text-xs font-medium">{opt.label}</span>
-                    <span className="mt-1 font-mono text-xs text-[#a1a1a6] tabular-nums">
+                    <span className="mt-1 font-mono text-xs text-[#CBD5E1] tabular-nums">
                       {opt.value === 'rest'
                         ? '0.0 mi off'
                         : opt.value === 'cross_train'
@@ -462,7 +462,7 @@ export function DayEditorModal({
             <div className="sm:col-span-2">
               <label
                 htmlFor="day-editor-name"
-                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+                className="mb-1 block text-xs font-medium text-[#CBD5E1]"
               >
                 Workout title
               </label>
@@ -479,7 +479,7 @@ export function DayEditorModal({
             <div>
               <label
                 htmlFor="day-editor-distance"
-                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+                className="mb-1 block text-xs font-medium text-[#CBD5E1]"
               >
                 Total distance (mi)
               </label>
@@ -499,10 +499,10 @@ export function DayEditorModal({
 
           {/* Distance breakdown (runs only) */}
           {!isNonRun && (
-            <div className="space-y-3 rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#141415] p-4">
+            <div className="space-y-3 rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#111621] p-4">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[#a1a1a6]">Distance breakdown</span>
-                <span className="font-mono font-medium text-[#ededed] tabular-nums">
+                <span className="font-medium text-[#CBD5E1]">Distance breakdown</span>
+                <span className="font-mono font-medium text-[#F8FAFC] tabular-nums">
                   Total {(warmup + mainMiles + cooldown).toFixed(1)} mi
                 </span>
               </div>
@@ -510,7 +510,7 @@ export function DayEditorModal({
                 <div>
                   <label
                     htmlFor="day-editor-warmup"
-                    className="mb-1 block text-xs text-[#85858b]"
+                    className="mb-1 block text-xs text-[#94A3B8]"
                   >
                     Warmup (mi)
                   </label>
@@ -531,7 +531,7 @@ export function DayEditorModal({
                 <div>
                   <label
                     htmlFor="day-editor-main"
-                    className="mb-1 block text-xs text-[#85858b]"
+                    className="mb-1 block text-xs text-[#94A3B8]"
                   >
                     Main set (mi)
                   </label>
@@ -552,7 +552,7 @@ export function DayEditorModal({
                 <div>
                   <label
                     htmlFor="day-editor-cooldown"
-                    className="mb-1 block text-xs text-[#85858b]"
+                    className="mb-1 block text-xs text-[#94A3B8]"
                   >
                     Cooldown (mi)
                   </label>
@@ -579,7 +579,7 @@ export function DayEditorModal({
             <div>
               <label
                 htmlFor="day-editor-pace"
-                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+                className="mb-1 block text-xs font-medium text-[#CBD5E1]"
               >
                 Pace target
               </label>
@@ -595,7 +595,7 @@ export function DayEditorModal({
             <div>
               <label
                 htmlFor="day-editor-hr"
-                className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+                className="mb-1 block text-xs font-medium text-[#CBD5E1]"
               >
                 Heart rate cap
               </label>
@@ -614,7 +614,7 @@ export function DayEditorModal({
           <div>
             <label
               htmlFor="day-editor-description"
-              className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+              className="mb-1 block text-xs font-medium text-[#CBD5E1]"
             >
               Structure &amp; description
             </label>
@@ -631,7 +631,7 @@ export function DayEditorModal({
           <div>
             <label
               htmlFor="day-editor-injury"
-              className="mb-1 block text-xs font-medium text-[#a1a1a6]"
+              className="mb-1 block text-xs font-medium text-[#CBD5E1]"
             >
               Guardrail / form cue
             </label>
@@ -654,13 +654,13 @@ export function DayEditorModal({
                   onResetDay(day);
                   onClose();
                 }}
-                className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed] active:scale-[0.98]"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#222C3D] px-4 py-2 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] hover:border-[rgba(237,237,237,0.16)] hover:text-[#F8FAFC] active:scale-[0.98]"
               >
                 <RotateCcw className="h-4 w-4" strokeWidth={1.5} />
                 Reset
               </button>
             ) : (
-              <span className="text-xs text-[#85858b]">
+              <span className="text-xs text-[#94A3B8]">
                 Pins this day to your schedule
               </span>
             )}
@@ -669,13 +669,13 @@ export function DayEditorModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rk-focus rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-4 py-2 text-xs font-medium text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)] hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed] active:scale-[0.98]"
+                className="rk-focus rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#222C3D] px-4 py-2 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] hover:border-[rgba(237,237,237,0.16)] hover:text-[#F8FAFC] active:scale-[0.98]"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rk-focus inline-flex items-center gap-2 rounded-lg bg-[#FF5A36] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
+                className="rk-focus inline-flex items-center gap-2 rounded-lg bg-[#1A9FFF] px-4 py-2 text-xs font-medium text-[#0B0F17] transition-opacity duration-150 ease-[var(--ease-rk)] hover:opacity-90 active:scale-[0.98]"
               >
                 <Check className="h-4 w-4" strokeWidth={1.5} />
                 Save

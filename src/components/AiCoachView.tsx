@@ -134,51 +134,51 @@ export function AiCoachView({
 
   const zoneRows = zones
     ? [
-        { label: 'Easy Z2', dot: 'bg-[#4cc38a]', value: zones.easy.label },
+        { label: 'Easy Z2', dot: 'bg-[#22C55E]', value: zones.easy.label },
         marathonPred?.isTheoretical
           ? {
               label: '10K / Tempo',
-              dot: 'bg-[#85858b]',
+              dot: 'bg-[#94A3B8]',
               value:
                 tenKPred && tenKPred.pace_per_mile_s > 0
                   ? `${tenKPred.pace_per_mile}/mi`
                   : zones.threshold.label,
             }
-          : { label: 'Marathon', dot: 'bg-[#85858b]', value: zones.marathon.label },
+          : { label: 'Marathon', dot: 'bg-[#94A3B8]', value: zones.marathon.label },
         { label: 'Threshold', dot: 'bg-[#7c93c3]', value: zones.threshold.label },
-        { label: 'Interval', dot: 'bg-[#d99b38]', value: zones.interval.label },
-        { label: 'Rep 400m', dot: 'bg-[#FF5A36]', value: rep400Label },
+        { label: 'Interval', dot: 'bg-[#F59E0B]', value: zones.interval.label },
+        { label: 'Rep 400m', dot: 'bg-[#1A9FFF]', value: rep400Label },
       ]
     : [];
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-128px)] lg:min-h-[600px] lg:grid-cols-[minmax(0,1fr)_320px]">
       {/* Main chat column */}
-      <section className="flex min-h-[520px] flex-col overflow-hidden rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] lg:h-full lg:min-h-0">
+      <section className="flex min-h-[520px] flex-col overflow-hidden rounded-2xl border border-[#F8FAFC]/[0.08] bg-[#18202E] lg:h-full lg:min-h-0">
         {/* Header */}
-        <header className="border-b border-[#ededed]/[0.08] px-4 py-4 sm:px-6">
+        <header className="border-b border-[#F8FAFC]/[0.08] px-4 py-4 sm:px-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h1 className="text-base font-medium text-[#ededed]">Running coach</h1>
-              <p className="mt-1 text-xs text-[#85858b]">
+              <h1 className="text-base font-medium text-[#F8FAFC]">Running coach</h1>
+              <p className="mt-1 text-xs text-[#94A3B8]">
                 Uses your PRs, critical speed, and synced watch metrics
               </p>
             </div>
 
-            <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[#85858b]">
+            <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[#94A3B8]">
               <span
                 className={`inline-flex items-center gap-2 ${
-                  garmlink.connected ? 'text-[#4cc38a]' : 'text-[#85858b]'
+                  garmlink.connected ? 'text-[#22C55E]' : 'text-[#94A3B8]'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    garmlink.connected ? 'bg-[#4cc38a]' : 'bg-[#85858b]'
+                    garmlink.connected ? 'bg-[#22C55E]' : 'bg-[#94A3B8]'
                   }`}
                 />
                 {garmlink.connected ? 'Live' : 'Not synced'}
               </span>
-              <span className="border-l border-[#ededed]/[0.08] pl-3 tabular-nums">
+              <span className="border-l border-[#F8FAFC]/[0.08] pl-3 tabular-nums">
                 {activities.length} {activities.length === 1 ? 'run' : 'runs'}
               </span>
             </div>
@@ -192,7 +192,7 @@ export function AiCoachView({
                 type="button"
                 disabled={sending}
                 onClick={() => onSendMessage(prompt)}
-                className="rk-focus rounded-lg border border-[#ededed]/[0.08] bg-[#232325] px-3 py-2 text-left text-xs text-[#a1a1a6] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#ededed]/[0.08] hover:text-[#ededed] active:scale-[0.98] disabled:opacity-50"
+                className="rk-focus rounded-lg border border-[#F8FAFC]/[0.08] bg-[#222C3D] px-3 py-2 text-left text-xs text-[#CBD5E1] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#F8FAFC]/[0.08] hover:text-[#F8FAFC] active:scale-[0.98] disabled:opacity-50"
               >
                 {prompt}
               </button>
@@ -217,18 +217,18 @@ export function AiCoachView({
                 <div
                   className={
                     isUser
-                      ? 'max-w-[85%] rounded-xl border border-[#ededed]/[0.08] border-l-2 border-l-[#FF5A36] bg-[#232325] px-4 py-3 text-xs leading-relaxed text-[#ededed]'
+                      ? 'max-w-[85%] rounded-xl border border-[#F8FAFC]/[0.08] border-l-2 border-l-[#1A9FFF] bg-[#222C3D] px-4 py-3 text-xs leading-relaxed text-[#F8FAFC]'
                       : m.error
-                        ? 'max-w-[85%] rounded-xl border border-[#e5484d]/30 bg-[#e5484d]/10 px-4 py-3 text-xs leading-relaxed text-[#ededed]'
-                        : `w-full max-w-[68ch] text-xs leading-relaxed text-[#ededed] ${
-                            !isLast ? 'border-b border-[#ededed]/[0.08] pb-4' : 'pb-1'
+                        ? 'max-w-[85%] rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10 px-4 py-3 text-xs leading-relaxed text-[#F8FAFC]'
+                        : `w-full max-w-[68ch] text-xs leading-relaxed text-[#F8FAFC] ${
+                            !isLast ? 'border-b border-[#F8FAFC]/[0.08] pb-4' : 'pb-1'
                           }`
                   }
                 >
                   {m.error && (
-                    <div className="mb-2 flex items-center gap-2 font-medium text-[#ededed]">
+                    <div className="mb-2 flex items-center gap-2 font-medium text-[#F8FAFC]">
                       <AlertCircle
-                        className="h-4 w-4 shrink-0 text-[#e5484d]"
+                        className="h-4 w-4 shrink-0 text-[#EF4444]"
                         strokeWidth={1.5}
                       />
                       <span>Coach request failed</span>
@@ -241,32 +241,32 @@ export function AiCoachView({
                     <ReactMarkdown
                       components={{
                         h1: ({ children }) => (
-                          <h3 className="mt-3 mb-1 text-sm font-medium text-[#ededed]">
+                          <h3 className="mt-3 mb-1 text-sm font-medium text-[#F8FAFC]">
                             {children}
                           </h3>
                         ),
                         h2: ({ children }) => (
-                          <h4 className="mt-3 mb-1 text-xs font-medium text-[#ededed]">
+                          <h4 className="mt-3 mb-1 text-xs font-medium text-[#F8FAFC]">
                             {children}
                           </h4>
                         ),
                         h3: ({ children }) => (
-                          <h5 className="mt-2 mb-1 text-xs font-medium text-[#a1a1a6]">
+                          <h5 className="mt-2 mb-1 text-xs font-medium text-[#CBD5E1]">
                             {children}
                           </h5>
                         ),
                         p: ({ children }) => (
-                          <p className="mt-2 first:mt-0 leading-relaxed text-[#ededed]">
+                          <p className="mt-2 first:mt-0 leading-relaxed text-[#F8FAFC]">
                             {children}
                           </p>
                         ),
                         ul: ({ children }) => (
-                          <ul className="my-2 ml-4 list-disc space-y-1 text-[#ededed]">
+                          <ul className="my-2 ml-4 list-disc space-y-1 text-[#F8FAFC]">
                             {children}
                           </ul>
                         ),
                         ol: ({ children }) => (
-                          <ol className="my-2 ml-4 list-decimal space-y-1 text-[#ededed]">
+                          <ol className="my-2 ml-4 list-decimal space-y-1 text-[#F8FAFC]">
                             {children}
                           </ol>
                         ),
@@ -274,12 +274,12 @@ export function AiCoachView({
                           <li className="leading-relaxed tabular-nums">{children}</li>
                         ),
                         code: ({ children }) => (
-                          <code className="rounded border border-[#ededed]/[0.08] bg-[#232325] px-1 font-mono text-xs tabular-nums text-[#ededed]">
+                          <code className="rounded border border-[#F8FAFC]/[0.08] bg-[#222C3D] px-1 font-mono text-xs tabular-nums text-[#F8FAFC]">
                             {children}
                           </code>
                         ),
                         strong: ({ children }) => (
-                          <strong className="font-medium text-[#ededed]">{children}</strong>
+                          <strong className="font-medium text-[#F8FAFC]">{children}</strong>
                         ),
                       }}
                     >
@@ -293,7 +293,7 @@ export function AiCoachView({
                         type="button"
                         disabled={sending}
                         onClick={() => onSendMessage(m.retryPrompt!)}
-                        className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[#e5484d]/30 bg-[#232325] px-3 py-2 text-xs font-medium text-[#ededed] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#e5484d]/10 active:scale-[0.98] disabled:opacity-50"
+                        className="rk-focus inline-flex items-center gap-2 rounded-lg border border-[#EF4444]/30 bg-[#222C3D] px-3 py-2 text-xs font-medium text-[#F8FAFC] transition-[color,background-color,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#EF4444]/10 active:scale-[0.98] disabled:opacity-50"
                       >
                         <RotateCw className="h-4 w-4" strokeWidth={1.5} />
                         Retry request
@@ -302,11 +302,11 @@ export function AiCoachView({
                   )}
 
                   {m.tool_actions && m.tool_actions.length > 0 && (
-                    <div className="mt-3 space-y-2 border-t border-[#ededed]/[0.08] pt-3">
+                    <div className="mt-3 space-y-2 border-t border-[#F8FAFC]/[0.08] pt-3">
                       {m.tool_actions.map((act, idx) => (
                         <div
                           key={idx}
-                          className="flex items-center gap-2 text-xs text-[#4cc38a]"
+                          className="flex items-center gap-2 text-xs text-[#22C55E]"
                         >
                           <CheckCircle2
                             className="h-4 w-4 shrink-0"
@@ -319,7 +319,7 @@ export function AiCoachView({
                   )}
                 </div>
 
-                <span className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+                <span className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
                   {m.timestamp}
                 </span>
               </div>
@@ -328,9 +328,9 @@ export function AiCoachView({
 
           {sending && (
             <div className="flex items-start rk-fade-in">
-              <div className="inline-flex items-center gap-2 py-2 text-xs text-[#a1a1a6]">
+              <div className="inline-flex items-center gap-2 py-2 text-xs text-[#CBD5E1]">
                 <RefreshCw
-                  className="h-4 w-4 animate-spin text-[#a1a1a6]"
+                  className="h-4 w-4 animate-spin text-[#CBD5E1]"
                   strokeWidth={1.5}
                 />
                 <span>Reviewing watch data and preparing a reply</span>
@@ -343,7 +343,7 @@ export function AiCoachView({
         {/* Composer */}
         <form
           onSubmit={handleSubmit}
-          className="border-t border-[#ededed]/[0.08] bg-[#19191b] px-4 py-4 sm:px-6"
+          className="border-t border-[#F8FAFC]/[0.08] bg-[#18202E] px-4 py-4 sm:px-6"
         >
           <div className="flex items-end gap-3">
             <textarea
@@ -358,18 +358,18 @@ export function AiCoachView({
                 }
               }}
               placeholder="Ask coach"
-              className="rk-focus min-h-[40px] max-h-36 flex-1 resize-none rounded-lg border border-[#ededed]/[0.08] bg-[#232325] px-4 py-2 text-xs leading-5 text-[#ededed] placeholder:text-[#a1a1a6] transition-colors duration-150 ease-[var(--ease-rk)]"
+              className="rk-focus min-h-[40px] max-h-36 flex-1 resize-none rounded-lg border border-[#F8FAFC]/[0.08] bg-[#222C3D] px-4 py-2 text-xs leading-5 text-[#F8FAFC] placeholder:text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)]"
             />
             <button
               type="submit"
               disabled={sending || !draft.trim()}
-              className="rk-focus inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#FF5A36] px-4 py-2 text-xs font-medium text-[#0f0f10] transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#FF5A36]/90 active:scale-[0.98] disabled:opacity-40"
+              className="rk-focus inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#1A9FFF] px-4 py-2 text-xs font-medium text-[#0B0F17] transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-rk)] hover:bg-[#1A9FFF]/90 active:scale-[0.98] disabled:opacity-40"
             >
               <Send className="h-4 w-4" strokeWidth={1.5} />
               Send
             </button>
           </div>
-          <div className="mt-2 hidden items-center gap-3 text-xs text-[#85858b] sm:flex">
+          <div className="mt-2 hidden items-center gap-3 text-xs text-[#94A3B8] sm:flex">
             <span className="inline-flex items-center gap-2">
               <kbd className="rk-keycap">Enter</kbd>
               <span>send</span>
@@ -385,23 +385,23 @@ export function AiCoachView({
 
       {/* Context rail: stacked below chat on < lg, right column on lg+ */}
       <aside className="flex flex-col gap-4 lg:min-h-0 lg:overflow-y-auto">
-        <div className="rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] p-5">
-          <div className="mb-3 flex items-center justify-between border-b border-[#ededed]/[0.08] pb-3">
-            <h2 className="text-xs font-medium text-[#ededed]">Athlete context</h2>
-            <span className="font-mono text-xs text-[#85858b]">
+        <div className="rounded-2xl border border-[#F8FAFC]/[0.08] bg-[#18202E] p-5">
+          <div className="mb-3 flex items-center justify-between border-b border-[#F8FAFC]/[0.08] pb-3">
+            <h2 className="text-xs font-medium text-[#F8FAFC]">Athlete context</h2>
+            <span className="font-mono text-xs text-[#94A3B8]">
               {health?.source === 'garmlink_mcp' ? 'Garmlink' : 'Not synced'}
             </span>
           </div>
 
           <div className="grid grid-cols-2 gap-x-4 gap-y-4 text-xs">
-            <div className="col-span-2 flex items-baseline justify-between gap-2 border-b border-[#ededed]/[0.08] pb-4">
+            <div className="col-span-2 flex items-baseline justify-between gap-2 border-b border-[#F8FAFC]/[0.08] pb-4">
               <div>
-                <div className="text-xs text-[#85858b]">VO2 max</div>
-                <div className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#ededed]">
+                <div className="text-xs text-[#94A3B8]">VO2 max</div>
+                <div className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#F8FAFC]">
                   {health?.vo2max ?? fitness?.vo2max ?? '—'}
                 </div>
               </div>
-              <div className="text-right text-xs text-[#a1a1a6]">
+              <div className="text-right text-xs text-[#CBD5E1]">
                 {health?.training_status_phrase
                   ? formatStatusPhrase(health.training_status_phrase)
                   : '—'}
@@ -409,30 +409,30 @@ export function AiCoachView({
             </div>
 
             <div>
-              <div className="text-xs text-[#85858b]">Body battery</div>
-              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#ededed]">
+              <div className="text-xs text-[#94A3B8]">Body battery</div>
+              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#F8FAFC]">
                 {health?.body_battery != null ? `${health.body_battery}%` : '—'}
               </div>
             </div>
 
             <div>
-              <div className="text-xs text-[#85858b]">Sleep</div>
-              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#ededed]">
+              <div className="text-xs text-[#94A3B8]">Sleep</div>
+              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#F8FAFC]">
                 {health?.sleep_time_fmt ??
                   (health?.sleep_hours != null ? `${health.sleep_hours}h` : '—')}
               </div>
             </div>
 
             <div>
-              <div className="text-xs text-[#85858b]">Overnight HRV</div>
+              <div className="text-xs text-[#94A3B8]">Overnight HRV</div>
               <div
                 className={`mt-1 font-mono text-lg font-medium tabular-nums ${
-                  isHrvLow ? 'text-[#d99b38]' : 'text-[#ededed]'
+                  isHrvLow ? 'text-[#F59E0B]' : 'text-[#F8FAFC]'
                 }`}
               >
                 {lastNightHrv != null ? `${lastNightHrv} ms` : '—'}
               </div>
-              <div className="mt-1 font-mono text-xs tabular-nums text-[#85858b]">
+              <div className="mt-1 font-mono text-xs tabular-nums text-[#94A3B8]">
                 {hrvBaseLow != null && hrvBaseHigh != null
                   ? `Base ${hrvBaseLow}–${hrvBaseHigh} ms`
                   : 'Baseline pending'}
@@ -440,23 +440,23 @@ export function AiCoachView({
             </div>
 
             <div>
-              <div className="text-xs text-[#85858b]">Resting HR</div>
-              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#ededed]">
+              <div className="text-xs text-[#94A3B8]">Resting HR</div>
+              <div className="mt-1 font-mono text-lg font-medium tabular-nums text-[#F8FAFC]">
                 {health?.resting_hr != null ? `${health.resting_hr} bpm` : '—'}
               </div>
             </div>
           </div>
 
           {isHrvLow && lastNightHrv != null && (
-            <div className="mt-4 border-l-2 border-[#d99b38] pl-3 text-xs leading-relaxed text-[#a1a1a6]">
+            <div className="mt-4 border-l-2 border-[#F59E0B] pl-3 text-xs leading-relaxed text-[#CBD5E1]">
               Overnight HRV (
-              <span className="font-mono tabular-nums text-[#ededed]">
+              <span className="font-mono tabular-nums text-[#F8FAFC]">
                 {lastNightHrv} ms
               </span>
               ) is{' '}
               {hrvDropMs > 0 ? (
                 <>
-                  <span className="font-mono tabular-nums text-[#ededed]">
+                  <span className="font-mono tabular-nums text-[#F8FAFC]">
                     {hrvDropMs} ms
                   </span>{' '}
                   below {hrvDropRef}
@@ -471,25 +471,25 @@ export function AiCoachView({
 
         {/* Pace zones */}
         {zones && (
-          <div className="rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] p-5">
-            <div className="mb-3 flex items-center justify-between border-b border-[#ededed]/[0.08] pb-3">
-              <h2 className="text-xs font-medium text-[#ededed]">Pace zones</h2>
-              <span className="font-mono text-xs tabular-nums text-[#85858b]">
+          <div className="rounded-2xl border border-[#F8FAFC]/[0.08] bg-[#18202E] p-5">
+            <div className="mb-3 flex items-center justify-between border-b border-[#F8FAFC]/[0.08] pb-3">
+              <h2 className="text-xs font-medium text-[#F8FAFC]">Pace zones</h2>
+              <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
                 VDOT {fitness?.vo2max ?? '—'}
               </span>
             </div>
 
-            <div className="divide-y divide-[#ededed]/[0.08] text-xs">
+            <div className="divide-y divide-[#F8FAFC]/[0.08] text-xs">
               {zoneRows.map((row) => (
                 <div
                   key={row.label}
                   className="flex items-center justify-between py-2"
                 >
-                  <span className="flex items-center gap-2 text-[#a1a1a6]">
+                  <span className="flex items-center gap-2 text-[#CBD5E1]">
                     <span className={`h-1.5 w-1.5 rounded-full ${row.dot}`} />
                     {row.label}
                   </span>
-                  <span className="font-mono tabular-nums text-[#ededed]">
+                  <span className="font-mono tabular-nums text-[#F8FAFC]">
                     {row.value}
                   </span>
                 </div>
@@ -500,18 +500,18 @@ export function AiCoachView({
 
         {/* Personal records */}
         {efforts.length > 0 && (
-          <div className="rounded-2xl border border-[#ededed]/[0.08] bg-[#19191b] p-5">
-            <div className="mb-3 flex items-center justify-between border-b border-[#ededed]/[0.08] pb-3">
-              <h2 className="text-xs font-medium text-[#ededed]">Personal records</h2>
-              <span className="font-mono text-xs tabular-nums text-[#85858b]">
+          <div className="rounded-2xl border border-[#F8FAFC]/[0.08] bg-[#18202E] p-5">
+            <div className="mb-3 flex items-center justify-between border-b border-[#F8FAFC]/[0.08] pb-3">
+              <h2 className="text-xs font-medium text-[#F8FAFC]">Personal records</h2>
+              <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
                 {efforts.length}
               </span>
             </div>
-            <div className="divide-y divide-[#ededed]/[0.08] text-xs">
+            <div className="divide-y divide-[#F8FAFC]/[0.08] text-xs">
               {efforts.map((e) => (
                 <div key={e.id} className="flex items-center justify-between py-2">
-                  <span className="text-[#a1a1a6]">{e.label}</span>
-                  <span className="font-mono font-medium tabular-nums text-[#ededed]">
+                  <span className="text-[#CBD5E1]">{e.label}</span>
+                  <span className="font-mono font-medium tabular-nums text-[#F8FAFC]">
                     {formatEffortTime(e.time_s)}
                   </span>
                 </div>

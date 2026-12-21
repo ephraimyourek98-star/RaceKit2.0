@@ -219,21 +219,21 @@ export function ElevationProfileChart({
   };
 
   return (
-    <div className="rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-5 sm:p-6">
+    <div className="rounded-2xl border border-[rgba(237,237,237,0.08)] bg-[#18202E] p-5 sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <h2 className="text-sm font-medium text-[#ededed]">Elevation profile</h2>
-          <span className="text-xs text-[#85858b]">{courseName}</span>
+          <h2 className="text-sm font-medium text-[#F8FAFC]">Elevation profile</h2>
+          <span className="text-xs text-[#94A3B8]">{courseName}</span>
         </div>
         {hasProfile && (
-          <span className="font-mono text-xs tabular-nums text-[#a1a1a6]">{summaryText}</span>
+          <span className="font-mono text-xs tabular-nums text-[#CBD5E1]">{summaryText}</span>
         )}
       </div>
 
       <div ref={containerRef} className="relative w-full">
         {!hasProfile ? (
-          <div className="flex h-[200px] items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-4 text-center">
-            <p className="text-xs text-[#85858b]">No elevation profile for this course</p>
+          <div className="flex h-[200px] items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#111621] px-4 text-center">
+            <p className="text-xs text-[#94A3B8]">No elevation profile for this course</p>
           </div>
         ) : (
           <>
@@ -249,9 +249,9 @@ export function ElevationProfileChart({
             >
               <defs>
                 <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#FF5A36" stopOpacity="0.22" />
-                  <stop offset="65%" stopColor="#FF5A36" stopOpacity="0.06" />
-                  <stop offset="100%" stopColor="#FF5A36" stopOpacity="0" />
+                  <stop offset="0%" stopColor="#1A9FFF" stopOpacity="0.22" />
+                  <stop offset="65%" stopColor="#1A9FFF" stopOpacity="0.06" />
+                  <stop offset="100%" stopColor="#1A9FFF" stopOpacity="0" />
                 </linearGradient>
               </defs>
 
@@ -290,7 +290,7 @@ export function ElevationProfileChart({
                   x={padLeft - 8}
                   y={pts[0].y + 4}
                   textAnchor="end"
-                  fill="#85858b"
+                  fill="#94A3B8"
                   fontSize={12}
                   style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
                 >
@@ -302,7 +302,7 @@ export function ElevationProfileChart({
                     x={padLeft - 8}
                     y={padTop + 4}
                     textAnchor="end"
-                    fill="#85858b"
+                    fill="#94A3B8"
                     fontSize={12}
                     style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
                   >
@@ -312,7 +312,7 @@ export function ElevationProfileChart({
                     x={padLeft - 8}
                     y={padTop + plotH / 2 + 4}
                     textAnchor="end"
-                    fill="#85858b"
+                    fill="#94A3B8"
                     fontSize={12}
                     style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
                   >
@@ -322,7 +322,7 @@ export function ElevationProfileChart({
                     x={padLeft - 8}
                     y={baseLineY + 4}
                     textAnchor="end"
-                    fill="#85858b"
+                    fill="#94A3B8"
                     fontSize={12}
                     style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
                   >
@@ -336,7 +336,7 @@ export function ElevationProfileChart({
               <path
                 d={linePath}
                 fill="none"
-                stroke="#FF5A36"
+                stroke="#1A9FFF"
                 strokeWidth={1.5}
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -345,13 +345,13 @@ export function ElevationProfileChart({
               {/* Edge-safe peak anchor */}
               {peakPt && !stats.isFlat && (
                 <g>
-                  <circle cx={peakPt.x} cy={peakPt.y} r={3.5} fill="#FF5A36" stroke="#19191b" strokeWidth={1.5} />
+                  <circle cx={peakPt.x} cy={peakPt.y} r={3.5} fill="#1A9FFF" stroke="#18202E" strokeWidth={1.5} />
                   {!hoverPt && (
                     <text
                       x={clampedPeakX}
                       y={Math.max(12, peakPt.y - 10)}
                       textAnchor="middle"
-                      fill="#ededed"
+                      fill="#F8FAFC"
                       fontSize={12}
                       style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
                     >
@@ -362,13 +362,13 @@ export function ElevationProfileChart({
               )}
 
               {/* Start & finish markers */}
-              <circle cx={pts[0].x} cy={pts[0].y} r={3} fill="#ededed" stroke="#19191b" strokeWidth={1.5} />
+              <circle cx={pts[0].x} cy={pts[0].y} r={3} fill="#F8FAFC" stroke="#18202E" strokeWidth={1.5} />
               <circle
                 cx={pts[pts.length - 1].x}
                 cy={pts[pts.length - 1].y}
                 r={3}
-                fill="#ededed"
-                stroke="#19191b"
+                fill="#F8FAFC"
+                stroke="#18202E"
                 strokeWidth={1.5}
               />
 
@@ -383,7 +383,7 @@ export function ElevationProfileChart({
                     stroke="rgba(237,237,237,0.22)"
                     strokeDasharray="3 3"
                   />
-                  <circle cx={hoverPt.x} cy={hoverPt.y} r={4.5} fill="#FF5A36" stroke="#19191b" strokeWidth={1.5} />
+                  <circle cx={hoverPt.x} cy={hoverPt.y} r={4.5} fill="#1A9FFF" stroke="#18202E" strokeWidth={1.5} />
                 </g>
               )}
 
@@ -392,7 +392,7 @@ export function ElevationProfileChart({
                 x={pts[0].x}
                 y={height - 8}
                 textAnchor="start"
-                fill="#85858b"
+                fill="#94A3B8"
                 fontSize={12}
                 style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
               >
@@ -403,7 +403,7 @@ export function ElevationProfileChart({
                   x={padLeft + plotW / 2}
                   y={height - 8}
                   textAnchor="middle"
-                  fill="#85858b"
+                  fill="#94A3B8"
                   fontSize={12}
                   style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
                 >
@@ -414,7 +414,7 @@ export function ElevationProfileChart({
                 x={pts[pts.length - 1].x}
                 y={height - 8}
                 textAnchor="end"
-                fill="#85858b"
+                fill="#94A3B8"
                 fontSize={12}
                 style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
               >
@@ -424,15 +424,15 @@ export function ElevationProfileChart({
 
             {hoverPt && (
               <div
-                className="pointer-events-none absolute z-10 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 py-2 font-mono text-xs tabular-nums text-[#ededed]"
+                className="pointer-events-none absolute z-10 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#222C3D] px-3 py-2 font-mono text-xs tabular-nums text-[#F8FAFC]"
                 style={{
                   top: Math.max(4, Math.min(baseLineY - 40, hoverPt.y - 36)),
                   left: tooltipOnLeft ? hoverPt.x - 12 : hoverPt.x + 12,
                   transform: tooltipOnLeft ? 'translateX(-100%)' : 'none',
                 }}
               >
-                <div className="text-[#ededed]">{Math.round(hoverPt.elev)} ft</div>
-                <div className="text-[#a1a1a6]">{hoverDistText}</div>
+                <div className="text-[#F8FAFC]">{Math.round(hoverPt.elev)} ft</div>
+                <div className="text-[#CBD5E1]">{hoverDistText}</div>
               </div>
             )}
           </>
@@ -642,7 +642,7 @@ export function ActivityRouteMap({
   return (
     <div
       ref={containerRef}
-      className="relative w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#0f0f10]"
+      className="relative w-full overflow-hidden rounded-xl border border-white/[0.11] bg-[#0B0F17]"
       style={{ height }}
       aria-label="GPS route map"
     >
@@ -720,7 +720,7 @@ export function ActivityRouteMap({
         <polyline
           points={mapData.poly}
           fill="none"
-          stroke="#0f0f10"
+          stroke="#0B0F17"
           strokeOpacity={0.85}
           strokeWidth={5.5}
           strokeLinecap="round"
@@ -729,19 +729,19 @@ export function ActivityRouteMap({
         <polyline
           points={mapData.poly}
           fill="none"
-          stroke="#FF5A36"
+          stroke="#1A9FFF"
           strokeWidth={2.75}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
         {mapData.mileMarkers.map((m) => (
           <g key={m.label}>
-            <circle cx={m.x} cy={m.y} r={8} fill="#141415" stroke="rgba(237,237,237,0.35)" strokeWidth={1} />
+            <circle cx={m.x} cy={m.y} r={8} fill="#111621" stroke="rgba(237,237,237,0.35)" strokeWidth={1} />
             <text
               x={m.x}
               y={m.y + 3.5}
               textAnchor="middle"
-              fill="#ededed"
+              fill="#F8FAFC"
               fontSize={9}
               style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
             >
@@ -749,11 +749,11 @@ export function ActivityRouteMap({
             </text>
           </g>
         ))}
-        <circle cx={mapData.start.x} cy={mapData.start.y} r={5} fill="#4cc38a" stroke="#0f0f10" strokeWidth={1.5} />
-        <circle cx={mapData.end.x} cy={mapData.end.y} r={5} fill="#ededed" stroke="#FF5A36" strokeWidth={2} />
+        <circle cx={mapData.start.x} cy={mapData.start.y} r={5} fill="#22C55E" stroke="#0B0F17" strokeWidth={1.5} />
+        <circle cx={mapData.end.x} cy={mapData.end.y} r={5} fill="#F8FAFC" stroke="#1A9FFF" strokeWidth={2} />
       </svg>
 
-      <div className="pointer-events-none absolute right-2 bottom-1.5 rounded bg-[#0f0f10]/75 px-1.5 py-0.5 text-[10px] text-[#85858b]">
+      <div className="pointer-events-none absolute right-2 bottom-1.5 rounded bg-[#0B0F17]/75 px-1.5 py-0.5 text-[10px] text-[#94A3B8]">
         © Esri
       </div>
     </div>
@@ -773,70 +773,43 @@ function formatPaceShort(secPerMi: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function smoothAndSampleSeries(
+function filterAndSampleSeries(
   vals: Array<{ frac: number; v: number }>,
-  maxPts = 72
+  maxPts = 140
 ): Array<{ frac: number; v: number }> {
   if (vals.length <= 2) return vals;
-  const win = vals.length >= 20 ? 7 : vals.length >= 9 ? 5 : 3;
-  const half = Math.floor(win / 2);
-
-  // Rolling average preserving exact start and end points
-  const smoothed = vals.map((pt, i) => {
+  // Light 3-point noise filter preserves sharp interval edges without wavy AI spline smoothing
+  const cleaned = vals.map((pt, i) => {
     if (i === 0 || i === vals.length - 1) return pt;
-    const lo = Math.max(0, i - half);
-    const hi = Math.min(vals.length - 1, i + half);
-    let sum = 0;
-    let count = 0;
-    for (let j = lo; j <= hi; j++) {
-      sum += vals[j].v;
-      count += 1;
-    }
-    return { frac: pt.frac, v: sum / count };
+    const avg = (vals[i - 1].v + pt.v * 2 + vals[i + 1].v) / 4;
+    return { frac: pt.frac, v: avg };
   });
-
-  if (smoothed.length <= maxPts) return smoothed;
+  if (cleaned.length <= maxPts) return cleaned;
   const sampled: Array<{ frac: number; v: number }> = [];
   for (let i = 0; i < maxPts; i++) {
-    const idx = Math.round((i / (maxPts - 1)) * (smoothed.length - 1));
-    sampled.push(smoothed[idx]);
+    const idx = Math.round((i / (maxPts - 1)) * (cleaned.length - 1));
+    sampled.push(cleaned[idx]);
   }
-  sampled[0] = smoothed[0];
-  sampled[sampled.length - 1] = smoothed[smoothed.length - 1];
+  sampled[0] = cleaned[0];
+  sampled[sampled.length - 1] = cleaned[cleaned.length - 1];
   return sampled;
 }
 
-function buildCatmullRomPath(
-  pts: Array<{ x: number; y: number }>,
-  minY: number,
-  maxY: number
-): string {
+function buildLinearPath(pts: Array<{ x: number; y: number }>): string {
   if (pts.length === 0) return '';
-  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  const clampY = (y: number) => Math.max(minY, Math.min(maxY, y));
-  const parts = [`M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6);
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6);
-    parts.push(
-      `C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`
-    );
-  }
-  return parts.join(' ');
+  return pts
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(' ');
 }
 
 export function ActivityTelemetryCharts({
   timeseries,
   distanceMi,
+  useMetric = false,
 }: {
   timeseries: ActivityTimeseriesPoint[];
   distanceMi: number;
+  useMetric?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const gradPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -858,26 +831,41 @@ export function ActivityTelemetryCharts({
     return () => ro.disconnect();
   }, []);
 
-  const hasElev = timeseries.filter((p) => p.altitude_ft !== null).length >= 2;
-  const hasHr = timeseries.filter((p) => p.hr !== null).length >= 2;
-  const hasPace = timeseries.filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi < 1080).length >= 2;
+  const totalDist = useMetric ? distanceMi * 1.609344 : distanceMi;
+  const distUnit = useMetric ? 'km' : 'mi';
+
+  const paceSeries = timeseries
+    .filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi > 180 && p.pace_s_per_mi < 1080)
+    .map((p) => ({
+      frac: p.frac,
+      v: useMetric ? p.pace_s_per_mi! / 1.609344 : p.pace_s_per_mi!,
+    }));
+  const hrSeries = timeseries
+    .filter((p) => p.hr !== null)
+    .map((p) => ({ frac: p.frac, v: p.hr! }));
+  const elevSeries = timeseries
+    .filter((p) => p.altitude_ft !== null)
+    .map((p) => ({ frac: p.frac, v: useMetric ? p.altitude_ft! * 0.3048 : p.altitude_ft! }));
   const cadenceSeries = timeseries
     .filter((p) => p.cadence != null && Number.isFinite(p.cadence) && p.cadence > 0)
     .map((p) => ({ frac: p.frac, v: p.cadence! < 120 ? p.cadence! * 2 : p.cadence! }));
   const powerSeries = timeseries
     .filter((p) => p.power_w != null && Number.isFinite(p.power_w) && p.power_w > 0)
     .map((p) => ({ frac: p.frac, v: p.power_w! }));
+
+  const hasPace = paceSeries.length >= 2;
+  const hasHr = hrSeries.length >= 2;
+  const hasElev = elevSeries.length >= 2;
   const hasCadence = cadenceSeries.length >= 2;
   const hasPower = powerSeries.length >= 2;
   if (!hasElev && !hasHr && !hasPace && !hasCadence && !hasPower) return null;
 
-  // Inner SVG width accounts for card horizontal padding (px-4 = 32px)
   const svgW = Math.max(200, width - 32);
-  const padL = 42;
+  const padL = 44;
   const padR = 8;
   const padT = 10;
   const padB = 10;
-  const h = 96;
+  const h = 104;
   const plotW = Math.max(100, svgW - padL - padR);
   const plotH = h - padT - padB;
 
@@ -896,7 +884,7 @@ export function ActivityTelemetryCharts({
     opts: { invert?: boolean; fmt: (v: number) => string }
   ) => {
     if (rawVals.length < 2) return null;
-    const vals = smoothAndSampleSeries(rawVals);
+    const vals = filterAndSampleSeries(rawVals);
     const minV = Math.min(...vals.map((d) => d.v));
     const maxV = Math.max(...vals.map((d) => d.v));
     const avgV = vals.reduce((acc, d) => acc + d.v, 0) / vals.length;
@@ -915,7 +903,7 @@ export function ActivityTelemetryCharts({
     }));
 
     const avgY = toY(avgV);
-    const line = buildCatmullRomPath(pts, padT, padT + plotH);
+    const line = buildLinearPath(pts);
     const baseY = padT + plotH;
     const area = `${line} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`;
     const gradId = `${gradPrefix}-${id}`;
@@ -930,22 +918,22 @@ export function ActivityTelemetryCharts({
     const topLabel = opts.fmt(opts.invert ? minV : maxV);
     const botLabel = opts.fmt(opts.invert ? maxV : minV);
     const avgLabel = opts.fmt(avgV);
-    const tooltipLeft = hoverPt ? Math.max(62, Math.min(svgW - 62, hoverPt.x)) : 0;
+    const tooltipLeft = hoverPt ? Math.max(66, Math.min(svgW - 66, hoverPt.x)) : 0;
 
     return (
       <div
         key={id}
-        className="rounded-xl border border-white/[0.06] bg-[#141415] px-4 py-3"
+        className="rounded-xl border border-white/[0.11] bg-[#18202E] px-4 py-3"
       >
         <div className="mb-1.5 flex items-center justify-between text-xs">
           <div className="flex items-center gap-2">
             <span
-              className="inline-block h-1.5 w-1.5 rounded-full"
+              className="inline-block h-2 w-2 rounded-sm"
               style={{ backgroundColor: color }}
             />
-            <span className="font-medium text-[#ededed]">{label}</span>
+            <span className="font-semibold text-[#F8FAFC]">{label}</span>
           </div>
-          <span className="font-mono text-[11px] tabular-nums text-[#85858b]">
+          <span className="tabular-nums text-[11px] font-medium text-[#CBD5E1]">
             Avg {avgLabel}{unit}
           </span>
         </div>
@@ -953,12 +941,12 @@ export function ActivityTelemetryCharts({
         <div className="relative">
           {hoverPt && (
             <div
-              className="pointer-events-none absolute -top-1 z-10 -translate-x-1/2 rounded-md border border-white/[0.1] bg-[#0f0f10]/95 px-2 py-0.5 font-mono text-[10px] whitespace-nowrap tabular-nums text-[#ededed] shadow-sm"
+              className="pointer-events-none absolute -top-1 z-10 -translate-x-1/2 rounded-md border border-white/[0.14] bg-[#0B0F17]/95 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap tabular-nums text-[#F8FAFC] shadow-md"
               style={{ left: `${tooltipLeft}px` }}
             >
               <span style={{ color }}>{opts.fmt(hoverPt.v)}{unit}</span>
-              <span className="mx-1 text-[#85858b]">·</span>
-              <span className="text-[#a1a1a6]">{(hoverPt.frac * distanceMi).toFixed(2)} mi</span>
+              <span className="mx-1 text-[#94A3B8]">·</span>
+              <span className="text-[#CBD5E1]">{(hoverPt.frac * totalDist).toFixed(2)} {distUnit}</span>
             </div>
           )}
 
@@ -972,29 +960,23 @@ export function ActivityTelemetryCharts({
           >
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={color} stopOpacity={0.24} />
-                <stop offset="100%" stopColor={color} stopOpacity={0} />
+                <stop offset="0%" stopColor={color} stopOpacity={0.28} />
+                <stop offset="100%" stopColor={color} stopOpacity={0.04} />
               </linearGradient>
             </defs>
 
-            {/* Subtle horizontal avg reference line (no boxy/vertical grid) */}
-            <line
-              x1={padL}
-              y1={avgY}
-              x2={svgW - padR}
-              y2={avgY}
-              stroke="rgba(237,237,237,0.08)"
-              strokeDasharray="2 4"
-            />
+            {/* Clean Garmin-style horizontal reference grid */}
+            <line x1={padL} y1={padT} x2={svgW - padR} y2={padT} stroke="rgba(255,255,255,0.06)" />
+            <line x1={padL} y1={avgY} x2={svgW - padR} y2={avgY} stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+            <line x1={padL} y1={baseY} x2={svgW - padR} y2={baseY} stroke="rgba(255,255,255,0.08)" />
 
-            {/* Min / avg / max reference labels */}
             <text
               x={padL - 8}
               y={padT + 4}
               textAnchor="end"
-              fill="#85858b"
-              fontSize={9}
-              style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+              fill="#94A3B8"
+              fontSize={10}
+              style={{ fontVariantNumeric: 'tabular-nums' }}
             >
               {topLabel}
             </text>
@@ -1003,10 +985,9 @@ export function ActivityTelemetryCharts({
                 x={padL - 8}
                 y={avgY + 3}
                 textAnchor="end"
-                fill="#85858b"
-                fillOpacity={0.7}
-                fontSize={9}
-                style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+                fill="#CBD5E1"
+                fontSize={10}
+                style={{ fontVariantNumeric: 'tabular-nums' }}
               >
                 {avgLabel}
               </text>
@@ -1015,22 +996,21 @@ export function ActivityTelemetryCharts({
               x={padL - 8}
               y={baseY + 2}
               textAnchor="end"
-              fill="#85858b"
-              fontSize={9}
-              style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}
+              fill="#94A3B8"
+              fontSize={10}
+              style={{ fontVariantNumeric: 'tabular-nums' }}
             >
               {botLabel}
             </text>
 
-            {/* Soft gradient area fill + smooth cubic Bézier curve */}
             <path d={area} fill={`url(#${gradId})`} />
             <path
               d={line}
               fill="none"
               stroke={color}
-              strokeWidth={2}
-              strokeLinejoin="round"
-              strokeLinecap="round"
+              strokeWidth={1.75}
+              strokeLinejoin="miter"
+              strokeLinecap="butt"
             />
 
             {hoverPt && (
@@ -1040,11 +1020,10 @@ export function ActivityTelemetryCharts({
                   y1={padT}
                   x2={hoverPt.x}
                   y2={baseY}
-                  stroke="rgba(237,237,237,0.24)"
+                  stroke="rgba(255,255,255,0.32)"
                   strokeWidth={1}
                 />
-                <circle cx={hoverPt.x} cy={hoverPt.y} r={6} fill={color} fillOpacity={0.2} />
-                <circle cx={hoverPt.x} cy={hoverPt.y} r={3.5} fill={color} stroke="#141415" strokeWidth={1.5} />
+                <circle cx={hoverPt.x} cy={hoverPt.y} r={3.5} fill={color} stroke="#0B0F17" strokeWidth={1.5} />
               </>
             )}
           </svg>
@@ -1055,41 +1034,25 @@ export function ActivityTelemetryCharts({
 
   return (
     <div ref={containerRef} className="space-y-3">
-      {hasElev &&
-        renderSeries(
-          'elev',
-          'Elevation',
-          ' ft',
-          '#a1a1a6',
-          timeseries.filter((p) => p.altitude_ft !== null).map((p) => ({ frac: p.frac, v: p.altitude_ft! })),
-          { fmt: (v) => String(Math.round(v)) }
-        )}
-      {hasHr &&
-        renderSeries(
-          'hr',
-          'Heart rate',
-          ' bpm',
-          '#FF5A36',
-          timeseries.filter((p) => p.hr !== null).map((p) => ({ frac: p.frac, v: p.hr! })),
-          { fmt: (v) => String(Math.round(v)) }
-        )}
       {hasPace &&
-        renderSeries(
-          'pace',
-          'Pace',
-          '/mi',
-          '#4cc38a',
-          timeseries
-            .filter((p) => p.pace_s_per_mi !== null && p.pace_s_per_mi < 1080)
-            .map((p) => ({ frac: p.frac, v: p.pace_s_per_mi! })),
-          { invert: true, fmt: formatPaceShort }
-        )}
+        renderSeries('pace', 'Pace', useMetric ? '/km' : '/mi', '#1A9FFF', paceSeries, {
+          invert: true,
+          fmt: formatPaceShort,
+        })}
+      {hasHr &&
+        renderSeries('hr', 'Heart rate', ' bpm', '#EF4444', hrSeries, {
+          fmt: (v) => String(Math.round(v)),
+        })}
       {hasCadence &&
-        renderSeries('cadence', 'Cadence', ' spm', '#7c93c3', cadenceSeries, {
+        renderSeries('cadence', 'Cadence', ' spm', '#C084FC', cadenceSeries, {
           fmt: (v) => String(Math.round(v)),
         })}
       {hasPower &&
-        renderSeries('power', 'Power', ' W', '#d99b38', powerSeries, {
+        renderSeries('power', 'Power', ' W', '#F59E0B', powerSeries, {
+          fmt: (v) => String(Math.round(v)),
+        })}
+      {hasElev &&
+        renderSeries('elev', 'Elevation', useMetric ? ' m' : ' ft', '#22C55E', elevSeries, {
           fmt: (v) => String(Math.round(v)),
         })}
     </div>

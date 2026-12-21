@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeRun } from './runAnalysis';
+import { analyzeRun, formatTrainingEffectLabel } from './runAnalysis';
 import { DEFAULT_GARMLINK_ACTIVITIES, DEFAULT_GARMLINK_HEALTH } from './seedData';
 import type { WatchActivity } from './types';
 
@@ -66,4 +66,38 @@ test('analyzeRun handles short clips cleanly without inflating volume', () => {
   assert.equal(d.category, 'short');
   assert.equal(d.filterGroup, 'short');
   assert.ok(d.helped.some((h) => /turnover|mechanics|neuromuscular/i.test(h.system)));
+});
+
+test('analyzeRun classifies track interval workouts as Track Intervals (hard) instead of Easy Aerobic', () => {
+  const dec15Track: WatchActivity = {
+    id: 'garmin-25407941620',
+    name: 'Smyrna Track Running',
+    date: '2026-12-15',
+    activity_type: 'track_running',
+    distance_m: 7360,
+    duration_s: 3020,
+    avg_hr: 169,
+    max_hr: 198,
+    elevation_gain_ft: 0,
+    avg_cadence: 127,
+    source: 'garmlink_mcp',
+    source_label: 'Garmlink MCP',
+  };
+  const d = analyzeRun(dec15Track, {
+    intervals: {
+      work_count: 12,
+      work_distance_m: 5120,
+      work_duration_s: 1063,
+      work_pace_s_per_km: 207.6,
+      work_pace_s_per_mi: 334.1,
+      fastest_rep_pace_s_per_km: 172,
+    },
+    teLabel: 'ANAEROBIC_CAPACITY',
+  });
+  assert.equal(d.category, 'speed');
+  assert.equal(d.categoryLabel, 'Track Intervals');
+  assert.equal(d.filterGroup, 'hard');
+  assert.match(d.headline, /12 fast reps/i);
+  assert.equal(formatTrainingEffectLabel('ANAEROBIC_CAPACITY'), 'Anaerobic Capacity');
+  assert.equal(formatTrainingEffectLabel('VO2_MAX'), 'VO2 Max');
 });

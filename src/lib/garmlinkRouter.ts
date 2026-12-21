@@ -1041,6 +1041,9 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         return;
       }
 
+      const triggerRefresh = Boolean(
+        req.body && typeof req.body === 'object' && (req.body as Record<string, unknown>).trigger_refresh
+      );
       const runLiveSync = async (forceRefresh: boolean) => {
         const validToken = session
           ? await refreshSessionIfNeeded(session, sessionKeyHash, forceRefresh)
@@ -1048,6 +1051,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         return await syncGarmlinkLiveData(validToken, {
           mcpUrl,
           fetchImpl,
+          triggerRefresh,
           ...deps.syncOptions,
           onWarning: (msg) => {
             logger.warn(`[Garmlink MCP] Warning: ${msg}`);
@@ -1131,31 +1135,35 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
             const idKey = props.find((k) => /activity.*id/i.test(k)) ?? 'activity_id';
 
             const collected: StrengthActivitySummary[] = [];
-            let setsRpcId = 100;
-            for (const act of recentStrength) {
-              const rawId = String(act.id ?? '').replace(/^garmin-/, '');
-              if (!rawId) continue;
-              const argVal = /^\d+$/.test(rawId) ? Number(rawId) : rawId;
-              try {
+            const setResults = await Promise.allSettled(
+              recentStrength.map(async (act, idx) => {
+                const rawId = String(act.id ?? '').replace(/^garmin-/, '');
+                if (!rawId) return null;
+                const argVal = /^\d+$/.test(rawId) ? Number(rawId) : rawId;
                 const rawSets = await callGarmlinkMcpTool(
                   validToken,
-                  mcpSession.mcpSessionId,
+                  mcpSession!.mcpSessionId,
                   'garmlink_exercise_sets_get',
                   { [idKey]: argVal },
-                  setsRpcId++,
-                  { mcpUrl, fetchImpl }
+                  100 + idx,
+                  { mcpUrl, fetchImpl, timeoutMs: 12_000, maxRetries: 0 }
                 );
                 const sets = parseGarmlinkExerciseSets(rawSets);
-                collected.push({
+                return {
                   activity_id: rawId,
                   name: act.name,
                   date: act.date,
                   duration_s: act.duration_s,
                   sets,
-                });
-              } catch (err) {
+                } as StrengthActivitySummary;
+              })
+            );
+            for (const r of setResults) {
+              if (r.status === 'fulfilled' && r.value) {
+                collected.push(r.value);
+              } else if (r.status === 'rejected') {
                 logger.warn(
-                  `[Garmlink MCP] Strength sets fetch failed for ${rawId}: ${err instanceof Error ? err.message : String(err)}`
+                  `[Garmlink MCP] Strength sets fetch failed: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`
                 );
               }
             }
@@ -1185,6 +1193,7 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         strength_history: strengthHistory,
         sync_source: 'garmlink_live',
         refresh_in_progress: syncResult.refresh_in_progress,
+        refresh_trigger_status: syncResult.refresh_trigger_status ?? null,
         tools_discovered: toolNames,
         tools_called: syncResult.tools_called,
         warnings: syncResult.warnings,

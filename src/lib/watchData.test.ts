@@ -344,3 +344,38 @@ test('normalizeGarminExtras skips hollow UTC-next-day intensity_minutes row to e
   assert.equal(extras.intensity_weekly_total, 486);
   assert.equal(extras.intensity_week_goal, 150);
 });
+
+test('normalizeGarmlinkActivityDetail extracts INTERVAL_ACTIVE work reps separately from recovery/rest', () => {
+  const detail = normalizeGarmlinkActivityDetail(
+    {
+      activity: {
+        summary: { trainingEffectLabel: 'ANAEROBIC_CAPACITY', duration: 600 },
+      },
+      details: {
+        splits: {
+          lapDTOs: [
+            { lapIndex: 1, distance: 600, duration: 111.4, averageSpeed: 5.38, averageHR: 167, maxHR: 189 },
+            { lapIndex: 2, distance: 200, duration: 122.7, averageSpeed: 1.63, averageHR: 175, maxHR: 192 },
+            { lapIndex: 3, distance: 500, duration: 105.8, averageSpeed: 4.72, averageHR: 178, maxHR: 190 },
+          ],
+        },
+        typed_splits: {
+          splits: [
+            { type: 'INTERVAL_ACTIVE', lapIndexes: [1] },
+            { type: 'INTERVAL_RECOVERY', lapIndexes: [2] },
+            { type: 'INTERVAL_ACTIVE', lapIndexes: [3] },
+          ],
+        },
+      },
+    },
+    null,
+    '25407941620'
+  );
+  assert.equal(detail.splits[0].split_role, 'work');
+  assert.equal(detail.splits[1].split_role, 'recovery');
+  assert.equal(detail.splits[2].split_role, 'work');
+  assert.ok(detail.intervals);
+  assert.equal(detail.intervals!.work_count, 2);
+  assert.equal(detail.intervals!.work_distance_m, 1100);
+  assert.ok(detail.intervals!.work_pace_s_per_km! < 205);
+});

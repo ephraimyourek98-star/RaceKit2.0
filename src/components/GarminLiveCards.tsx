@@ -3,11 +3,11 @@ import type { GarminZone, HealthSnapshot } from '../lib/types';
 const ACRONYMS = new Set(['acwr', 'hrv', 'rhr', 'vo2', 'ftp', 'lthr', 'spo2', 'hr', 'pr']);
 
 function scoreBarColor(v: number | null | undefined): string {
-  if (v == null) return 'bg-[#85858b]/40';
-  if (v >= 75) return 'bg-[#4cc38a]';
-  if (v >= 50) return 'bg-[#d99b38]';
-  if (v >= 25) return 'bg-[#FF5A36]';
-  return 'bg-[#e5484d]';
+  if (v == null) return 'bg-[#94A3B8]/40';
+  if (v >= 75) return 'bg-[#22C55E]';
+  if (v >= 50) return 'bg-[#F59E0B]';
+  if (v >= 25) return 'bg-[#1A9FFF]';
+  return 'bg-[#EF4444]';
 }
 
 function prettyEnum(s: string | null | undefined): string {
@@ -306,7 +306,7 @@ export function DailyHealthRollupCard({ health }: { health: HealthSnapshot | nul
   );
 }
 
-const ZONE_COLORS = ['#85858b', '#4cc38a', '#7c93c3', '#d99b38', '#FF5A36'];
+const ZONE_COLORS = ['#94A3B8', '#22C55E', '#7c93c3', '#F59E0B', '#1A9FFF'];
 const ZONE_NAMES = ['Recovery', 'Aerobic base', 'Tempo', 'Threshold', 'VO2 max'];
 
 export function ZoneRows({

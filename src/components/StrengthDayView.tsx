@@ -398,12 +398,12 @@ export function StrengthDayView({
   return (
     <div className="space-y-7 rk-fade-in">
       {/* Header — zero choice, zero regenerate */}
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.11] pb-4">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h1 className="text-2xl font-medium tracking-tight text-[#ededed]">
+          <h1 className="text-2xl font-medium tracking-tight text-[#F8FAFC]">
             Today&apos;s lift
           </h1>
-          <span className="font-mono text-xs tabular-nums text-[#85858b]">
+          <span className="font-mono text-xs tabular-nums text-[#94A3B8]">
             Built from today&apos;s practice · {todayKey}
           </span>
         </div>
@@ -414,7 +414,7 @@ export function StrengthDayView({
             if (!editingGear) setDraftEquipment(equipment);
             setEditingGear((v) => !v);
           }}
-          className="rk-focus inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#141415] px-3 py-1.5 text-xs font-medium text-[#a1a1a6] transition-colors hover:border-white/[0.2] hover:text-[#ededed]"
+          className="rk-focus inline-flex items-center gap-2 rounded-lg border border-white/[0.11] bg-[#111621] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/[0.2] hover:text-[#F8FAFC]"
         >
           <span>{editingGear ? 'Close gear' : `Gear (${equipment.tags.length})`}</span>
           {editingGear ? (
@@ -428,32 +428,32 @@ export function StrengthDayView({
       {/* Practice-to-Lift Telemetry Strip */}
       <section
         aria-label="Practice load and prescription context"
-        className="flex flex-wrap items-center gap-y-3 border-b border-white/[0.08] pb-4"
+        className="flex flex-wrap items-center gap-y-3 border-b border-white/[0.11] pb-4"
       >
         <div className="pr-6">
-          <div className="text-[11px] text-[#85858b]">Today&apos;s Practice</div>
-          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#ededed]">
+          <div className="text-[11px] text-[#94A3B8]">Today&apos;s Practice</div>
+          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#F8FAFC]">
             {practice.summary_label}
           </div>
         </div>
 
-        <div className="border-l border-white/[0.08] px-6">
-          <div className="text-[11px] text-[#85858b]">Target Effort</div>
-          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#ededed]">
+        <div className="border-l border-white/[0.11] px-6">
+          <div className="text-[11px] text-[#94A3B8]">Target Effort</div>
+          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#F8FAFC]">
             {practice.target_duration_label} · {practice.target_effort_label}
           </div>
         </div>
 
-        <div className="border-l border-white/[0.08] px-6">
-          <div className="text-[11px] text-[#85858b]">7-Day Balance</div>
-          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#ededed]">
+        <div className="border-l border-white/[0.11] px-6">
+          <div className="text-[11px] text-[#94A3B8]">7-Day Balance</div>
+          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#F8FAFC]">
             {practice.weekly_run_miles_7d.toFixed(1)} mi · {weeklyCounts.upper}U / {weeklyCounts.legs}L lifts
           </div>
         </div>
 
-        <div className="border-l border-white/[0.08] pl-6">
-          <div className="text-[11px] text-[#85858b]">Readiness / ACWR</div>
-          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#ededed]">
+        <div className="border-l border-white/[0.11] pl-6">
+          <div className="text-[11px] text-[#94A3B8]">Readiness / ACWR</div>
+          <div className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#F8FAFC]">
             {health?.readiness?.score != null ? health.readiness.score : '—'}
             {' / '}
             {health?.acwr_ratio != null ? health.acwr_ratio.toFixed(2) : '—'}
@@ -463,10 +463,10 @@ export function StrengthDayView({
 
       {/* Collapsible Equipment Editor */}
       {editingGear && (
-        <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#141415] p-4">
+        <section className="space-y-3 rounded-xl border border-white/[0.11] bg-[#111621] p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-sm font-medium text-[#ededed]">Available Equipment</h2>
-            <span className="text-xs text-[#85858b]">
+            <h2 className="text-sm font-medium text-[#F8FAFC]">Available Equipment</h2>
+            <span className="text-xs text-[#94A3B8]">
               Saved to profile — updating automatically refreshes today&apos;s lift
             </span>
           </div>
@@ -479,10 +479,10 @@ export function StrengthDayView({
                 aria-pressed="true"
                 aria-label={`Remove ${tag}`}
                 onClick={() => handleRemoveDraftTag(tag)}
-                className="rk-focus inline-flex items-center gap-1.5 rounded-md border border-[#FF5A36]/55 bg-[#FF5A36]/14 px-2.5 py-1 text-xs font-medium text-[#ededed] transition-colors hover:border-[#FF5A36]/80 hover:bg-[#FF5A36]/20"
+                className="rk-focus inline-flex items-center gap-1.5 rounded-md border border-[#1A9FFF]/55 bg-[#1A9FFF]/14 px-2.5 py-1 text-xs font-medium text-[#F8FAFC] transition-colors hover:border-[#1A9FFF]/80 hover:bg-[#1A9FFF]/20"
               >
                 <span>{tag}</span>
-                <X className="h-3.5 w-3.5 text-[#FF5A36]" strokeWidth={1.75} />
+                <X className="h-3.5 w-3.5 text-[#1A9FFF]" strokeWidth={1.75} />
               </button>
             ))}
           </div>
@@ -496,7 +496,7 @@ export function StrengthDayView({
                 type="button"
                 aria-pressed="false"
                 onClick={() => handleAddDraftEquipment(preset)}
-                className="rk-focus inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.12] bg-transparent px-2.5 py-1 text-xs text-[#85858b] transition-colors hover:border-white/[0.25] hover:text-[#ededed]"
+                className="rk-focus inline-flex items-center gap-1 rounded-md border border-dashed border-white/[0.12] bg-transparent px-2.5 py-1 text-xs text-[#94A3B8] transition-colors hover:border-white/[0.25] hover:text-[#F8FAFC]"
               >
                 <Plus className="h-3 w-3" strokeWidth={1.5} />
                 {preset}
@@ -517,11 +517,11 @@ export function StrengthDayView({
                 value={equipmentInput}
                 onChange={(e) => setEquipmentInput(e.target.value)}
                 placeholder="Add gear (e.g. dumbbells up to 35 lbs)"
-                className="rk-focus flex-1 rounded-lg border border-white/[0.08] bg-[#0f0f10] px-3 py-2 text-xs text-[#ededed] placeholder:text-[#85858b]"
+                className="rk-focus flex-1 rounded-lg border border-white/[0.11] bg-[#0B0F17] px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]"
               />
               <button
                 type="submit"
-                className="rk-focus rounded-lg border border-white/[0.08] bg-[#19191b] px-3 py-2 text-xs font-medium text-[#ededed] hover:bg-[#232325]"
+                className="rk-focus rounded-lg border border-white/[0.11] bg-[#18202E] px-3 py-2 text-xs font-medium text-[#F8FAFC] hover:bg-[#222C3D]"
               >
                 Add
               </button>
@@ -533,7 +533,7 @@ export function StrengthDayView({
               onChange={(e) => setDraftEquipment({ ...draftEquipment, notes: e.target.value })}
               placeholder="Optional weights/details (e.g. pairs 10–35 lb)"
               aria-label="Equipment details"
-              className="rk-focus rounded-lg border border-white/[0.08] bg-[#0f0f10] px-3 py-2 text-xs text-[#ededed] placeholder:text-[#85858b]"
+              className="rk-focus rounded-lg border border-white/[0.11] bg-[#0B0F17] px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]"
             />
           </div>
 
@@ -544,14 +544,14 @@ export function StrengthDayView({
                 setDraftEquipment(equipment);
                 setEditingGear(false);
               }}
-              className="rk-focus rounded-lg border border-white/[0.08] px-3 py-1.5 text-xs text-[#a1a1a6] hover:text-[#ededed]"
+              className="rk-focus rounded-lg border border-white/[0.11] px-3 py-1.5 text-xs text-[#CBD5E1] hover:text-[#F8FAFC]"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleSaveEquipment}
-              className="rk-focus rounded-lg bg-[#ededed] px-4 py-1.5 text-xs font-medium text-[#0f0f10] hover:opacity-90"
+              className="rk-focus rounded-lg bg-[#F8FAFC] px-4 py-1.5 text-xs font-medium text-[#0B0F17] hover:opacity-90"
             >
               Save gear
             </button>
@@ -560,13 +560,13 @@ export function StrengthDayView({
       )}
 
       {error && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e5484d]/30 bg-[#141415] px-4 py-3 text-xs text-[#e5484d]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#EF4444]/30 bg-[#111621] px-4 py-3 text-xs text-[#EF4444]">
           <span>{error}</span>
           <button
             type="button"
             disabled={loading}
             onClick={() => void prescribeTodaySession(contextFingerprint)}
-            className="rk-focus inline-flex items-center gap-1.5 rounded-md border border-[#e5484d]/40 px-2.5 py-1 text-xs font-medium text-[#ededed] hover:bg-[#e5484d]/15 disabled:opacity-50"
+            className="rk-focus inline-flex items-center gap-1.5 rounded-md border border-[#EF4444]/40 px-2.5 py-1 text-xs font-medium text-[#F8FAFC] hover:bg-[#EF4444]/15 disabled:opacity-50"
           >
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
             Try again
@@ -576,8 +576,8 @@ export function StrengthDayView({
 
       {/* Active Prescribed Session */}
       {loading && !session ? (
-        <section className="flex items-center gap-3 border-y border-white/[0.08] py-10 text-xs text-[#a1a1a6]">
-          <Loader2 className="h-4 w-4 animate-spin text-[#FF5A36]" strokeWidth={1.5} />
+        <section className="flex items-center gap-3 border-y border-white/[0.11] py-10 text-xs text-[#CBD5E1]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#1A9FFF]" strokeWidth={1.5} />
           <span>Prescribing today&apos;s lift from your practice load...</span>
         </section>
       ) : session ? (
@@ -585,26 +585,26 @@ export function StrengthDayView({
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="text-lg font-medium text-[#ededed]">{session.focus}</h2>
+                <h2 className="text-lg font-medium text-[#F8FAFC]">{session.focus}</h2>
                 {loading && (
-                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#FF5A36]">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#1A9FFF]">
                     <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.75} />
                     Updating for latest practice
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-xs text-[#a1a1a6]">{session.rationale}</p>
+              <p className="mt-1 text-xs text-[#CBD5E1]">{session.rationale}</p>
             </div>
-            <div className="font-mono text-xs tabular-nums text-[#85858b]">
+            <div className="font-mono text-xs tabular-nums text-[#94A3B8]">
               {doneSets}/{totalSets} sets · ~{session.estimated_minutes} min
               {session.effort_label ? ` · ${session.effort_label}` : ''}
             </div>
           </div>
 
-          <div className="overflow-x-auto border-y border-white/[0.08]">
+          <div className="overflow-x-auto border-y border-white/[0.11]">
             <table className="w-full min-w-[540px] border-collapse text-left">
               <thead>
-                <tr className="border-b border-white/[0.08] text-xs text-[#85858b]">
+                <tr className="border-b border-white/[0.11] text-xs text-[#94A3B8]">
                   <th scope="col" className="py-2.5 pr-4 font-normal">Exercise</th>
                   <th scope="col" className="py-2.5 px-3 text-right font-normal">Target</th>
                   <th scope="col" className="py-2.5 px-3 text-right font-normal">Load</th>
@@ -612,22 +612,22 @@ export function StrengthDayView({
                   <th scope="col" className="py-2.5 pl-4 text-right font-normal">Sets</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.06]">
+              <tbody className="divide-y divide-white/[0.08]">
                 {session.exercises.map((ex, exIdx) => (
                   <tr key={`${ex.name}-${exIdx}`}>
                     <td className="py-3.5 pr-4">
-                      <div className="text-sm font-medium text-[#ededed]">{ex.name}</div>
+                      <div className="text-sm font-medium text-[#F8FAFC]">{ex.name}</div>
                       {ex.cue && (
-                        <div className="mt-0.5 font-mono text-[11px] text-[#85858b]">{ex.cue}</div>
+                        <div className="mt-0.5 font-mono text-[11px] text-[#94A3B8]">{ex.cue}</div>
                       )}
                     </td>
-                    <td className="py-3.5 px-3 text-right font-mono text-xs tabular-nums text-[#a1a1a6] whitespace-nowrap">
+                    <td className="py-3.5 px-3 text-right font-mono text-xs tabular-nums text-[#CBD5E1] whitespace-nowrap">
                       {ex.sets} × {ex.repsOrDuration}
                     </td>
-                    <td className="py-3.5 px-3 text-right font-mono text-xs font-medium tabular-nums text-[#ededed] whitespace-nowrap">
+                    <td className="py-3.5 px-3 text-right font-mono text-xs font-medium tabular-nums text-[#F8FAFC] whitespace-nowrap">
                       {ex.targetWeightLbs > 0 ? `${ex.targetWeightLbs} lb` : 'BW'}
                     </td>
-                    <td className="py-3.5 px-3 text-right font-mono text-xs tabular-nums text-[#85858b] whitespace-nowrap">
+                    <td className="py-3.5 px-3 text-right font-mono text-xs tabular-nums text-[#94A3B8] whitespace-nowrap">
                       {ex.restSec}s
                     </td>
                     <td className="py-3.5 pl-4">
@@ -643,8 +643,8 @@ export function StrengthDayView({
                               onClick={() => toggleSet(exIdx, setIdx)}
                               className={`rk-focus flex h-6 w-6 items-center justify-center rounded-md border transition-colors ${
                                 checked
-                                  ? 'border-[#FF5A36] bg-[#FF5A36] text-[#0f0f10]'
-                                  : 'border-white/[0.15] bg-[#0f0f10] text-transparent hover:border-white/[0.35]'
+                                  ? 'border-[#1A9FFF] bg-[#1A9FFF] text-[#0B0F17]'
+                                  : 'border-white/[0.15] bg-[#0B0F17] text-transparent hover:border-white/[0.35]'
                               }`}
                             >
                               <Check className="h-3.5 w-3.5" strokeWidth={2} />
@@ -660,28 +660,28 @@ export function StrengthDayView({
           </div>
         </section>
       ) : (
-        <section className="flex items-center gap-3 border-y border-white/[0.08] py-8 text-xs text-[#85858b]">
-          <Dumbbell className="h-4 w-4 text-[#FF5A36]" strokeWidth={1.5} />
+        <section className="flex items-center gap-3 border-y border-white/[0.11] py-8 text-xs text-[#94A3B8]">
+          <Dumbbell className="h-4 w-4 text-[#1A9FFF]" strokeWidth={1.5} />
           <span>Waiting for today&apos;s prescribed session...</span>
         </section>
       )}
 
       {/* Collapsible Garmin Strength History */}
       {strengthHistory.length > 0 && (
-        <section className="border-t border-white/[0.08] pt-3">
+        <section className="border-t border-white/[0.11] pt-3">
           <button
             type="button"
             aria-expanded={showHistory}
             onClick={() => setShowHistory((v) => !v)}
             className="rk-focus flex w-full items-center justify-between py-2 text-left"
           >
-            <span className="text-xs font-medium text-[#ededed]">
+            <span className="text-xs font-medium text-[#F8FAFC]">
               Garmin Strength History ({strengthHistory.length})
             </span>
             {showHistory ? (
-              <ChevronUp className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+              <ChevronUp className="h-4 w-4 text-[#94A3B8]" strokeWidth={1.5} />
             ) : (
-              <ChevronDown className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+              <ChevronDown className="h-4 w-4 text-[#94A3B8]" strokeWidth={1.5} />
             )}
           </button>
 
@@ -689,7 +689,7 @@ export function StrengthDayView({
             <div className="mt-2 overflow-x-auto pb-2">
               <table className="w-full min-w-[420px] border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-white/[0.08] text-[#85858b]">
+                  <tr className="border-b border-white/[0.11] text-[#94A3B8]">
                     <th scope="col" className="pb-2 pr-4 font-normal">Exercise</th>
                     <th scope="col" className="pb-2 px-3 text-right font-normal">Last</th>
                     <th scope="col" className="pb-2 px-3 text-right font-normal">Best</th>
@@ -697,20 +697,20 @@ export function StrengthDayView({
                     <th scope="col" className="pb-2 pl-3 text-right font-normal">Date</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/[0.06]">
+                <tbody className="divide-y divide-white/[0.08]">
                   {strengthHistory.map((h) => (
                     <tr key={h.exercise}>
-                      <td className="py-2 pr-4 font-medium text-[#ededed]">{h.exercise}</td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#a1a1a6]">
+                      <td className="py-2 pr-4 font-medium text-[#F8FAFC]">{h.exercise}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
                         {h.last_weight_lbs > 0 ? `${h.last_weight_lbs} lb` : 'BW'}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#ededed]">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#F8FAFC]">
                         {h.best_weight_lbs > 0 ? `${h.best_weight_lbs} lb` : 'BW'}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#85858b]">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#94A3B8]">
                         {h.last_reps ?? '—'}
                       </td>
-                      <td className="py-2 pl-3 text-right font-mono tabular-nums text-[#85858b]">
+                      <td className="py-2 pl-3 text-right font-mono tabular-nums text-[#94A3B8]">
                         {h.last_date}
                       </td>
                     </tr>

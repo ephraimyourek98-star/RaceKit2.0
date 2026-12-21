@@ -372,7 +372,10 @@ export interface ActivitySplitRow {
   distance_mi: number;
   duration_s: number;
   pace_s_per_mi: number | null;
+  pace_s_per_km?: number | null;
   gap_s_per_mi: number | null;
+  gap_s_per_km?: number | null;
+  split_role?: 'work' | 'recovery' | 'rest' | 'warmup' | 'cooldown' | 'lap';
   avg_hr: number | null;
   max_hr: number | null;
   elev_gain_ft: number | null;
@@ -460,6 +463,20 @@ export interface RouteTrackPoint {
   lon: number;
 }
 
+export interface ActivityIntervalsSummary {
+  work_count: number;
+  work_distance_m: number;
+  work_duration_s: number;
+  work_pace_s_per_km: number | null;
+  work_pace_s_per_mi: number | null;
+  fastest_rep_pace_s_per_km: number | null;
+  fastest_rep_pace_s_per_mi: number | null;
+  rest_count: number;
+  rest_distance_m: number;
+  rest_duration_s: number;
+  source: 'typed_splits' | 'pace_heuristic';
+}
+
 export interface NormalizedActivityDetail {
   activity_id: string;
   summary: ActivityDetailSummary;
@@ -469,6 +486,7 @@ export interface NormalizedActivityDetail {
   weather: ActivityWeather | null;
   timeseries: ActivityTimeseriesPoint[];
   routeTrack?: RouteTrackPoint[];
+  intervals?: ActivityIntervalsSummary | null;
 }
 
 function normalizeCoord(raw: unknown, maxAbs: number): number | null {
@@ -883,29 +901,72 @@ export function normalizeGarmlinkActivityDetail(
         ? root.lapDTOs
         : [];
 
+  const typedSplitsContainer =
+    detailsObj.typed_splits && typeof detailsObj.typed_splits === 'object'
+      ? (detailsObj.typed_splits as Record<string, unknown>)
+      : root.typed_splits && typeof root.typed_splits === 'object'
+        ? (root.typed_splits as Record<string, unknown>)
+        : {};
+  const rawTypedSplits = Array.isArray(typedSplitsContainer.splits)
+    ? typedSplitsContainer.splits
+    : Array.isArray(detailsObj.typed_splits)
+      ? detailsObj.typed_splits
+      : [];
+  const lapRoleByIndex = new Map<number, 'work' | 'recovery' | 'rest' | 'warmup' | 'cooldown'>();
+  for (const ts of rawTypedSplits) {
+    if (!ts || typeof ts !== 'object') continue;
+    const rec = ts as Record<string, unknown>;
+    const t = String(rec.type ?? rec.splitType ?? '').toUpperCase().trim();
+    let role: 'work' | 'recovery' | 'rest' | 'warmup' | 'cooldown' | null = null;
+    if (t === 'INTERVAL_ACTIVE') role = 'work';
+    else if (t === 'INTERVAL_RECOVERY') role = 'recovery';
+    else if (t === 'INTERVAL_REST') role = 'rest';
+    else if (t === 'INTERVAL_WARMUP') role = 'warmup';
+    else if (t === 'INTERVAL_COOLDOWN') role = 'cooldown';
+    if (!role) continue;
+    const lapIdxs = Array.isArray(rec.lapIndexes) ? rec.lapIndexes : [];
+    for (const li of lapIdxs) {
+      const n = toFiniteNumber(li);
+      if (n !== null) lapRoleByIndex.set(Math.round(n), role);
+    }
+  }
+
   const splits: ActivitySplitRow[] = rawLaps
     .filter((l): l is Record<string, unknown> => Boolean(l) && typeof l === 'object')
     .map((l, idx) => {
+      const lapIdx = Math.round(toFiniteNumber(l.lapIndex) ?? idx + 1);
       const distM = toFiniteNumber(l.distance) ?? 0;
       const durS = toFiniteNumber(l.duration ?? l.movingDuration) ?? 0;
       const distMi = distM / 1609.344;
+      const distKm = distM / 1000;
       const avgSpd = toFiniteNumber(l.averageSpeed);
-      const paceS =
+      const paceMi =
         avgSpd !== null && avgSpd > 0.5
           ? 1609.344 / avgSpd
           : distMi > 0 && durS > 0
             ? durS / distMi
             : null;
+      const paceKm =
+        avgSpd !== null && avgSpd > 0.5
+          ? 1000 / avgSpd
+          : distKm > 0 && durS > 0
+            ? durS / distKm
+            : null;
       const gapSpd = toFiniteNumber(l.avgGradeAdjustedSpeed);
-      const gapS = gapSpd !== null && gapSpd > 0.5 ? 1609.344 / gapSpd : null;
+      const gapMi = gapSpd !== null && gapSpd > 0.5 ? 1609.344 / gapSpd : null;
+      const gapKm = gapSpd !== null && gapSpd > 0.5 ? 1000 / gapSpd : null;
+      const mappedRole = lapRoleByIndex.get(lapIdx) ?? 'lap';
       return {
-        index: idx + 1,
+        index: lapIdx,
         label: String(idx + 1),
         distance_m: Math.round(distM),
         distance_mi: Number(distMi.toFixed(2)),
         duration_s: Number(durS.toFixed(1)),
-        pace_s_per_mi: paceS !== null ? Number(paceS.toFixed(1)) : null,
-        gap_s_per_mi: gapS !== null ? Number(gapS.toFixed(1)) : null,
+        pace_s_per_mi: paceMi !== null ? Number(paceMi.toFixed(1)) : null,
+        pace_s_per_km: paceKm !== null ? Number(paceKm.toFixed(1)) : null,
+        gap_s_per_mi: gapMi !== null ? Number(gapMi.toFixed(1)) : null,
+        gap_s_per_km: gapKm !== null ? Number(gapKm.toFixed(1)) : null,
+        split_role: mappedRole,
         avg_hr: num(l.averageHR, l.avg_hr),
         max_hr: num(l.maxHR, l.max_hr),
         elev_gain_ft: mToFt(num(l.elevationGain)),
@@ -916,6 +977,57 @@ export function normalizeGarmlinkActivityDetail(
         start_lng: normalizeCoord(l.startLongitude, 180),
       };
     });
+
+  let intervalSource: 'typed_splits' | 'pace_heuristic' = 'typed_splits';
+  let workSplits = splits.filter((sp) => sp.split_role === 'work' && sp.distance_m >= 50 && sp.duration_s > 0);
+  if (workSplits.length < 2 && splits.length >= 4) {
+    const validKm = splits.filter((sp) => sp.distance_m >= 100 && sp.pace_s_per_km != null && sp.pace_s_per_km > 0);
+    const fastCandidates = validKm.filter((sp) => sp.pace_s_per_km! <= 275);
+    if (fastCandidates.length >= 2) {
+      const sortedFast = [...fastCandidates].map((sp) => sp.pace_s_per_km!).sort((a, b) => a - b);
+      const medFast = sortedFast[Math.floor(sortedFast.length / 2)];
+      const slowCandidates = validKm.filter((sp) => sp.pace_s_per_km! >= medFast * 1.45);
+      if (slowCandidates.length >= 2) {
+        intervalSource = 'pace_heuristic';
+        for (const sp of splits) {
+          if (sp.distance_m >= 100 && sp.pace_s_per_km != null && sp.pace_s_per_km <= medFast * 1.2) {
+            sp.split_role = 'work';
+          } else {
+            sp.split_role = 'recovery';
+          }
+        }
+        workSplits = splits.filter((sp) => sp.split_role === 'work');
+      }
+    }
+  }
+
+  let intervals: ActivityIntervalsSummary | null = null;
+  if (workSplits.length >= 2) {
+    const workDistM = workSplits.reduce((acc, sp) => acc + sp.distance_m, 0);
+    const workDurS = workSplits.reduce((acc, sp) => acc + sp.duration_s, 0);
+    const restSplits = splits.filter((sp) => sp.split_role !== 'work');
+    const restDistM = restSplits.reduce((acc, sp) => acc + sp.distance_m, 0);
+    const restDurS = restSplits.reduce((acc, sp) => acc + sp.duration_s, 0);
+    const workPaceKm = workDistM > 0 && workDurS > 0 ? Number((workDurS / (workDistM / 1000)).toFixed(1)) : null;
+    const workPaceMi = workDistM > 0 && workDurS > 0 ? Number((workDurS / (workDistM / 1609.344)).toFixed(1)) : null;
+    const fastKmVals = workSplits
+      .map((sp) => sp.pace_s_per_km)
+      .filter((v): v is number => v != null && Number.isFinite(v) && v > 0);
+    const fastestKm = fastKmVals.length > 0 ? Number(Math.min(...fastKmVals).toFixed(1)) : null;
+    intervals = {
+      work_count: workSplits.length,
+      work_distance_m: Math.round(workDistM),
+      work_duration_s: Number(workDurS.toFixed(1)),
+      work_pace_s_per_km: workPaceKm,
+      work_pace_s_per_mi: workPaceMi,
+      fastest_rep_pace_s_per_km: fastestKm,
+      fastest_rep_pace_s_per_mi: fastestKm != null ? Number((fastestKm * 1.609344).toFixed(1)) : null,
+      rest_count: restSplits.length,
+      rest_distance_m: Math.round(restDistM),
+      rest_duration_s: Number(restDurS.toFixed(1)),
+      source: intervalSource,
+    };
+  }
 
   const rawZones = Array.isArray(detailsObj.hr_zones)
     ? detailsObj.hr_zones
@@ -972,6 +1084,7 @@ export function normalizeGarmlinkActivityDetail(
     power_zones: powerZones,
     weather,
     timeseries: parseTimeseriesPayload(timeseriesRaw),
+    intervals,
   };
 }
 

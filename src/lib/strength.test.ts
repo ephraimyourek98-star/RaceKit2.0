@@ -98,48 +98,100 @@ test('parseGarmlinkExerciseSets keeps only ACTIVE sets and converts gram weights
   assert.equal(bench.recent_sets, 2);
 });
 
-test('buildLlmProviderTargets splits comma-separated keys and includes optional FreeLLMAPI proxy', () => {
+test('buildLlmProviderTargets splits comma-separated keys, uses current default models, and respects overrides', () => {
   const targets = buildLlmProviderTargets({
     FREELMMAPI_BASE_URL: 'http://localhost:8787',
     FREELMMAPI_API_KEY: 'local-key',
     GROQ_API_KEY: 'g1,g2',
+    GEMINI_API_KEY: 'gem1',
     OPENROUTER_API_KEY: 'o1',
   });
   assert.equal(targets[0].provider, 'freellmapi');
   assert.equal(targets[0].url, 'http://localhost:8787/v1/chat/completions');
-  assert.ok(targets.some((t) => t.provider === 'groq' && t.apiKey === 'g1'));
+  assert.deepEqual(
+    targets.filter((t) => t.provider === 'groq' && t.apiKey === 'g1').map((t) => t.model),
+    ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']
+  );
   assert.ok(targets.some((t) => t.provider === 'groq' && t.apiKey === 'g2'));
-  assert.ok(targets.some((t) => t.provider === 'openrouter' && t.apiKey === 'o1'));
+  const gemTargets = targets.filter((t) => t.provider === 'gemini');
+  assert.deepEqual(
+    gemTargets.map((t) => t.model),
+    ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite']
+  );
+  assert.equal(
+    gemTargets[0].url,
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
+  );
+  assert.deepEqual(
+    targets.filter((t) => t.provider === 'openrouter').map((t) => t.model),
+    ['openrouter/free']
+  );
+
+  const overridden = buildLlmProviderTargets({
+    GROQ_API_KEY: 'g1',
+    GROQ_MODELS: 'custom-groq-a,custom-groq-b',
+    GEMINI_API_KEY: 'gem1',
+    GEMINI_MODELS: 'gemini-custom',
+    OPENROUTER_API_KEY: 'o1',
+    OPENROUTER_MODELS: 'or-custom',
+  });
+  assert.deepEqual(
+    overridden.filter((t) => t.provider === 'groq').map((t) => t.model),
+    ['custom-groq-a', 'custom-groq-b']
+  );
+  assert.deepEqual(
+    overridden.filter((t) => t.provider === 'gemini').map((t) => t.model),
+    ['gemini-custom']
+  );
+  assert.deepEqual(
+    overridden.filter((t) => t.provider === 'openrouter').map((t) => t.model),
+    ['or-custom']
+  );
 });
 
-test('callMultiProviderLlm fails over on 429, 5xx, and timeout without leaking keys', async () => {
-  const calls: string[] = [];
+test('callMultiProviderLlm sends Groq reasoning/max_tokens, omits Gemini 3+ temp, and fails over on 404/429/5xx/timeout', async () => {
+  const groqBodies: Array<Record<string, unknown>> = [];
+  const geminiBodies: Array<Record<string, unknown>> = [];
+
   const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const auth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
-    calls.push(`${String(url)}::${auth}`);
-    if (auth.includes('secret-groq-1')) {
+    const u = String(url);
+    const headers = (init?.headers as Record<string, string>) ?? {};
+    const auth = String(headers.Authorization ?? headers['x-goog-api-key'] ?? '');
+    const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+
+    if (u.includes('groq.com')) {
+      groqBodies.push(parsedBody);
+      // Simulate 404 model_not_found on first key, 429 on second
+      if (auth.includes('secret-groq-1')) return new Response('model_not_found', { status: 404 });
       return new Response('rate limit', { status: 429 });
     }
-    if (auth.includes('secret-groq-2')) {
-      return new Response('server error', { status: 503 });
-    }
-    if (auth.includes('secret-cerebras')) {
+    if (u.includes('cerebras.ai')) {
       const err = new Error('The operation was aborted.');
       err.name = 'AbortError';
       throw err;
     }
-    return new Response(
-      JSON.stringify({ choices: [{ message: { content: '{"focus":"Upper Body"}' } }] }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
-    );
+    if (u.includes('generativelanguage.googleapis.com')) {
+      geminiBodies.push(parsedBody);
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '{"focus":"Upper Body"}' }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('unexpected', { status: 500 });
   }) as typeof fetch;
 
   const result = await callMultiProviderLlm(
-    [{ role: 'user', content: 'hi' }],
+    [
+      { role: 'system', content: 'Return JSON.' },
+      { role: 'user', content: 'hi' },
+    ],
     {
       env: {
         GROQ_API_KEY: 'secret-groq-1,secret-groq-2',
         CEREBRAS_API_KEY: 'secret-cerebras',
+        GEMINI_API_KEY: 'secret-gemini',
         OPENROUTER_API_KEY: 'secret-openrouter',
       },
       fetchImpl: mockFetch,
@@ -148,11 +200,20 @@ test('callMultiProviderLlm fails over on 429, 5xx, and timeout without leaking k
     }
   );
 
-  assert.equal(result.provider, 'openrouter');
+  assert.equal(result.provider, 'gemini');
+  assert.equal(result.model, 'gemini-3.5-flash-lite');
   assert.equal(result.text, '{"focus":"Upper Body"}');
-  assert.ok(calls.length >= 4);
+  assert.ok(groqBodies.length >= 2);
+  assert.ok(Number(groqBodies[0].max_tokens) >= 2048);
+  assert.equal(groqBodies[0].reasoning_effort, 'low');
 
-  const allFailFetch = (async () => new Response('fail', { status: 500 })) as typeof fetch;
+  const gemCfg = (geminiBodies[0].generationConfig ?? {}) as Record<string, unknown>;
+  assert.equal('temperature' in gemCfg, false);
+  assert.equal('topP' in gemCfg, false);
+  assert.equal('topK' in gemCfg, false);
+  assert.equal(gemCfg.responseMimeType, 'application/json');
+
+  const allFailFetch = (async () => new Response('fail', { status: 404 })) as typeof fetch;
   await assert.rejects(
     () =>
       callMultiProviderLlm([{ role: 'user', content: 'hi' }], {
@@ -161,6 +222,7 @@ test('callMultiProviderLlm fails over on 429, 5xx, and timeout without leaking k
       }),
     (err: Error) => {
       assert.ok(!err.message.includes('top-secret-key-xyz'));
+      assert.ok(err.message.includes('MODEL_NOT_FOUND_404'));
       return true;
     }
   );

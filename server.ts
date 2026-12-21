@@ -328,14 +328,20 @@ export interface LlmTarget {
   url: string;
   apiKey: string;
   model: string;
+  protocol?: 'openai' | 'gemini_native';
 }
 
-function splitProviderKeys(raw: string | undefined): string[] {
+function splitCsv(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
     .split(',')
     .map((k) => k.trim())
     .filter((k) => k.length > 0 && !/^MY_[A-Z0-9_]+$/.test(k));
+}
+
+function resolveModels(envVal: string | undefined, defaults: string[]): string[] {
+  const override = splitCsv(envVal);
+  return override.length > 0 ? override : defaults;
 }
 
 export function buildLlmProviderTargets(
@@ -356,53 +362,77 @@ export function buildLlmProviderTargets(
       url: localUrl,
       apiKey: env.FREELMMAPI_API_KEY?.trim() || 'local',
       model: env.FREELMMAPI_MODEL?.trim() || 'auto',
+      protocol: 'openai',
     });
   }
 
-  const defs: Array<{ provider: string; envKey: string; url: string; models: string[] }> = [
+  const defs: Array<{
+    provider: string;
+    envKey: string;
+    url: (model: string) => string;
+    models: string[];
+    protocol: 'openai' | 'gemini_native';
+  }> = [
     {
       provider: 'groq',
       envKey: 'GROQ_API_KEY',
-      url: 'https://api.groq.com/openai/v1/chat/completions',
-      models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+      url: () => 'https://api.groq.com/openai/v1/chat/completions',
+      models: resolveModels(env.GROQ_MODELS, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']),
+      protocol: 'openai',
     },
     {
       provider: 'cerebras',
       envKey: 'CEREBRAS_API_KEY',
-      url: 'https://api.cerebras.ai/v1/chat/completions',
+      url: () => 'https://api.cerebras.ai/v1/chat/completions',
       models: ['llama-3.3-70b', 'llama3.1-8b'],
+      protocol: 'openai',
     },
     {
       provider: 'gemini',
       envKey: 'GEMINI_API_KEY',
-      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      models: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+      url: (model) =>
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      models: resolveModels(env.GEMINI_MODELS, [
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-flash',
+        'gemini-2.5-flash-lite',
+      ]),
+      protocol: 'gemini_native',
     },
     {
       provider: 'openrouter',
       envKey: 'OPENROUTER_API_KEY',
-      url: 'https://openrouter.ai/api/v1/chat/completions',
-      models: ['meta-llama/llama-3.3-70b-instruct:free', 'google/gemma-3-27b-it:free'],
+      url: () => 'https://openrouter.ai/api/v1/chat/completions',
+      models: resolveModels(env.OPENROUTER_MODELS, ['openrouter/free']),
+      protocol: 'openai',
     },
     {
       provider: 'mistral',
       envKey: 'MISTRAL_API_KEY',
-      url: 'https://api.mistral.ai/v1/chat/completions',
+      url: () => 'https://api.mistral.ai/v1/chat/completions',
       models: ['mistral-small-latest'],
+      protocol: 'openai',
     },
     {
       provider: 'sambanova',
       envKey: 'SAMBANOVA_API_KEY',
-      url: 'https://api.sambanova.ai/v1/chat/completions',
+      url: () => 'https://api.sambanova.ai/v1/chat/completions',
       models: ['Meta-Llama-3.3-70B-Instruct'],
+      protocol: 'openai',
     },
   ];
 
   for (const def of defs) {
-    const keys = splitProviderKeys(env[def.envKey]);
+    const keys = splitCsv(env[def.envKey]);
     for (const apiKey of keys) {
       for (const model of def.models) {
-        targets.push({ provider: def.provider, url: def.url, apiKey, model });
+        targets.push({
+          provider: def.provider,
+          url: def.url(model),
+          apiKey,
+          model,
+          protocol: def.protocol,
+        });
       }
     }
   }
@@ -411,8 +441,8 @@ export function buildLlmProviderTargets(
 }
 
 /**
- * Multi-provider OpenAI-compatible LLM failover router.
- * Fails over to the next key/provider on HTTP 429, 5xx, timeout, or invalid response.
+ * Multi-provider LLM failover router (OpenAI-compatible + native Gemini generateContent).
+ * Fails over to the next key/model/provider on HTTP 404 (model_not_found), 429, 5xx, timeout, or empty response.
  * Never logs or includes raw API keys in errors.
  */
 export async function callMultiProviderLlm(
@@ -421,6 +451,7 @@ export async function callMultiProviderLlm(
     timeoutMs?: number;
     jsonMode?: boolean;
     temperature?: number;
+    maxTokens?: number;
     env?: Record<string, string | undefined>;
     fetchImpl?: typeof fetch;
   } = {}
@@ -429,6 +460,7 @@ export async function callMultiProviderLlm(
     timeoutMs = 10_000,
     jsonMode = false,
     temperature = 0.3,
+    maxTokens = 2048,
     env = process.env,
     fetchImpl = fetch,
   } = options;
@@ -443,21 +475,63 @@ export async function callMultiProviderLlm(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const bodyPayload: Record<string, unknown> = {
-        model: target.model,
-        messages,
-        temperature,
-      };
-      if (jsonMode) {
-        bodyPayload.response_format = { type: 'json_object' };
-      }
+      let headers: Record<string, string>;
+      let bodyPayload: Record<string, unknown>;
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${target.apiKey}`,
-      };
-      if (target.provider === 'openrouter') {
-        headers['X-Title'] = 'RaceKit';
+      if (target.protocol === 'gemini_native') {
+        headers = {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': target.apiKey,
+        };
+        const sysParts = messages
+          .filter((m) => m.role === 'system')
+          .map((m) => ({ text: m.content }));
+        const contents = messages
+          .filter((m) => m.role !== 'system')
+          .map((m) => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: m.content }],
+          }));
+
+        const isGemini3Plus = /^gemini-3/i.test(target.model);
+        const generationConfig: Record<string, unknown> = {
+          maxOutputTokens: Math.max(2048, maxTokens),
+        };
+        if (jsonMode) {
+          generationConfig.responseMimeType = 'application/json';
+        }
+        // Omit deprecated temperature/topP/topK fields on Gemini 3+ requests
+        if (!isGemini3Plus) {
+          generationConfig.temperature = temperature;
+        }
+
+        bodyPayload = {
+          contents,
+          generationConfig,
+        };
+        if (sysParts.length > 0) {
+          bodyPayload.systemInstruction = { parts: sysParts };
+        }
+      } else {
+        headers = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${target.apiKey}`,
+        };
+        if (target.provider === 'openrouter') {
+          headers['X-Title'] = 'RaceKit';
+        }
+        bodyPayload = {
+          model: target.model,
+          messages,
+          temperature,
+        };
+        if (target.provider === 'groq') {
+          bodyPayload.max_tokens = Math.max(2048, maxTokens);
+          bodyPayload.reasoning_effort = 'low';
+        }
+        if (jsonMode) {
+          bodyPayload.response_format = { type: 'json_object' };
+        }
       }
 
       const res = await fetchImpl(target.url, {
@@ -468,15 +542,29 @@ export async function callMultiProviderLlm(
       });
 
       if (!res.ok) {
-        failures.push(`${target.provider}:${target.model}=HTTP_${res.status}`);
-        console.warn(`[LLM Router] ${target.provider}/${target.model} HTTP ${res.status} — failing over`);
+        const tag = res.status === 404 ? 'MODEL_NOT_FOUND_404' : `HTTP_${res.status}`;
+        failures.push(`${target.provider}:${target.model}=${tag}`);
+        console.warn(`[LLM Router] ${target.provider}/${target.model} ${tag} — failing over`);
         continue;
       }
 
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-      };
-      const text = data?.choices?.[0]?.message?.content?.trim() ?? '';
+      let text = '';
+      if (target.protocol === 'gemini_native') {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        text =
+          data?.candidates?.[0]?.content?.parts
+            ?.map((p) => p?.text ?? '')
+            .join('')
+            .trim() ?? '';
+      } else {
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string | null } }>;
+        };
+        text = data?.choices?.[0]?.message?.content?.trim() ?? '';
+      }
+
       if (!text) {
         failures.push(`${target.provider}:${target.model}=EMPTY`);
         console.warn(`[LLM Router] ${target.provider}/${target.model} returned empty content — failing over`);

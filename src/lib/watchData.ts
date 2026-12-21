@@ -251,6 +251,32 @@ export function compute4WeekRunningVolume(
 }
 
 /**
+ * Longest running activity distance in meters over the trailing 90 days.
+ * Returns null if no valid running activity exists in the 90-day window.
+ */
+export function computeLongestRecentRunM(
+  activities: WatchActivity[],
+  nowMs: number = Date.now()
+): number | null {
+  const ninetyDaysMs = 90 * 86_400_000;
+  const futureSkewMs = 86_400_000;
+  let longestM = 0;
+
+  for (const act of activities) {
+    if (!isRunningActivityType(act.activity_type)) continue;
+    if (!Number.isFinite(act.distance_m) || act.distance_m <= 0) continue;
+    const actMs = Date.parse(act.date);
+    if (!Number.isFinite(actMs)) continue;
+    const ageMs = nowMs - actMs;
+    if (ageMs >= -futureSkewMs && ageMs <= ninetyDaysMs) {
+      if (act.distance_m > longestM) longestM = act.distance_m;
+    }
+  }
+
+  return longestM > 0 ? Math.round(longestM) : null;
+}
+
+/**
  * Extract structured JSON from an MCP tool call result block (supports both text JSON and structuredContent).
  */
 export function unwrapMcpToolResult(result: unknown): unknown {

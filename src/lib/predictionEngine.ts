@@ -7,6 +7,7 @@ import type {
   WatchActivity,
 } from './types';
 import type { Vo2MaxReading } from './watchData';
+import { computeLongestRecentRunM } from './watchData';
 
 export const STANDARD_DISTANCES: Record<string, number> = {
   '400m': 400,
@@ -63,6 +64,7 @@ export interface GarmlinkPredictorInput {
   vo2maxPrecise?: number | null;
   vo2maxHistory?: Vo2MaxReading[];
   volume4w?: VolumeProfile | null;
+  longestRecentRunM?: number | null;
   garminPredictions?: GarminRacePredictionsRef | null;
   recencyHalflifeDays?: number;
   nowMs?: number;
@@ -79,8 +81,13 @@ export interface PredictorSummary {
   vo2max_precise: number | null;
   avg_weekly_miles_4w: number | null;
   longest_run_miles_4w: number | null;
+  longest_recent_run_m: number | null;
   anchors: AnchorEffort[];
   garmin_predictions: GarminRacePredictionsRef | null;
+}
+
+export interface PredictorRacePrediction extends RacePrediction {
+  isTheoretical: boolean;
 }
 
 /** Parse any standard label or numeric distance string (m, km/k, mi/miles) into meters. */
@@ -217,6 +224,28 @@ function applyParetoEnvelope(efforts: AnchorEffort[]): AnchorEffort[] {
   return kept;
 }
 
+/**
+ * Dampened net-aerobic VO2max scaling ratio (subtracts resting VO2 of 3.5 mL/kg/min).
+ * Applies only when both values > 10; otherwise returns 1.
+ */
+export function computeVo2ScaleFactor(
+  vo2AtAnchor: number | null | undefined,
+  currentVo2Max: number | null | undefined
+): number {
+  if (
+    vo2AtAnchor == null ||
+    currentVo2Max == null ||
+    !Number.isFinite(vo2AtAnchor) ||
+    !Number.isFinite(currentVo2Max) ||
+    vo2AtAnchor <= 10 ||
+    currentVo2Max <= 10
+  ) {
+    return 1;
+  }
+  const scale = Math.pow((vo2AtAnchor - 3.5) / (currentVo2Max - 3.5), 0.65);
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
 function normalizeTimeWithVo2(
   rawTimeS: number,
   anchorDate: string,
@@ -224,18 +253,10 @@ function normalizeTimeWithVo2(
   vo2maxHistory: Vo2MaxReading[]
 ): { vo2AtAnchor: number | null; adjustedTimeS: number } {
   const vo2AtAnchor = lookupVo2MaxOnOrBefore(vo2maxHistory, anchorDate);
-  if (
-    vo2AtAnchor !== null &&
-    currentVo2Max !== null &&
-    Number.isFinite(vo2AtAnchor) &&
-    Number.isFinite(currentVo2Max) &&
-    vo2AtAnchor > 0 &&
-    currentVo2Max > 0
-  ) {
-    const scaled = rawTimeS * (vo2AtAnchor / currentVo2Max);
-    if (Number.isFinite(scaled) && scaled > 0) {
-      return { vo2AtAnchor, adjustedTimeS: scaled };
-    }
+  const scale = computeVo2ScaleFactor(vo2AtAnchor, currentVo2Max);
+  const scaled = rawTimeS * scale;
+  if (Number.isFinite(scaled) && scaled > 0) {
+    return { vo2AtAnchor, adjustedTimeS: scaled };
   }
   return { vo2AtAnchor, adjustedTimeS: rawTimeS };
 }
@@ -436,6 +457,7 @@ export class PredictionEngine {
   vo2maxPrecise: number | null;
   recencyHalflifeDays: number;
   volume: VolumeProfile | null;
+  longestRecentRunM: number | null;
   nowMs: number;
 
   coeffA: number | null = null;
@@ -453,12 +475,19 @@ export class PredictionEngine {
       vo2maxDisplay?: number | null;
       vo2maxPrecise?: number | null;
       vo2maxHistory?: Vo2MaxReading[];
+      longestRecentRunM?: number | null;
       garminPredictions?: GarminRacePredictionsRef | null;
       nowMs?: number;
     }
   ) {
     this.nowMs = options?.nowMs ?? Date.now();
     this.garminPredictions = options?.garminPredictions ?? null;
+    this.longestRecentRunM =
+      options?.longestRecentRunM != null &&
+      Number.isFinite(options.longestRecentRunM) &&
+      options.longestRecentRunM > 0
+        ? options.longestRecentRunM
+        : null;
     this.vo2max =
       vo2max != null && Number.isFinite(vo2max) && vo2max > 0 ? vo2max : null;
     this.vo2maxPrecise =
@@ -520,6 +549,11 @@ export class PredictionEngine {
       nowMs,
     });
 
+    const longestRecentRunM =
+      input.longestRecentRunM !== undefined
+        ? input.longestRecentRunM
+        : computeLongestRecentRunM(input.activities, nowMs);
+
     return new PredictionEngine(
       anchors,
       currentVo2,
@@ -529,6 +563,7 @@ export class PredictionEngine {
         vo2maxDisplay: input.vo2maxDisplay ?? null,
         vo2maxPrecise: input.vo2maxPrecise ?? null,
         vo2maxHistory: input.vo2maxHistory ?? [],
+        longestRecentRunM,
         garminPredictions: input.garminPredictions ?? null,
         nowMs,
       }
@@ -624,7 +659,18 @@ export class PredictionEngine {
     }
   }
 
-  private emptyPrediction(distanceM: number, label: string): RacePrediction {
+  private isDistanceTheoretical(distanceM: number): boolean {
+    if (this.longestRecentRunM !== null && this.longestRecentRunM > 0) {
+      return distanceM > this.longestRecentRunM * 2;
+    }
+    const weeklyMi = this.volume?.avg_weekly_miles;
+    if (weeklyMi != null && Number.isFinite(weeklyMi) && weeklyMi < 20 && distanceM > 10_000) {
+      return true;
+    }
+    return false;
+  }
+
+  private emptyPrediction(distanceM: number, label: string): PredictorRacePrediction {
     return {
       distance_m: distanceM,
       distance_label: label,
@@ -644,10 +690,11 @@ export class PredictionEngine {
       models: {},
       adjustments: {},
       adjustment_pct: 0,
+      isTheoretical: false,
     };
   }
 
-  predictBase(distanceM: number, label = ''): RacePrediction {
+  predictBase(distanceM: number, label = ''): PredictorRacePrediction {
     const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 5000;
     let resolvedLabel = label;
     if (!resolvedLabel) {
@@ -670,6 +717,7 @@ export class PredictionEngine {
     const margin = this.singleAnchorFallback ? 0.025 : 0.015;
     const fastS = timeS * (1 - margin);
     const slowS = timeS * (1 + margin);
+    const isTheoretical = this.isDistanceTheoretical(d);
 
     return {
       distance_m: d,
@@ -685,8 +733,10 @@ export class PredictionEngine {
       theoretical_time_s: Number(timeS.toFixed(2)),
       theoretical_time_fmt: formatTime(timeS),
       volume_penalty_pct: 0,
-      readiness_status: 'READY',
-      readiness_note: 'Log-log power law prediction.',
+      readiness_status: isTheoretical ? 'VOLUME STRETCH' : 'READY',
+      readiness_note: isTheoretical
+        ? 'Theoretical ceiling — exceeds 2x longest recent run.'
+        : 'Log-log power law prediction.',
       models: {
         power_law: {
           time_s: Number(timeS.toFixed(2)),
@@ -696,15 +746,16 @@ export class PredictionEngine {
       },
       adjustments: {},
       adjustment_pct: 0,
+      isTheoretical,
     };
   }
 
-  predict(distanceLabel: string): RacePrediction {
+  predict(distanceLabel: string): PredictorRacePrediction {
     const distM = parseDistanceMeters(distanceLabel);
     return this.predictBase(distM, distanceLabel);
   }
 
-  predictAll(): RacePrediction[] {
+  predictAll(): PredictorRacePrediction[] {
     return PRIMARY_DISTANCES.map((d) => this.predictBase(STANDARD_DISTANCES[d], d));
   }
 
@@ -720,6 +771,7 @@ export class PredictionEngine {
       vo2max_precise: this.vo2maxPrecise,
       avg_weekly_miles_4w: this.volume?.avg_weekly_miles ?? null,
       longest_run_miles_4w: this.volume?.longest_run_miles ?? null,
+      longest_recent_run_m: this.longestRecentRunM,
       anchors: this.efforts,
       garmin_predictions: this.garminPredictions,
     };

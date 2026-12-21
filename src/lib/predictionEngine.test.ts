@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PredictionEngine,
+  computeVo2ScaleFactor,
   extractAnchorEfforts,
   formatTime,
 } from './predictionEngine';
@@ -90,7 +91,14 @@ test('Skips null newest training_status row to read vo2MaxValue 55 (54.6) and bu
   assert.equal(hist[1].date, '2026-11-18');
 });
 
-test('VO2max fitness scaling turns Nov 19 Mile (318.88s @ 52) & Nov 21 5K (1144.75s @ 52) into faster 54.6 predictions with monotonic paces', () => {
+test('Dampened VO2max scaling on Nov 19 Mile (318.88s @ 51.7) & Nov 21 5K (1144.75s @ 51.7) -> 54.6 and isTheoretical flags', () => {
+  assert.equal(computeVo2ScaleFactor(9, 54.6), 1);
+  assert.equal(computeVo2ScaleFactor(51.7, 10), 1);
+  assert.equal(computeVo2ScaleFactor(null, 54.6), 1);
+
+  const expectedScale = Math.pow((51.7 - 3.5) / (54.6 - 3.5), 0.65);
+  assert.ok(Math.abs(computeVo2ScaleFactor(51.7, 54.6) - expectedScale) < 1e-6);
+
   const prs = normalizeGarmlinkPrs({
     snapshots: [
       {
@@ -117,17 +125,26 @@ test('VO2max fitness scaling turns Nov 19 Mile (318.88s @ 52) & Nov 21 5K (1144.
 
   const vo2maxHistory = [
     { value: 55, precise: 54.6, date: '2026-12-19', source: 'training_status' as const },
-    { value: 52, precise: 52.0, date: '2026-11-18', source: 'training_status' as const },
+    { value: 52, precise: 51.7, date: '2026-11-18', source: 'training_status' as const },
   ];
 
   const engine = PredictionEngine.fromGarmlink({
-    activities: [],
+    activities: [
+      makeActivity({
+        id: 'long-5mi',
+        name: 'Easy 5 mile run',
+        date: '2026-12-15',
+        distance_m: 8076,
+        duration_s: 2450,
+        avg_hr: 142,
+      }),
+    ],
     personalRecords: prs,
     vo2max: 54.6,
     vo2maxDisplay: 55,
     vo2maxPrecise: 54.6,
     vo2maxHistory,
-    volume4w: { avg_weekly_miles: 28, longest_run_miles: 9.5 },
+    volume4w: { avg_weekly_miles: 12, longest_run_miles: 5.02 },
     nowMs: FIXED_NOW,
   });
 
@@ -135,18 +152,29 @@ test('VO2max fitness scaling turns Nov 19 Mile (318.88s @ 52) & Nov 21 5K (1144.
   assert.equal(summary.hasData, true);
   assert.equal(summary.vo2max_display, 55);
   assert.equal(summary.vo2max_precise, 54.6);
+  assert.equal(summary.longest_recent_run_m, 8076);
   assert.equal(summary.anchors.length, 2);
-  assert.equal(summary.anchors[0].vo2_at_anchor, 52);
+  assert.equal(summary.anchors[0].vo2_at_anchor, 51.7);
   assert.ok(Math.abs(summary.anchors[0].raw_time_s - 318.88) < 0.01);
-  assert.ok(Math.abs(summary.anchors[0].adjusted_time_s - 318.88 * (52 / 54.6)) < 0.05);
+  assert.ok(Math.abs(summary.anchors[0].adjusted_time_s - 318.88 * expectedScale) < 0.05);
 
   const all = engine.predictAll();
   const byLabel = new Map(all.map((p) => [p.distance_label, p]));
   const pMile = byLabel.get('Mile')!;
   const p5k = byLabel.get('5K')!;
 
-  assert.ok(pMile.time_s < 315, `Mile should be < 5:15 (315s), got ${pMile.time_fmt} (${pMile.time_s}s)`);
-  assert.ok(p5k.time_s < 1125, `5K should be < 18:45 (1125s), got ${p5k.time_fmt} (${p5k.time_s}s)`);
+  // Mile ~5:05–5:12 (305–312s), 5K ~18:15–18:40 (1095–1120s)
+  assert.ok(pMile.time_s >= 305 && pMile.time_s <= 312, `Mile was ${pMile.time_fmt} (${pMile.time_s}s)`);
+  assert.ok(p5k.time_s >= 1095 && p5k.time_s <= 1120, `5K was ${p5k.time_fmt} (${p5k.time_s}s)`);
+
+  // With longestRecentRunM = 8076 (5 mi): 800m–10K trained (false), Half & Marathon theoretical (true)
+  assert.equal(byLabel.get('800m')!.isTheoretical, false);
+  assert.equal(byLabel.get('Mile')!.isTheoretical, false);
+  assert.equal(byLabel.get('3200m')!.isTheoretical, false);
+  assert.equal(byLabel.get('5K')!.isTheoretical, false);
+  assert.equal(byLabel.get('10K')!.isTheoretical, false);
+  assert.equal(byLabel.get('Half Marathon')!.isTheoretical, true);
+  assert.equal(byLabel.get('Marathon')!.isTheoretical, true);
 
   for (let i = 1; i < all.length; i++) {
     assert.ok(

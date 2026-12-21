@@ -7,6 +7,7 @@ import {
   degreesToCompass,
   describeWmoWeather,
   normalizeGarmlinkActivities,
+  normalizeGarmlinkActivityDetail,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
   parseWatchActivityFile,
@@ -166,4 +167,73 @@ test('weather helpers map WMO codes and compass headings accurately', () => {
   assert.equal(degreesToCompass(0), 'N');
   assert.equal(degreesToCompass(292), 'WNW');
   assert.equal(degreesToCompass(null), 'Var');
+});
+
+test('normalizeGarmlinkActivityDetail extracts nested activity.summary fields in US units', () => {
+  const detail = normalizeGarmlinkActivityDetail(
+    {
+      activity: {
+        summary: {
+          aerobicTrainingEffect: 3.6,
+          anaerobicTrainingEffect: 1.4,
+          trainingEffectLabel: 'TEMPO',
+          activityTrainingLoad: 128,
+          differenceBodyBattery: -11,
+          vO2MaxValue: 55,
+          moderateIntensityMinutes: 4,
+          vigorousIntensityMinutes: 36,
+          averageSpeed: 4.16,
+          avgGradeAdjustedSpeed: 4.24,
+          maxSpeed: 5.1,
+          movingDuration: 1930,
+          duration: 1939,
+          elapsedDuration: 1955,
+          fastestSplit_1000: 215,
+          fastestSplit_1609: 358,
+          fastestSplit_5000: 1185,
+          averageRunningCadenceInStepsPerMinute: 178,
+          maxRunningCadenceInStepsPerMinute: 192,
+          avgStrideLength: 139.5,
+          avgGroundContactTime: 228,
+          avgVerticalOscillation: 8.6,
+          avgVerticalRatio: 6.2,
+          avgPower: 312,
+          normPower: 320,
+          maxPower: 410,
+          powerTimeInZone_1: 120,
+          powerTimeInZone_2: 450,
+          elevationGain: 45,
+          elevationLoss: 42,
+          minElevation: 12,
+          maxElevation: 38,
+          calories: 560,
+          bmrCalories: 48,
+          waterEstimated: 420,
+          steps: 5740,
+        },
+        gear: [{ name: 'Nike Streakfly' }],
+      },
+      details: {
+        splits: { lapDTOs: [] },
+        hr_zones: [{ zoneNumber: 4, zoneLowBoundary: 165, secsInZone: 900 }],
+        weather: { temp: 48, apparentTemp: 45, relativeHumidity: 62, dewPoint: 36, windSpeed: 7, windDirectionCompassPoint: 'NW', weatherTypeDTO: { desc: 'Partly Cloudy' } },
+      },
+    },
+    { position_lat: [], position_long: [] },
+    '12345'
+  );
+
+  assert.equal(detail.summary.aerobic_te, 3.6);
+  assert.equal(detail.summary.activity_training_load, 128);
+  assert.equal(detail.summary.diff_body_battery, -11);
+  assert.equal(detail.summary.gap_speed_mps, 4.24);
+  assert.equal(detail.summary.ground_contact_time_ms, 228);
+  assert.equal(detail.summary.fastest_1609_s, 358);
+  assert.equal(detail.summary.elev_loss_ft, Math.round(42 * 3.28084));
+  assert.equal(detail.summary.water_estimated_ml, 420);
+  assert.equal(detail.summary.steps, 5740);
+  assert.equal(detail.summary.stride_length_m, 1.4);
+  assert.equal(detail.summary.gear_name, 'Nike Streakfly');
+  assert.equal(detail.hr_zones[0].low_bpm, 165);
+  assert.equal(detail.weather?.temp_f, 48);
 });

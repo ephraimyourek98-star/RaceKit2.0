@@ -555,7 +555,7 @@ export function ActivityRouteMap({
         const key = `${zoom}/${tx}/${ty}`;
         tiles.push({
           key,
-          url: `https://basemaps.cartocdn.com/dark_all/${zoom}/${tx}/${ty}@2x.png`,
+          url: `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`,
           left: tx * 256 - leftWorld,
           top: ty * 256 - topWorld,
         });
@@ -589,20 +589,29 @@ export function ActivityRouteMap({
         }}
       />
 
-      {mapData.tiles.map(
-        (t) =>
-          !tileErrors[t.key] && (
-            <img
-              key={t.key}
-              src={t.url}
-              alt=""
-              draggable={false}
-              onError={() => setTileErrors((prev) => ({ ...prev, [t.key]: true }))}
-              className="pointer-events-none absolute select-none"
-              style={{ width: 256, height: 256, left: t.left, top: t.top }}
-            />
-          )
-      )}
+      {/* Keyless dark-filtered OpenStreetMap tiles (filter applies ONLY to tiles, never route SVG) */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          filter: 'invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) grayscale(35%)',
+        }}
+      >
+        {mapData.tiles.map(
+          (t) =>
+            !tileErrors[t.key] && (
+              <img
+                key={t.key}
+                src={t.url}
+                alt=""
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => setTileErrors((prev) => ({ ...prev, [t.key]: true }))}
+                className="pointer-events-none absolute select-none"
+                style={{ width: 256, height: 256, left: t.left, top: t.top }}
+              />
+            )
+        )}
+      </div>
 
       <svg
         width={width}
@@ -645,6 +654,10 @@ export function ActivityRouteMap({
         <circle cx={mapData.start.x} cy={mapData.start.y} r={5} fill="#4cc38a" stroke="#0f0f10" strokeWidth={1.5} />
         <circle cx={mapData.end.x} cy={mapData.end.y} r={5} fill="#ededed" stroke="#FF5A36" strokeWidth={2} />
       </svg>
+
+      <div className="pointer-events-none absolute right-2 bottom-1.5 rounded bg-[#0f0f10]/75 px-1.5 py-0.5 text-[10px] text-[#85858b]">
+        © OpenStreetMap
+      </div>
     </div>
   );
 }

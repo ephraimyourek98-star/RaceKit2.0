@@ -583,6 +583,15 @@ export function normalizeGarmlinkActivityDetail(
       : root.summaryDTO && typeof root.summaryDTO === 'object' && !Array.isArray(root.summaryDTO)
         ? (root.summaryDTO as Record<string, unknown>)
         : {};
+  const s = (
+    actObj.summary && typeof actObj.summary === 'object' && !Array.isArray(actObj.summary)
+      ? actObj.summary
+      : root.summary && typeof root.summary === 'object' && !Array.isArray(root.summary)
+        ? root.summary
+        : Object.keys(summaryDTO).length > 0
+          ? summaryDTO
+          : actObj
+  ) as Record<string, unknown>;
   const detailsObj =
     root.details && typeof root.details === 'object' && !Array.isArray(root.details)
       ? (root.details as Record<string, unknown>)
@@ -613,7 +622,7 @@ export function normalizeGarmlinkActivityDetail(
   const gear0 = gearArr[0] && typeof gearArr[0] === 'object' ? (gearArr[0] as Record<string, unknown>) : null;
   const gearName = gear0 ? String(gear0.name ?? gear0.model ?? gear0.customMakeModel ?? '').trim() || null : null;
 
-  const strideRaw = num(summaryDTO.avgStrideLength, actObj.avgStrideLength, actObj.stride_length_m);
+  const strideRaw = num(s.avgStrideLength, summaryDTO.avgStrideLength, actObj.avgStrideLength, actObj.stride_length_m);
   const strideM =
     strideRaw !== null
       ? strideRaw > 10
@@ -621,7 +630,7 @@ export function normalizeGarmlinkActivityDetail(
         : Number(strideRaw.toFixed(2))
       : null;
 
-  const vOscRaw = num(summaryDTO.avgVerticalOscillation, actObj.avgVerticalOscillation);
+  const vOscRaw = num(s.avgVerticalOscillation, summaryDTO.avgVerticalOscillation, actObj.avgVerticalOscillation);
   const vOscCm =
     vOscRaw !== null
       ? vOscRaw > 25
@@ -631,57 +640,59 @@ export function normalizeGarmlinkActivityDetail(
 
   const powerZones: ActivityPowerZone[] = [];
   for (let z = 1; z <= 5; z++) {
-    const secs = num(summaryDTO[`powerTimeInZone_${z}`], actObj[`powerTimeInZone_${z}`]);
+    const secs = num(s[`powerTimeInZone_${z}`], summaryDTO[`powerTimeInZone_${z}`], actObj[`powerTimeInZone_${z}`]);
     if (secs !== null && secs >= 0) {
       powerZones.push({ zone_number: z, secs_in_zone: Math.round(secs) });
     }
   }
 
   const summary: ActivityDetailSummary = {
-    aerobic_te: num(summaryDTO.aerobicTrainingEffect, actObj.aerobicTrainingEffect, brief.aerobic_te),
-    anaerobic_te: num(summaryDTO.anaerobicTrainingEffect, actObj.anaerobicTrainingEffect, brief.anaerobic_te),
+    aerobic_te: num(s.aerobicTrainingEffect, summaryDTO.aerobicTrainingEffect, actObj.aerobicTrainingEffect, brief.aerobic_te),
+    anaerobic_te: num(s.anaerobicTrainingEffect, summaryDTO.anaerobicTrainingEffect, actObj.anaerobicTrainingEffect, brief.anaerobic_te),
     te_label:
-      typeof (summaryDTO.trainingEffectLabel ?? actObj.trainingEffectLabel) === 'string'
-        ? String(summaryDTO.trainingEffectLabel ?? actObj.trainingEffectLabel).trim() || null
+      typeof (s.trainingEffectLabel ?? summaryDTO.trainingEffectLabel ?? actObj.trainingEffectLabel) === 'string'
+        ? String(s.trainingEffectLabel ?? summaryDTO.trainingEffectLabel ?? actObj.trainingEffectLabel).trim() || null
         : null,
-    activity_training_load: num(summaryDTO.activityTrainingLoad, actObj.activityTrainingLoad, brief.training_load),
-    diff_body_battery: num(summaryDTO.differenceBodyBattery, actObj.differenceBodyBattery),
-    vo2max: num(summaryDTO.vO2MaxValue, actObj.vO2MaxValue, brief.vo2max),
-    moderate_intensity_min: num(summaryDTO.moderateIntensityMinutes, actObj.moderateIntensityMinutes),
-    vigorous_intensity_min: num(summaryDTO.vigorousIntensityMinutes, actObj.vigorousIntensityMinutes),
-    avg_speed_mps: num(summaryDTO.averageSpeed, actObj.averageSpeed),
-    gap_speed_mps: num(summaryDTO.avgGradeAdjustedSpeed, actObj.avgGradeAdjustedSpeed),
-    max_speed_mps: num(summaryDTO.maxSpeed, actObj.maxSpeed),
-    duration_s: num(summaryDTO.duration, actObj.duration, brief.duration_s),
-    moving_duration_s: num(summaryDTO.movingDuration, actObj.movingDuration),
-    elapsed_duration_s: num(summaryDTO.elapsedDuration, actObj.elapsedDuration),
-    fastest_1000_s: num(summaryDTO.fastestSplit_1000, actObj.fastestSplit_1000),
-    fastest_1609_s: num(summaryDTO.fastestSplit_1609, actObj.fastestSplit_1609),
-    fastest_5000_s: num(summaryDTO.fastestSplit_5000, actObj.fastestSplit_5000),
-    avg_power_w: num(summaryDTO.avgPower, actObj.avgPower, brief.avg_power_w),
-    norm_power_w: num(summaryDTO.normPower, actObj.normPower),
-    max_power_w: num(summaryDTO.maxPower, actObj.maxPower),
+    activity_training_load: num(s.activityTrainingLoad, summaryDTO.activityTrainingLoad, actObj.activityTrainingLoad, brief.training_load),
+    diff_body_battery: num(s.differenceBodyBattery, summaryDTO.differenceBodyBattery, actObj.differenceBodyBattery),
+    vo2max: num(s.vO2MaxValue, summaryDTO.vO2MaxValue, actObj.vO2MaxValue, brief.vo2max),
+    moderate_intensity_min: num(s.moderateIntensityMinutes, summaryDTO.moderateIntensityMinutes, actObj.moderateIntensityMinutes),
+    vigorous_intensity_min: num(s.vigorousIntensityMinutes, summaryDTO.vigorousIntensityMinutes, actObj.vigorousIntensityMinutes),
+    avg_speed_mps: num(s.averageSpeed, summaryDTO.averageSpeed, actObj.averageSpeed),
+    gap_speed_mps: num(s.avgGradeAdjustedSpeed, summaryDTO.avgGradeAdjustedSpeed, actObj.avgGradeAdjustedSpeed),
+    max_speed_mps: num(s.maxSpeed, summaryDTO.maxSpeed, actObj.maxSpeed),
+    duration_s: num(s.duration, summaryDTO.duration, actObj.duration, brief.duration_s),
+    moving_duration_s: num(s.movingDuration, summaryDTO.movingDuration, actObj.movingDuration),
+    elapsed_duration_s: num(s.elapsedDuration, summaryDTO.elapsedDuration, actObj.elapsedDuration),
+    fastest_1000_s: num(s.fastestSplit_1000, summaryDTO.fastestSplit_1000, actObj.fastestSplit_1000),
+    fastest_1609_s: num(s.fastestSplit_1609, summaryDTO.fastestSplit_1609, actObj.fastestSplit_1609),
+    fastest_5000_s: num(s.fastestSplit_5000, summaryDTO.fastestSplit_5000, actObj.fastestSplit_5000),
+    avg_power_w: num(s.avgPower, summaryDTO.avgPower, actObj.avgPower, brief.avg_power_w),
+    norm_power_w: num(s.normPower, summaryDTO.normPower, actObj.normPower),
+    max_power_w: num(s.maxPower, summaryDTO.maxPower, actObj.maxPower),
     avg_cadence: num(
+      s.averageRunningCadenceInStepsPerMinute,
       summaryDTO.averageRunningCadenceInStepsPerMinute,
       actObj.averageRunningCadenceInStepsPerMinute,
       brief.avg_run_cadence_spm
     ),
     max_cadence: num(
+      s.maxRunningCadenceInStepsPerMinute,
       summaryDTO.maxRunningCadenceInStepsPerMinute,
       actObj.maxRunningCadenceInStepsPerMinute
     ),
     stride_length_m: strideM,
-    ground_contact_time_ms: num(summaryDTO.avgGroundContactTime, actObj.avgGroundContactTime),
+    ground_contact_time_ms: num(s.avgGroundContactTime, summaryDTO.avgGroundContactTime, actObj.avgGroundContactTime),
     vertical_oscillation_cm: vOscCm,
-    vertical_ratio_pct: num(summaryDTO.avgVerticalRatio, actObj.avgVerticalRatio),
-    elev_gain_ft: mToFt(num(summaryDTO.elevationGain, actObj.elevationGain, brief.elevation_gain_m)),
-    elev_loss_ft: mToFt(num(summaryDTO.elevationLoss, actObj.elevationLoss)),
-    min_elev_ft: mToFt(num(summaryDTO.minElevation, actObj.minElevation)),
-    max_elev_ft: mToFt(num(summaryDTO.maxElevation, actObj.maxElevation)),
-    calories: num(summaryDTO.calories, actObj.calories),
-    bmr_calories: num(summaryDTO.bmrCalories, actObj.bmrCalories),
-    water_estimated_ml: num(summaryDTO.waterEstimated, actObj.waterEstimated),
-    steps: num(summaryDTO.steps, actObj.steps),
+    vertical_ratio_pct: num(s.avgVerticalRatio, summaryDTO.avgVerticalRatio, actObj.avgVerticalRatio),
+    elev_gain_ft: mToFt(num(s.elevationGain, summaryDTO.elevationGain, actObj.elevationGain, brief.elevation_gain_m)),
+    elev_loss_ft: mToFt(num(s.elevationLoss, summaryDTO.elevationLoss, actObj.elevationLoss)),
+    min_elev_ft: mToFt(num(s.minElevation, summaryDTO.minElevation, actObj.minElevation)),
+    max_elev_ft: mToFt(num(s.maxElevation, summaryDTO.maxElevation, actObj.maxElevation)),
+    calories: num(s.calories, summaryDTO.calories, actObj.calories),
+    bmr_calories: num(s.bmrCalories, summaryDTO.bmrCalories, actObj.bmrCalories),
+    water_estimated_ml: num(s.waterEstimated, summaryDTO.waterEstimated, actObj.waterEstimated),
+    steps: num(s.steps, summaryDTO.steps, actObj.steps),
     gear_name: gearName,
   };
 

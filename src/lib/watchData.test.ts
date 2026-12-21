@@ -6,10 +6,12 @@ import {
   computeVolumeFromActivities,
   degreesToCompass,
   describeWmoWeather,
+  extractGpxDownloadUrl,
   normalizeGarmlinkActivities,
   normalizeGarmlinkActivityDetail,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
+  parseGpxRouteTrack,
   parseWatchActivityFile,
 } from './watchData';
 
@@ -236,4 +238,49 @@ test('normalizeGarmlinkActivityDetail extracts nested activity.summary fields in
   assert.equal(detail.summary.gear_name, 'Nike Streakfly');
   assert.equal(detail.hr_zones[0].low_bpm, 165);
   assert.equal(detail.weather?.temp_f, 48);
+});
+
+test('parseGpxRouteTrack preserves 6-decimal coordinates and downsamples while keeping start/end', () => {
+  const total = 1200;
+  const rawPts: Array<{ lat: number; lon: number }> = [];
+  for (let i = 0; i < total; i++) {
+    const t = i / (total - 1);
+    const angle = t * Math.PI * 2;
+    // Slight sinusoidal meander around a ~1.5km loop with exact 6-decimal precision
+    const lat = Number((39.607912 + Math.sin(angle) * 0.008123 + Math.sin(angle * 7) * 0.000456).toFixed(6));
+    const lon = Number((-75.736948 + Math.cos(angle) * 0.010234 + Math.cos(angle * 5) * 0.000321).toFixed(6));
+    rawPts.push({ lat, lon });
+  }
+  const trkpts = rawPts
+    .map((p, idx) =>
+      idx % 2 === 0
+        ? `<trkpt lat="${p.lat.toFixed(6)}" lon="${p.lon.toFixed(6)}"><ele>25.1</ele></trkpt>`
+        : `<trkpt lon="${p.lon.toFixed(6)}" lat="${p.lat.toFixed(6)}" />`
+    )
+    .join('\n');
+  const gpxXml = `<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1"><trk><trkseg>${trkpts}</trkseg></trk></gpx>`;
+
+  const track = parseGpxRouteTrack(gpxXml, 450);
+  assert.ok(track.length <= 450, `expected <= 450 points, got ${track.length}`);
+  assert.ok(track.length >= 25, `expected rich curve geometry, got ${track.length}`);
+  assert.equal(track[0].lat, rawPts[0].lat);
+  assert.equal(track[0].lon, rawPts[0].lon);
+  assert.equal(track[track.length - 1].lat, rawPts[total - 1].lat);
+  assert.equal(track[track.length - 1].lon, rawPts[total - 1].lon);
+  // Confirm precision is not rounded to 3 decimal places
+  const hasFullPrecision = track.some(
+    (p) => Math.abs(p.lat - Number(p.lat.toFixed(3))) > 1e-6 && Math.abs(p.lon - Number(p.lon.toFixed(3))) > 1e-6
+  );
+  assert.equal(hasFullPrecision, true);
+
+  assert.equal(
+    extractGpxDownloadUrl({ content: [{ type: 'text', text: JSON.stringify({ status: 'no_track' }) }] }),
+    null
+  );
+  assert.equal(
+    extractGpxDownloadUrl({
+      content: [{ type: 'text', text: JSON.stringify({ download_url: 'https://example.com/run.gpx' }) }],
+    }),
+    'https://example.com/run.gpx'
+  );
 });

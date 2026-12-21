@@ -208,9 +208,9 @@ export function RunDetailDrawer({
       />
 
       {/* Drawer Panel — locked viewport flex column for reliable scrolling */}
-      <aside className="rk-drawer-in fixed inset-y-0 right-0 z-10 flex h-[100dvh] w-full max-w-2xl flex-col overflow-hidden border-l border-white/[0.08] bg-[#0f0f10]">
+      <aside className="rk-drawer-in fixed inset-y-0 right-0 z-10 flex h-[100dvh] w-full max-w-2xl flex-col border-l border-white/[0.08] bg-[#0f0f10]">
         {/* Header Bar */}
-        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#0f0f10] px-6 pt-4 pb-4">
           <div className="flex min-w-0 items-center gap-2 text-xs text-[#a1a1a6]">
             <span className="truncate">{niceDate}</span>
             <span className="text-[#85858b]">·</span>
@@ -255,13 +255,13 @@ export function RunDetailDrawer({
         {/* Scrollable Content */}
         <div
           ref={scrollContainerRef}
-          className="min-h-0 flex-1 space-y-7 overflow-y-auto overflow-x-hidden overscroll-contain px-6 py-6"
+          className="min-h-0 flex-1 space-y-7 overflow-y-auto overscroll-contain px-6 pt-5 pb-6"
         >
           {/* Hero Verdict */}
-          <div className="min-w-0">
+          <div className="min-w-0 pt-1">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0 flex-1">
-                <h2 className="break-words text-2xl font-medium tracking-tight text-[#ededed]">
+                <h2 className="break-words text-2xl font-medium leading-tight tracking-tight text-[#ededed]">
                   {activity.name}
                 </h2>
                 <p className="mt-1.5 text-sm leading-relaxed text-[#a1a1a6]">
@@ -269,33 +269,33 @@ export function RunDetailDrawer({
                 </p>
               </div>
               <div className="shrink-0 text-right">
-                <div className="font-mono text-3xl font-medium tabular-nums text-[#ededed]">
+                <div className="font-mono text-3xl font-medium leading-none tabular-nums text-[#ededed]">
                   {debrief.score}
                   <span className="ml-1 text-xs font-normal text-[#85858b]">/100</span>
                 </div>
-                <div className={`mt-0.5 text-xs font-medium ${verdictColor}`}>{debrief.verdict}</div>
+                <div className={`mt-1 text-xs font-medium leading-tight ${verdictColor}`}>{debrief.verdict}</div>
               </div>
             </div>
             <p className="mt-3 text-xs leading-relaxed text-[#85858b]">{debrief.summary}</p>
           </div>
 
           {/* Primary Summary Strip — unclipped, generous width */}
-          <div className="flex flex-wrap items-baseline gap-x-8 gap-y-4 border-y border-white/[0.08] py-4">
+          <div className="flex flex-wrap items-baseline gap-x-8 gap-y-4 border-y border-white/[0.08] pt-4 pb-4">
             <div className="min-w-0">
-              <div className="text-[11px] text-[#85858b]">Distance</div>
-              <div className="mt-0.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-[#ededed] whitespace-nowrap">
+              <div className="text-[11px] leading-tight text-[#85858b]">Distance</div>
+              <div className="mt-1 font-mono text-2xl font-semibold leading-tight tracking-tight tabular-nums text-[#ededed] whitespace-nowrap">
                 {isMetric ? `${debrief.distKm.toFixed(2)} km` : `${debrief.distMi.toFixed(2)} mi`}
               </div>
             </div>
-            <div className="min-w-0 border-l border-white/[0.08] pl-8">
-              <div className="text-[11px] text-[#85858b]">Avg Pace</div>
-              <div className="mt-0.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-[#ededed] whitespace-nowrap">
+            <div className="min-w-0 sm:border-l sm:border-white/[0.08] sm:pl-8">
+              <div className="text-[11px] leading-tight text-[#85858b]">Avg Pace</div>
+              <div className="mt-1 font-mono text-2xl font-semibold leading-tight tracking-tight tabular-nums text-[#ededed] whitespace-nowrap">
                 {isMetric ? debrief.paceKmFmt : debrief.paceFmt}
               </div>
             </div>
-            <div className="min-w-0 border-l border-white/[0.08] pl-8">
-              <div className="text-[11px] text-[#85858b]">Duration</div>
-              <div className="mt-0.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-[#ededed] whitespace-nowrap">
+            <div className="min-w-0 sm:border-l sm:border-white/[0.08] sm:pl-8">
+              <div className="text-[11px] leading-tight text-[#85858b]">Duration</div>
+              <div className="mt-1 font-mono text-2xl font-semibold leading-tight tracking-tight tabular-nums text-[#ededed] whitespace-nowrap">
                 {formatTime(ds?.duration_s ?? activity.duration_s)}
               </div>
             </div>
@@ -307,9 +307,13 @@ export function RunDetailDrawer({
             </p>
           )}
 
-          {/* GPS Route Map (skipped cleanly if no GPS coords) */}
-          {timeseries.length > 0 && (
-            <ActivityRouteMap timeseries={timeseries} splits={splits} />
+          {/* GPS Route Map (prefers full-precision GPX routeTrack, falls back to timeseries) */}
+          {((detail?.routeTrack?.length ?? 0) >= 2 || timeseries.length > 0) && (
+            <ActivityRouteMap
+              routeTrack={detail?.routeTrack}
+              timeseries={timeseries}
+              splits={splits}
+            />
           )}
 
           {/* Synced Elevation / HR / Pace Charts */}

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
-import type { ActivitySplitRow, ActivityTimeseriesPoint } from '../lib/watchData';
+import type { ActivitySplitRow, ActivityTimeseriesPoint, RouteTrackPoint } from '../lib/watchData';
 
 interface ElevationProfileChartProps {
   profile?: number[];
@@ -442,7 +442,7 @@ export function ElevationProfileChart({
   );
 }
 
-// ── Zero-Dependency GPS Route Map (CartoDB Dark Matter + SVG fallback) ─────
+// ── Zero-Dependency GPS Route Map (Monochrome OSM tiles + SVG fallback) ────
 
 function latLngToWorldPx(lat: number, lng: number, zoom: number): { x: number; y: number } {
   const scale = 256 * Math.pow(2, zoom);
@@ -453,9 +453,11 @@ function latLngToWorldPx(lat: number, lng: number, zoom: number): { x: number; y
 }
 
 export function ActivityRouteMap({
+  routeTrack,
   timeseries,
   splits = [],
 }: {
+  routeTrack?: RouteTrackPoint[];
   timeseries: ActivityTimeseriesPoint[];
   splits?: ActivitySplitRow[];
 }) {
@@ -479,14 +481,27 @@ export function ActivityRouteMap({
     return () => ro.disconnect();
   }, []);
 
-  const gpsPoints = useMemo(
-    () =>
-      timeseries.filter(
+  const gpsPoints = useMemo(() => {
+    if (routeTrack && routeTrack.length >= 2) {
+      const valid = routeTrack
+        .filter(
+          (p) =>
+            p != null &&
+            Number.isFinite(p.lat) &&
+            Number.isFinite(p.lon) &&
+            Math.abs(p.lat) <= 90 &&
+            Math.abs(p.lon) <= 180
+        )
+        .map((p) => ({ lat: p.lat, lng: p.lon }));
+      if (valid.length >= 2) return valid;
+    }
+    return timeseries
+      .filter(
         (p): p is ActivityTimeseriesPoint & { lat: number; lng: number } =>
           p.lat !== null && p.lng !== null && Number.isFinite(p.lat) && Number.isFinite(p.lng)
-      ),
-    [timeseries]
-  );
+      )
+      .map((p) => ({ lat: p.lat, lng: p.lng }));
+  }, [routeTrack, timeseries]);
 
   const mapData = useMemo(() => {
     if (gpsPoints.length < 2) return null;
@@ -501,71 +516,112 @@ export function ActivityRouteMap({
       if (p.lng > maxLng) maxLng = p.lng;
     }
 
-    const pad = 28;
-    const innerW = Math.max(80, width - pad * 2);
-    const innerH = Math.max(80, height - pad * 2);
-    let zoom = 16;
-    for (let z = 17; z >= 9; z--) {
-      const a = latLngToWorldPx(maxLat, minLng, z);
-      const b = latLngToWorldPx(minLat, maxLng, z);
-      if (Math.abs(b.x - a.x) <= innerW && Math.abs(b.y - a.y) <= innerH) {
-        zoom = z;
-        break;
-      }
-    }
+    // Fit route tightly (~75% of viewport, ~12.5% padding each side) using continuous zoom
+    const padX = width * 0.125;
+    const padY = height * 0.125;
+    const innerW = Math.max(80, width - padX * 2);
+    const innerH = Math.max(80, height - padY * 2);
+    const p0 = latLngToWorldPx(maxLat, minLng, 0);
+    const p1 = latLngToWorldPx(minLat, maxLng, 0);
+    const spanX0 = Math.max(1e-7, Math.abs(p1.x - p0.x));
+    const spanY0 = Math.max(1e-7, Math.abs(p1.y - p0.y));
+    const fitZoom = Math.max(
+      9,
+      Math.min(17.5, Math.min(Math.log2(innerW / spanX0), Math.log2(innerH / spanY0)))
+    );
 
     const centerLat = (minLat + maxLat) / 2;
     const centerLng = (minLng + maxLng) / 2;
-    const centerPx = latLngToWorldPx(centerLat, centerLng, zoom);
+    const centerPx = latLngToWorldPx(centerLat, centerLng, fitZoom);
     const leftWorld = centerPx.x - width / 2;
     const topWorld = centerPx.y - height / 2;
 
     const toSvg = (lat: number, lng: number) => {
-      const wp = latLngToWorldPx(lat, lng, zoom);
+      const wp = latLngToWorldPx(lat, lng, fitZoom);
       return { x: wp.x - leftWorld, y: wp.y - topWorld };
     };
 
     const svgPts = gpsPoints.map((p) => toSvg(p.lat, p.lng));
     const poly = svgPts.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+    const startPt = svgPts[0];
+    const endPt = svgPts[svgPts.length - 1];
+
+    const cumLen: number[] = [0];
+    for (let i = 1; i < svgPts.length; i++) {
+      cumLen.push(
+        cumLen[i - 1] + Math.hypot(svgPts[i].x - svgPts[i - 1].x, svgPts[i].y - svgPts[i - 1].y)
+      );
+    }
+    const totalLen = cumLen[cumLen.length - 1];
+    const pointAtFrac = (frac: number) => {
+      if (totalLen <= 0) {
+        return svgPts[Math.min(svgPts.length - 1, Math.round(frac * (svgPts.length - 1)))];
+      }
+      const target = frac * totalLen;
+      let idx = 1;
+      while (idx < cumLen.length - 1 && cumLen[idx] < target) idx++;
+      const prev = cumLen[idx - 1];
+      const seg = cumLen[idx] - prev;
+      const t = seg > 0 ? (target - prev) / seg : 0;
+      return {
+        x: svgPts[idx - 1].x + (svgPts[idx].x - svgPts[idx - 1].x) * t,
+        y: svgPts[idx - 1].y + (svgPts[idx].y - svgPts[idx - 1].y) * t,
+      };
+    };
+
+    const isNearEndpoint = (pt: { x: number; y: number }) =>
+      Math.hypot(pt.x - startPt.x, pt.y - startPt.y) < 18 ||
+      Math.hypot(pt.x - endPt.x, pt.y - endPt.y) < 18;
 
     const mileMarkers: Array<{ label: string; x: number; y: number }> = [];
     let cumMi = 0;
     let nextMile = 1;
     const totalMi = splits.reduce((acc, s) => acc + s.distance_mi, 0);
-    for (const s of splits) {
+    for (let si = 0; si < splits.length; si++) {
+      const s = splits[si];
       cumMi += s.distance_mi;
       if (cumMi >= nextMile && totalMi > 0) {
+        const nextSplit = splits[si + 1];
         const pt =
-          s.start_lat !== null && s.start_lng !== null
-            ? toSvg(s.start_lat, s.start_lng)
-            : svgPts[Math.min(svgPts.length - 1, Math.round((cumMi / totalMi) * (svgPts.length - 1)))];
-        if (pt) mileMarkers.push({ label: String(nextMile), x: pt.x, y: pt.y });
+          nextSplit &&
+          s.distance_mi <= 1.25 &&
+          nextSplit.start_lat !== null &&
+          nextSplit.start_lng !== null
+            ? toSvg(nextSplit.start_lat, nextSplit.start_lng)
+            : pointAtFrac(Math.min(1, cumMi / totalMi));
+        if (pt && !isNearEndpoint(pt)) {
+          mileMarkers.push({ label: String(nextMile), x: pt.x, y: pt.y });
+        }
         nextMile += 1;
       }
     }
 
-    const maxTileIdx = Math.pow(2, zoom) - 1;
-    const tx0 = Math.max(0, Math.floor(leftWorld / 256));
-    const tx1 = Math.min(maxTileIdx, Math.floor((leftWorld + width) / 256));
-    const ty0 = Math.max(0, Math.floor(topWorld / 256));
-    const ty1 = Math.min(maxTileIdx, Math.floor((topWorld + height) / 256));
-    const tiles: Array<{ key: string; url: string; left: number; top: number }> = [];
+    const tileZoom = Math.min(17, Math.max(9, Math.round(fitZoom)));
+    const tileScale = Math.pow(2, fitZoom - tileZoom);
+    const tilePx = 256 * tileScale;
+    const maxTileIdx = Math.pow(2, tileZoom) - 1;
+    const tx0 = Math.max(0, Math.floor(leftWorld / tilePx));
+    const tx1 = Math.min(maxTileIdx, Math.floor((leftWorld + width) / tilePx));
+    const ty0 = Math.max(0, Math.floor(topWorld / tilePx));
+    const ty1 = Math.min(maxTileIdx, Math.floor((topWorld + height) / tilePx));
+    const tiles: Array<{ key: string; url: string; left: number; top: number; size: number }> = [];
     for (let tx = tx0; tx <= tx1; tx++) {
       for (let ty = ty0; ty <= ty1; ty++) {
-        const key = `${zoom}/${tx}/${ty}`;
+        const key = `${tileZoom}/${tx}/${ty}`;
         tiles.push({
           key,
-          url: `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`,
-          left: tx * 256 - leftWorld,
-          top: ty * 256 - topWorld,
+          url: `https://tile.openstreetmap.org/${tileZoom}/${tx}/${ty}.png`,
+          left: tx * tilePx - leftWorld,
+          top: ty * tilePx - topWorld,
+          size: tilePx + 0.5,
         });
       }
     }
 
     return {
       poly,
-      start: svgPts[0],
-      end: svgPts[svgPts.length - 1],
+      start: startPt,
+      end: endPt,
       mileMarkers,
       tiles,
     };
@@ -589,11 +645,11 @@ export function ActivityRouteMap({
         }}
       />
 
-      {/* Keyless dark-filtered OpenStreetMap tiles (filter applies ONLY to tiles, never route SVG) */}
+      {/* Keyless pure-monochrome dark OpenStreetMap tiles (filter applies ONLY to tiles, never route SVG) */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
-          filter: 'invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) grayscale(35%)',
+          filter: 'grayscale(100%) invert(100%) brightness(82%) contrast(115%)',
         }}
       >
         {mapData.tiles.map(
@@ -607,7 +663,14 @@ export function ActivityRouteMap({
                 referrerPolicy="no-referrer"
                 onError={() => setTileErrors((prev) => ({ ...prev, [t.key]: true }))}
                 className="pointer-events-none absolute select-none"
-                style={{ width: 256, height: 256, left: t.left, top: t.top }}
+                style={{
+                  width: t.size,
+                  height: t.size,
+                  maxWidth: 'none',
+                  maxHeight: 'none',
+                  left: t.left,
+                  top: t.top,
+                }}
               />
             )
         )}
@@ -623,8 +686,8 @@ export function ActivityRouteMap({
           points={mapData.poly}
           fill="none"
           stroke="#0f0f10"
-          strokeOpacity={0.65}
-          strokeWidth={5}
+          strokeOpacity={0.85}
+          strokeWidth={5.5}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -632,7 +695,7 @@ export function ActivityRouteMap({
           points={mapData.poly}
           fill="none"
           stroke="#FF5A36"
-          strokeWidth={2.5}
+          strokeWidth={2.75}
           strokeLinecap="round"
           strokeLinejoin="round"
         />

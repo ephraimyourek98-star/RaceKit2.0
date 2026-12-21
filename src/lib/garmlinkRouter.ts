@@ -16,8 +16,10 @@ import {
   type SyncGarmlinkOptions,
 } from './garmlinkClient';
 import {
+  extractGpxDownloadUrl,
   normalizeGarmlinkActivityDetail,
   parseGarmlinkExerciseSets,
+  parseGpxRouteTrack,
   summarizeStrengthHistory,
   type NormalizedActivityDetail,
   type StrengthActivitySummary,
@@ -117,6 +119,41 @@ export function timingSafeHexEqual(a: string, b: string): boolean {
 
 function base64UrlEncode(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function isSafeGpxDownloadUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host || host === 'localhost' || host.endsWith('.local')) return false;
+    if (
+      host === '::1' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:')
+    ) {
+      return false;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function escapeHtml(text: string): string {
@@ -1211,8 +1248,12 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         const idArg = /^\d+$/.test(rawId) ? Number(rawId) : rawId;
         const actIdKey = getKey('garmlink_activity_get', /activity.*id/i, 'activity_id');
         const tsIdKey = getKey('garmlink_activity_timeseries', /activity.*id/i, 'activity_id');
+        const gpxIdKey = getKey('garmlink_activity_gpx', /activity.*id/i, 'activity_id');
+        const shouldFetchGpx =
+          mcpSession.tools.length === 0 ||
+          mcpSession.tools.some((t) => t.name === 'garmlink_activity_gpx');
 
-        const [actRes, tsRes] = await Promise.allSettled([
+        const [actRes, tsRes, gpxRes] = await Promise.allSettled([
           callGarmlinkMcpTool(
             validToken,
             mcpSession.mcpSessionId,
@@ -1242,6 +1283,16 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
             2,
             { mcpUrl, fetchImpl, timeoutMs: 25_000 }
           ),
+          shouldFetchGpx
+            ? callGarmlinkMcpTool(
+                validToken,
+                mcpSession.mcpSessionId,
+                'garmlink_activity_gpx',
+                { [gpxIdKey]: idArg },
+                3,
+                { mcpUrl, fetchImpl, timeoutMs: 25_000 }
+              )
+            : Promise.resolve(null),
         ]);
 
         if (actRes.status === 'rejected' && actRes.reason instanceof GarmlinkAuthError) {
@@ -1261,7 +1312,39 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
           throw new Error(reason);
         }
 
-        return normalizeGarmlinkActivityDetail(actRaw, tsRaw, rawId);
+        const detail = normalizeGarmlinkActivityDetail(actRaw, tsRaw, rawId);
+
+        if (gpxRes.status === 'fulfilled' && gpxRes.value !== null) {
+          const downloadUrl = extractGpxDownloadUrl(gpxRes.value);
+          if (downloadUrl && isSafeGpxDownloadUrl(downloadUrl)) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15_000);
+            try {
+              const gpxHttp = await fetchImpl(downloadUrl, {
+                method: 'GET',
+                signal: controller.signal,
+              });
+              if (gpxHttp.ok) {
+                const lenHeader = Number(gpxHttp.headers?.get?.('content-length') ?? 0);
+                if (!lenHeader || lenHeader <= 10_000_000) {
+                  const xml = await gpxHttp.text();
+                  if (xml.length <= 10_000_000) {
+                    const routeTrack = parseGpxRouteTrack(xml, 450);
+                    if (routeTrack.length >= 2) {
+                      detail.routeTrack = routeTrack;
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Non-fatal: fall back to timeseries coordinates when GPX fetch/parse fails
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+        }
+
+        return detail;
       } finally {
         if (mcpSession?.mcpSessionId) {
           const closeToken = session?.access_token ?? validToken;

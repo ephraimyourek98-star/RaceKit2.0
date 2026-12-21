@@ -453,6 +453,11 @@ export interface ActivityDetailSummary {
   gear_name: string | null;
 }
 
+export interface RouteTrackPoint {
+  lat: number;
+  lon: number;
+}
+
 export interface NormalizedActivityDetail {
   activity_id: string;
   summary: ActivityDetailSummary;
@@ -461,6 +466,7 @@ export interface NormalizedActivityDetail {
   power_zones: ActivityPowerZone[];
   weather: ActivityWeather | null;
   timeseries: ActivityTimeseriesPoint[];
+  routeTrack?: RouteTrackPoint[];
 }
 
 function normalizeCoord(raw: unknown, maxAbs: number): number | null {
@@ -559,6 +565,156 @@ function parseTimeseriesPayload(raw: unknown): ActivityTimeseriesPoint[] {
     out.push(mkPoint(i, maxLen, lats[i], lngs[i], alts[i], hrs[i], speeds[i]));
   }
   return out;
+}
+
+/** Extract HTTPS GPX download URL from `garmlink_activity_gpx` MCP payloads (null on `no_track` or error). */
+export function extractGpxDownloadUrl(raw: unknown): string | null {
+  const payload = unwrapMcpToolResult(raw);
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const data =
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : null;
+  const status = typeof obj.status === 'string' ? obj.status.toLowerCase() : typeof data?.status === 'string' ? data.status.toLowerCase() : '';
+  if (status === 'no_track' || status === 'error') return null;
+  const candidate = obj.download_url ?? data?.download_url;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+}
+
+function rdpKeepIndices(xs: Float64Array, ys: Float64Array, epsilon: number): number[] {
+  const n = xs.length;
+  const keep = new Uint8Array(n);
+  keep[0] = 1;
+  keep[n - 1] = 1;
+  const stack: Array<[number, number]> = [[0, n - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+    const ax = xs[start];
+    const ay = ys[start];
+    const dx = xs[end] - ax;
+    const dy = ys[end] - ay;
+    const lenSq = dx * dx + dy * dy;
+    let maxDist = -1;
+    let maxIdx = -1;
+
+    for (let i = start + 1; i < end; i++) {
+      let dist: number;
+      if (lenSq === 0) {
+        dist = Math.hypot(xs[i] - ax, ys[i] - ay);
+      } else {
+        const t = Math.max(0, Math.min(1, ((xs[i] - ax) * dx + (ys[i] - ay) * dy) / lenSq));
+        dist = Math.hypot(xs[i] - (ax + dx * t), ys[i] - (ay + dy * t));
+      }
+      if (dist > maxDist) {
+        maxDist = dist;
+        maxIdx = i;
+      }
+    }
+
+    if (maxDist > epsilon && maxIdx > start) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    }
+  }
+
+  const indices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (keep[i] === 1) indices.push(i);
+  }
+  return indices;
+}
+
+/** Simplify a route track using iterative Douglas-Peucker while always preserving start and end points. */
+export function downsampleRouteTrack(
+  points: RouteTrackPoint[],
+  maxPoints = 450
+): RouteTrackPoint[] {
+  const limit = Math.max(2, Math.floor(maxPoints));
+  if (points.length <= limit) return points.slice();
+
+  let latSum = 0;
+  for (const p of points) latSum += p.lat;
+  const meanLat = latSum / points.length;
+  const cosLat = Math.max(0.01, Math.cos((meanLat * Math.PI) / 180));
+  const xs = new Float64Array(points.length);
+  const ys = new Float64Array(points.length);
+  for (let i = 0; i < points.length; i++) {
+    xs[i] = points[i].lon * 111320 * cosLat;
+    ys[i] = points[i].lat * 110540;
+  }
+
+  let lo = 0.5;
+  let best = rdpKeepIndices(xs, ys, lo);
+  if (best.length <= limit) {
+    return best.map((idx) => points[idx]);
+  }
+
+  let hi = 2;
+  let hiIndices = rdpKeepIndices(xs, ys, hi);
+  while (hiIndices.length > limit && hi < 100_000) {
+    lo = hi;
+    hi *= 2;
+    hiIndices = rdpKeepIndices(xs, ys, hi);
+  }
+
+  best = hiIndices;
+  for (let iter = 0; iter < 14; iter++) {
+    const mid = (lo + hi) / 2;
+    const midIndices = rdpKeepIndices(xs, ys, mid);
+    if (midIndices.length <= limit) {
+      best = midIndices;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+
+  if (best.length <= limit) {
+    return best.map((idx) => points[idx]);
+  }
+
+  // Fallback uniform sampling preserving start and end
+  const out: RouteTrackPoint[] = [];
+  const last = points.length - 1;
+  for (let i = 0; i < limit; i++) {
+    out.push(points[Math.round((i * last) / (limit - 1))]);
+  }
+  return out;
+}
+
+/** Parse GPX 1.1 `<trkpt lat="..." lon="...">` coordinates at full precision and simplify to `<= maxPoints`. */
+export function parseGpxRouteTrack(xml: string, maxPoints = 450): RouteTrackPoint[] {
+  if (!xml || typeof xml !== 'string') return [];
+  const tagRegex = /<trkpt\b([^>]*)>/gi;
+  const pts: RouteTrackPoint[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = tagRegex.exec(xml)) !== null) {
+    const attrs = match[1];
+    const latM = attrs.match(/\blat\s*=\s*["']([^"']+)["']/i);
+    const lonM = attrs.match(/\blon\s*=\s*["']([^"']+)["']/i);
+    if (!latM || !lonM) continue;
+    const lat = Number(latM[1].trim());
+    const lon = Number(lonM[1].trim());
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lon) > 180 ||
+      (Math.abs(lat) < 1e-6 && Math.abs(lon) < 1e-6)
+    ) {
+      continue;
+    }
+    const prev = pts[pts.length - 1];
+    if (prev && prev.lat === lat && prev.lon === lon) continue;
+    pts.push({ lat, lon });
+  }
+
+  if (pts.length < 2) return pts;
+  return downsampleRouteTrack(pts, maxPoints);
 }
 
 /**

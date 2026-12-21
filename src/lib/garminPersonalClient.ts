@@ -5,8 +5,11 @@ import {
   normalizeGarminExtras,
   normalizeGarmlinkActivities,
   normalizeGarmlinkActivityDetail,
+  normalizeGarmlinkGear,
   normalizeGarmlinkHealth,
+  normalizeGarmlinkPrs,
   summarizeStrengthHistory,
+  type GarmlinkGearItem,
   type GarmlinkHistoryDay,
   type NormalizedActivityDetail,
   type StrengthActivitySummary,
@@ -281,15 +284,18 @@ async function runPool<T>(tasks: Array<() => Promise<T>>, concurrency: number): 
 async function garminPersonalGetJson(
   apiKey: string,
   endpointPath: string,
-  options: Pick<GarminPersonalOptions, 'baseUrl' | 'tokenUrl' | 'fetchImpl' | 'timeoutMs'> = {}
+  options: Pick<GarminPersonalOptions, 'baseUrl' | 'tokenUrl' | 'fetchImpl' | 'timeoutMs'> & {
+    optional?: boolean;
+  } = {}
 ): Promise<unknown> {
   const baseUrl = (options.baseUrl ?? GARMIN_PERSONAL_API_BASE).replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? 20_000;
   const url = `${baseUrl}${endpointPath.startsWith('/') ? endpointPath : `/${endpointPath}`}`;
+  const isOptional = Boolean(options.optional);
 
   let retriedAuth = false;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < (isOptional ? 2 : 3); attempt++) {
     const tok = await exchangePersonalApiKey(apiKey, {
       ...options,
       forceRefresh: retriedAuth,
@@ -318,26 +324,43 @@ async function garminPersonalGetJson(
         });
       }
 
-      if (res.status === 204) return null;
-      if (res.status === 404) return null;
+      if (res.status === 204 || res.status === 404) return null;
 
       if (res.status === 401 && !retriedAuth) {
         retriedAuth = true;
         continue;
       }
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         throw new GarminPersonalAuthError(
           'Garmin Personal API access denied or key revoked.',
           res.status
         );
       }
-      if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
+      if (res.status === 403) {
+        // Optional Garmin endpoints often return 403 when outside the Personal API scope — never revoke key for them
+        if (isOptional) return null;
+        throw new GarminPersonalAuthError(
+          'Garmin Personal API access denied or key revoked.',
+          res.status
+        );
+      }
+      if (isOptional && (res.status === 400 || res.status === 405 || res.status === 406 || res.status === 501)) {
+        return null;
+      }
+      if (
+        (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) &&
+        attempt < (isOptional ? 1 : 2)
+      ) {
         const retryAfter = toNum(res.headers.get('retry-after'));
-        const waitMs = retryAfter !== null ? Math.min(8000, Math.max(400, retryAfter * 1000)) : 600 * Math.pow(2, attempt);
+        const waitMs =
+          retryAfter !== null
+            ? Math.min(8000, Math.max(400, retryAfter * 1000))
+            : 600 * Math.pow(2, attempt);
         await delay(waitMs);
         continue;
       }
       if (!res.ok) {
+        if (isOptional) return null;
         const body = await res.text().catch(() => '');
         throw new GarminPersonalApiError(
           `Garmin API ${endpointPath} failed (HTTP ${res.status})${body ? `: ${body.slice(0, 140)}` : ''}`,
@@ -420,6 +443,57 @@ function asArrayOfObjects(raw: unknown): Array<Record<string, unknown>> {
 }
 
 /**
+ * Parse Garmin's `/wellness-service/wellness/bodyBattery/reports/daily` payload
+ * into per-day Body Battery high/low/latest/charged/drained readings.
+ */
+export function extractBodyBatteryByDay(
+  raw: unknown
+): Map<string, { bb_highest: number | null; bb_lowest: number | null; body_battery: number | null; bb_charged: number | null; bb_drained: number | null }> {
+  const out = new Map<
+    string,
+    { bb_highest: number | null; bb_lowest: number | null; body_battery: number | null; bb_charged: number | null; bb_drained: number | null }
+  >();
+  for (const row of asArrayOfObjects(raw)) {
+    const day = String(row.date ?? row.calendarDate ?? row.day ?? '').slice(0, 10);
+    if (!day) continue;
+    const charged = toNum(row.charged ?? row.bodyBatteryChargedValue);
+    const drained = toNum(row.drained ?? row.bodyBatteryDrainedValue);
+    let highest = toNum(row.highest ?? row.bodyBatteryHighestValue);
+    let lowest = toNum(row.lowest ?? row.bodyBatteryLowestValue);
+    let latest = toNum(row.bodyBatteryMostRecentValue ?? row.mostRecent);
+
+    const arr = Array.isArray(row.bodyBatteryValuesArray) ? row.bodyBatteryValuesArray : [];
+    if (arr.length > 0) {
+      let minVal: number | null = null;
+      let maxVal: number | null = null;
+      let lastVal: number | null = null;
+      for (const entry of arr) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const level = toNum(entry[1]);
+        if (level === null || level < 0 || level > 100) continue;
+        if (minVal === null || level < minVal) minVal = level;
+        if (maxVal === null || level > maxVal) maxVal = level;
+        lastVal = level;
+      }
+      if (highest === null && maxVal !== null) highest = maxVal;
+      if (lowest === null && minVal !== null) lowest = minVal;
+      if (latest === null && lastVal !== null) latest = lastVal;
+    }
+
+    if (highest !== null || lowest !== null || latest !== null || charged !== null || drained !== null) {
+      out.set(day, {
+        bb_highest: highest !== null ? Math.round(highest) : null,
+        bb_lowest: lowest !== null ? Math.round(lowest) : null,
+        body_battery: latest !== null ? Math.round(latest) : highest !== null ? Math.round(highest) : null,
+        bb_charged: charged !== null ? Math.round(charged) : null,
+        bb_drained: drained !== null ? Math.round(drained) : null,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Derive genuine personal-best running efforts (1K, 1 Mile, 5K, 10K) directly from
  * raw Garmin activity summaries (`fastestSplit_*` + full-distance runs) so RaceKit's
  * Race Predictor stays accurate without requiring a separate PR endpoint.
@@ -428,7 +502,6 @@ export function derivePrsFromRawActivities(rawActivities: Array<Record<string, u
   const bests = new Map<string, Effort>();
   const recordBest = (key: string, label: string, distM: number, timeS: number, date: string) => {
     if (!Number.isFinite(timeS) || timeS < 90) return;
-    // Basic physiological sanity bounds (world record floors)
     if (distM === 1000 && timeS < 130) return;
     if (Math.abs(distM - 1609.344) < 5 && timeS < 220) return;
     if (distM === 5000 && timeS < 750) return;
@@ -552,10 +625,74 @@ function computeTrainingLoadFromActivities(
   return { acuteLoad: acute, chronicLoad: chronic, acwrRatio: ratio, acwrStatus: status };
 }
 
+/**
+ * Compute real 7-day rolling intensity minutes (`moderate + 2 * vigorous`) and
+ * 28-day daily average vigorous minutes directly from Garmin's daily summaries.
+ */
+function computeIntensityStatsFromSummaries(
+  summaryRows: Array<Record<string, unknown>>,
+  anchorDate: string
+): { weeklyTotal: number | null; weekGoal: number | null; vigorousAvg: number | null } {
+  const anchorMs = Date.parse(`${anchorDate}T12:00:00Z`);
+  if (!Number.isFinite(anchorMs)) {
+    return { weeklyTotal: null, weekGoal: null, vigorousAvg: null };
+  }
+
+  let sum7d = 0;
+  let days7d = 0;
+  let vigSum28d = 0;
+  let vigDays28d = 0;
+  let goal: number | null = null;
+
+  for (const row of summaryRows) {
+    const day = String(row.day ?? row.calendarDate ?? '').slice(0, 10);
+    const ms = Date.parse(`${day}T12:00:00Z`);
+    if (!Number.isFinite(ms)) continue;
+    const ageDays = (anchorMs - ms) / 86_400_000;
+    if (ageDays < -1 || ageDays > 28) continue;
+
+    const rowGoal = toNum(row.intensity_minutes_goal ?? row.intensityMinutesGoal);
+    if (goal === null && rowGoal !== null && rowGoal > 0) goal = Math.round(rowGoal);
+
+    const mod = toNum(row.moderate_min ?? row.moderateIntensityMinutes);
+    const vig = toNum(row.vigorous_min ?? row.vigorousIntensityMinutes);
+    if (mod !== null || vig !== null) {
+      if (ageDays <= 6.5) {
+        sum7d += Math.max(0, mod ?? 0) + Math.max(0, vig ?? 0) * 2;
+        days7d += 1;
+      }
+      if (vig !== null) {
+        vigSum28d += Math.max(0, vig);
+        vigDays28d += 1;
+      }
+    }
+  }
+
+  return {
+    weeklyTotal: days7d > 0 ? Math.round(sum7d) : null,
+    weekGoal: goal,
+    vigorousAvg: vigDays28d > 0 ? Math.round(vigSum28d / vigDays28d) : null,
+  };
+}
+
+function mergeEffortsByDistance(primary: Effort[], secondary: Effort[]): Effort[] {
+  const byDist = new Map<string, Effort>();
+  const keyFor = (e: Effort) => `${Math.round(e.distance_m)}`;
+  for (const e of [...primary, ...secondary]) {
+    if (!Number.isFinite(e.time_s) || e.time_s <= 0) continue;
+    const k = keyFor(e);
+    const prev = byDist.get(k);
+    if (!prev || e.time_s < prev.time_s) {
+      byDist.set(k, e);
+    }
+  }
+  return [...byDist.values()].sort((a, b) => a.distance_m - b.distance_m);
+}
+
 export interface GarminPersonalSyncResult {
   activities: WatchActivity[];
   prs: Effort[];
-  gear: [];
+  gear: GarmlinkGearItem[];
   health: HealthSnapshot | null;
   health_history: GarmlinkHistoryDay[];
   strength_activities: StrengthActivitySummary[];
@@ -571,7 +708,8 @@ export interface GarminPersonalSyncResult {
 /**
  * Full direct sync straight against Garmin Connect's official Personal API (`personal.connectapi.garmin.com`).
  * Pulls up to 365 days of activities, sleep, HRV, daily summaries, VO2max, Body Battery, HR zones, SpO2,
- * fitness age, and recent strength workout `.FIT` sets with NO 1-sync-per-day cap.
+ * fitness age, optional readiness/status/threshold/PR/gear endpoints, and recent strength workout `.FIT` sets
+ * with NO 1-sync-per-day cap.
  */
 export async function syncGarminPersonalData(
   apiKey: string,
@@ -583,7 +721,7 @@ export async function syncGarminPersonalData(
   const yesterdayStr = shiftIsoDate(todayStr, -1);
   const recent28Start = shiftIsoDate(todayStr, -27);
   const concurrency = options.concurrency ?? 4;
-  const maxActivityPages = options.maxActivityPages ?? 12; // 12 * 50 = 600 activities (~full year+)
+  const maxActivityPages = options.maxActivityPages ?? 12;
 
   const endpointsCalled: string[] = [];
   const warnings: string[] = [];
@@ -598,6 +736,22 @@ export async function syncGarminPersonalData(
     } catch (err) {
       if (err instanceof GarminPersonalAuthError) throw err;
       warnings.push(`${label}: ${err instanceof Error ? err.message : 'failed'}`);
+      return null;
+    }
+  };
+
+  // Optional Garmin endpoints: silently ignore 400/403/404/501 so unsupported endpoints never warn or revoke cookies
+  const safeOptionalGet = async (ep: string): Promise<unknown> => {
+    try {
+      const data = await garminPersonalGetJson(apiKey, ep, {
+        ...options,
+        timeoutMs: Math.min(options.timeoutMs ?? 12_000, 12_000),
+        optional: true,
+      });
+      if (data !== null) endpointsCalled.push(ep.split('?')[0]);
+      return data;
+    } catch (err) {
+      if (err instanceof GarminPersonalAuthError) throw err;
       return null;
     }
   };
@@ -621,7 +775,7 @@ export async function syncGarminPersonalData(
     if (rows.length < pageSize) break;
   }
 
-  // 2. Chunked historical health fetches (sleep 28d, daily summaries 28d, HRV 90d, VO2max 90d)
+  // 2. Chunked historical health fetches + optional extended Garmin metrics
   const sleepWindows = splitDateRange(startDate, todayStr, 28);
   const summaryWindows = splitDateRange(startDate, todayStr, 28);
   const hrvWindows = splitDateRange(startDate, todayStr, 90);
@@ -703,6 +857,39 @@ export async function syncGarminPersonalData(
       kind: 'daily_hr_today',
       data: await safeGet('Daily HR Today', `/wellness-service/wellness/dailyHeartRate?date=${todayStr}`),
     }),
+    // Optional extended Garmin endpoints (non-fatal, silent on 403/404)
+    async () => ({
+      kind: 'readiness_today',
+      data: await safeOptionalGet(`/metrics-service/metrics/trainingreadiness/${todayStr}`),
+    }),
+    async () => ({
+      kind: 'readiness_yesterday',
+      data: await safeOptionalGet(`/metrics-service/metrics/trainingreadiness/${yesterdayStr}`),
+    }),
+    async () => ({
+      kind: 'training_status',
+      data: await safeOptionalGet(`/metrics-service/metrics/trainingstatus/aggregated/${todayStr}`),
+    }),
+    async () => ({
+      kind: 'race_predictions',
+      data: await safeOptionalGet('/metrics-service/metrics/racepredictions/latest/0'),
+    }),
+    async () => ({
+      kind: 'lactate_threshold',
+      data: await safeOptionalGet('/biometric-service/biometric/latestLactateThreshold'),
+    }),
+    async () => ({
+      kind: 'respiration_today',
+      data: await safeOptionalGet(`/wellness-service/wellness/daily/respiration/${todayStr}`),
+    }),
+    async () => ({
+      kind: 'personal_records',
+      data: await safeOptionalGet('/personalrecord-service/personalrecord/prs'),
+    }),
+    async () => ({
+      kind: 'gear',
+      data: await safeOptionalGet('/gear-service/gear'),
+    }),
   ];
 
   const fetched = await runPool(tasks, concurrency);
@@ -718,6 +905,13 @@ export async function syncGarminPersonalData(
   const spo2Rows: Array<Record<string, unknown>> = [];
   let fitnessAgeRaw: unknown = null;
   let dailyHrToday: Record<string, unknown> | null = null;
+  const readinessRows: Array<Record<string, unknown>> = [];
+  let trainingStatusRaw: unknown = null;
+  let racePredRaw: unknown = null;
+  let lactateRaw: unknown = null;
+  const respirationRows: Array<Record<string, unknown>> = [];
+  let prRaw: unknown = null;
+  let gearRaw: unknown = null;
 
   for (const item of fetched) {
     if (!item.data) continue;
@@ -768,11 +962,31 @@ export async function syncGarminPersonalData(
       fitnessAgeRaw = item.data;
     } else if (item.kind === 'daily_hr_today' && typeof item.data === 'object' && !Array.isArray(item.data)) {
       dailyHrToday = item.data as Record<string, unknown>;
+    } else if (item.kind === 'readiness_today' || item.kind === 'readiness_yesterday') {
+      readinessRows.push(...asArrayOfObjects(item.data));
+      if (!Array.isArray(item.data) && typeof item.data === 'object') {
+        readinessRows.push(item.data as Record<string, unknown>);
+      }
+    } else if (item.kind === 'training_status') {
+      trainingStatusRaw = item.data;
+    } else if (item.kind === 'race_predictions') {
+      racePredRaw = item.data;
+    } else if (item.kind === 'lactate_threshold') {
+      lactateRaw = item.data;
+    } else if (item.kind === 'respiration_today' && typeof item.data === 'object' && !Array.isArray(item.data)) {
+      respirationRows.push(item.data as Record<string, unknown>);
+    } else if (item.kind === 'personal_records') {
+      prRaw = item.data;
+    } else if (item.kind === 'gear') {
+      gearRaw = item.data;
     }
   }
 
-  // Flatten sleep scores & nested baseline objects so normalizeGarmlinkHealth / buildGarmlinkHealthHistory parse every field cleanly
-  const normalizedSleepRows = sleepRows.map((s) => {
+  // Merge duplicate sleep rows for the same day so richer `sleep_today` fields never get shadowed by sparse range rows
+  const sleepByDay = new Map<string, Record<string, unknown>>();
+  for (const s of sleepRows) {
+    const day = String(s.calendarDate ?? s.day ?? s.date ?? '').slice(0, 10);
+    if (!day) continue;
     const scores =
       s.sleepScores && typeof s.sleepScores === 'object'
         ? (s.sleepScores as Record<string, unknown>)
@@ -782,9 +996,9 @@ export async function syncGarminPersonalData(
         ? (scores.overall as Record<string, unknown>)
         : {};
     const sleepSec = toNum(s.sleepTimeSeconds ?? s.totalSleepSeconds);
-    return {
+    const norm: Record<string, unknown> = {
       ...s,
-      day: String(s.calendarDate ?? s.day ?? s.date ?? '').slice(0, 10),
+      day,
       sleepScore: toNum(s.sleepScore ?? overall.value ?? s.overallScore),
       total_min: sleepSec !== null && sleepSec > 0 ? Math.round(sleepSec / 60) : toNum(s.total_min),
       deep_min: toNum(s.deepSleepSeconds) !== null ? Math.round(toNum(s.deepSleepSeconds)! / 60) : toNum(s.deep_min),
@@ -792,74 +1006,184 @@ export async function syncGarminPersonalData(
       rem_min: toNum(s.remSleepSeconds) !== null ? Math.round(toNum(s.remSleepSeconds)! / 60) : toNum(s.rem_min),
       awake_min: toNum(s.awakeSleepSeconds) !== null ? Math.round(toNum(s.awakeSleepSeconds)! / 60) : toNum(s.awake_min),
       avg_spo2: toNum(s.averageSpO2Value ?? s.avg_spo2),
-      avg_respiration: toNum(s.averageRespirationValue ?? s.avg_respiration),
+      avg_respiration: toNum(s.averageRespirationValue ?? s.avgSleepRespirationValue ?? s.avg_respiration),
       resting_hr: toNum(s.restingHeartRate ?? s.resting_hr),
       overnight_hrv: toNum(s.avgOvernightHrv ?? s.overnight_hrv),
     };
-  });
+    const prev = sleepByDay.get(day);
+    if (!prev) {
+      sleepByDay.set(day, norm);
+    } else {
+      const combined = { ...prev };
+      for (const [k, v] of Object.entries(norm)) {
+        if (v !== null && v !== undefined) combined[k] = v;
+      }
+      sleepByDay.set(day, combined);
+    }
+  }
+  const normalizedSleepRows = [...sleepByDay.values()].sort((a, b) =>
+    String(b.day ?? '').localeCompare(String(a.day ?? ''))
+  );
 
-  const normalizedHrvRows = hrvRows.map((h) => {
+  // Merge duplicate HRV rows per day
+  const hrvByDay = new Map<string, Record<string, unknown>>();
+  for (const h of hrvRows) {
+    const day = String(h.calendarDate ?? h.day ?? h.date ?? '').slice(0, 10);
+    if (!day) continue;
     const base =
       h.baseline && typeof h.baseline === 'object'
         ? (h.baseline as Record<string, unknown>)
         : {};
-    return {
+    const norm: Record<string, unknown> = {
       ...h,
-      day: String(h.calendarDate ?? h.day ?? h.date ?? '').slice(0, 10),
+      day,
       last_night_avg: toNum(h.lastNightAvg ?? h.last_night_avg),
       weekly_avg: toNum(h.weeklyAvg ?? h.weekly_avg),
       baseline_low: toNum(h.balancedLow ?? base.balancedLow ?? h.baseline_low),
       baseline_high: toNum(h.balancedUpper ?? base.balancedUpper ?? h.baseline_high),
       status: h.status ?? h.hrvStatus,
     };
-  });
+    const prev = hrvByDay.get(day);
+    if (!prev) {
+      hrvByDay.set(day, norm);
+    } else {
+      const combined = { ...prev };
+      for (const [k, v] of Object.entries(norm)) {
+        if (v !== null && v !== undefined) combined[k] = v;
+      }
+      hrvByDay.set(day, combined);
+    }
+  }
+  const normalizedHrvRows = [...hrvByDay.values()].sort((a, b) =>
+    String(b.day ?? '').localeCompare(String(a.day ?? ''))
+  );
 
-  const normalizedSummaryRows = summaryRows.map((d) => ({
-    ...d,
-    day: String(d.calendarDate ?? d.day ?? d.date ?? '').slice(0, 10),
-    steps: toNum(d.totalSteps ?? d.steps),
-    step_goal: toNum(d.dailyStepGoal ?? d.step_goal),
-    calories: toNum(d.totalKilocalories ?? d.calories),
-    bmr_calories: toNum(d.bmrKilocalories ?? d.bmr_calories),
-    active_calories: toNum(d.activeKilocalories ?? d.active_calories),
-    floors: toNum(d.floorsAscended ?? d.floors),
-    stress_avg: toNum(d.averageStressLevel ?? d.stress_avg),
-    stress_max: toNum(d.maxStressLevel ?? d.stress_max),
-    resting_hr: toNum(d.restingHeartRate ?? d.resting_hr),
-    resting_hr_avg_7d: toNum(d.lastSevenDaysAvgRestingHeartRate ?? d.resting_hr_avg_7d),
-    bb_highest: toNum(d.bodyBatteryHighestValue ?? d.bb_highest),
-    bb_lowest: toNum(d.bodyBatteryLowestValue ?? d.bb_lowest),
-    bb_at_wake: toNum(d.bodyBatteryAtWakeTime ?? d.bb_at_wake),
-    bb_charged: toNum(d.bodyBatteryChargedValue ?? d.bb_charged),
-    bb_drained: toNum(d.bodyBatteryDrainedValue ?? d.bb_drained),
-    body_battery: toNum(d.bodyBatteryMostRecentValue ?? d.bodyBatteryHighestValue ?? d.body_battery),
-    intensity_minutes_goal: toNum(d.intensityMinutesGoal ?? d.intensity_minutes_goal),
-  }));
+  const bbByDay = extractBodyBatteryByDay(bodyBatteryRaw);
+
+  const summaryByDay = new Map<string, Record<string, unknown>>();
+  for (const d of summaryRows) {
+    const day = String(d.calendarDate ?? d.day ?? d.date ?? '').slice(0, 10);
+    if (!day) continue;
+    const bb = bbByDay.get(day);
+    const norm: Record<string, unknown> = {
+      ...d,
+      day,
+      steps: toNum(d.totalSteps ?? d.steps),
+      step_goal: toNum(d.dailyStepGoal ?? d.step_goal),
+      calories: toNum(d.totalKilocalories ?? d.calories),
+      bmr_calories: toNum(d.bmrKilocalories ?? d.bmr_calories),
+      active_calories: toNum(d.activeKilocalories ?? d.active_calories),
+      floors: toNum(d.floorsAscended ?? d.floors),
+      stress_avg: toNum(d.averageStressLevel ?? d.stress_avg),
+      stress_max: toNum(d.maxStressLevel ?? d.stress_max),
+      resting_hr: toNum(d.restingHeartRate ?? d.resting_hr),
+      resting_hr_avg_7d: toNum(d.lastSevenDaysAvgRestingHeartRate ?? d.resting_hr_avg_7d),
+      bb_highest: toNum(d.bodyBatteryHighestValue ?? d.bb_highest) ?? bb?.bb_highest ?? null,
+      bb_lowest: toNum(d.bodyBatteryLowestValue ?? d.bb_lowest) ?? bb?.bb_lowest ?? null,
+      bb_at_wake: toNum(d.bodyBatteryAtWakeTime ?? d.bb_at_wake),
+      bb_charged: toNum(d.bodyBatteryChargedValue ?? d.bb_charged) ?? bb?.bb_charged ?? null,
+      bb_drained: toNum(d.bodyBatteryDrainedValue ?? d.bb_drained) ?? bb?.bb_drained ?? null,
+      body_battery:
+        toNum(d.bodyBatteryMostRecentValue ?? d.bodyBatteryHighestValue ?? d.body_battery) ??
+        bb?.body_battery ??
+        null,
+      intensity_minutes_goal: toNum(d.intensityMinutesGoal ?? d.intensity_minutes_goal),
+      moderate_min: toNum(d.moderateIntensityMinutes ?? d.moderate_min),
+      vigorous_min: toNum(d.vigorousIntensityMinutes ?? d.vigorous_min),
+      avg_sleep_respiration: toNum(d.avgSleepRespirationValue ?? d.avg_sleep_respiration),
+      avg_waking_respiration: toNum(d.avgWakingRespirationValue ?? d.avg_waking_respiration),
+      avg_spo2: toNum(d.averageSpo2 ?? d.averageSpO2Value ?? d.avg_spo2),
+      latest_spo2: toNum(d.latestSpo2 ?? d.latest_spo2),
+    };
+    const prev = summaryByDay.get(day);
+    if (!prev) {
+      summaryByDay.set(day, norm);
+    } else {
+      const combined = { ...prev };
+      for (const [k, v] of Object.entries(norm)) {
+        if (v !== null && v !== undefined) combined[k] = v;
+      }
+      summaryByDay.set(day, combined);
+    }
+  }
+
+  // Ensure days that only appeared in Body Battery reports still contribute BB metrics
+  for (const [day, bb] of bbByDay.entries()) {
+    if (!summaryByDay.has(day)) {
+      summaryByDay.set(day, { day, ...bb });
+    }
+  }
 
   if (dailyHrToday) {
     const rhr = toNum(dailyHrToday.restingHeartRate);
     const rhr7 = toNum(dailyHrToday.lastSevenDaysAvgRestingHeartRate);
-    const existing = normalizedSummaryRows.find((r) => r.day === todayStr);
+    const existing = summaryByDay.get(todayStr);
     if (existing) {
-      if (existing.resting_hr === null && rhr !== null) existing.resting_hr = rhr;
-      if (existing.resting_hr_avg_7d === null && rhr7 !== null) existing.resting_hr_avg_7d = rhr7;
+      if (existing.resting_hr == null && rhr !== null) existing.resting_hr = rhr;
+      if (existing.resting_hr_avg_7d == null && rhr7 !== null) existing.resting_hr_avg_7d = rhr7;
     } else if (rhr !== null) {
-      normalizedSummaryRows.push({
+      summaryByDay.set(todayStr, {
         day: todayStr,
         resting_hr: rhr,
         resting_hr_avg_7d: rhr7,
-      } as (typeof normalizedSummaryRows)[number]);
+      });
+    }
+  }
+
+  const normalizedSummaryRows = [...summaryByDay.values()].sort((a, b) =>
+    String(b.day ?? '').localeCompare(String(a.day ?? ''))
+  );
+
+  // Build synthetic respiration rows from sleep/summary when dedicated respiration endpoint isn't returned
+  const combinedRespirationRows: Array<Record<string, unknown>> = [...respirationRows];
+  if (combinedRespirationRows.length === 0) {
+    for (const s of normalizedSleepRows.slice(0, 7)) {
+      const day = String(s.day ?? '');
+      const sleepResp = toNum(s.avg_respiration);
+      const sumDay = summaryByDay.get(day);
+      const wakeResp = sumDay ? toNum(sumDay.avg_waking_respiration) : null;
+      if (day && (sleepResp !== null || wakeResp !== null)) {
+        combinedRespirationRows.push({
+          day,
+          avg_sleep: sleepResp,
+          avg_waking: wakeResp,
+        });
+      }
+    }
+  }
+
+  // Map raw aerobic/anaerobic TE by activityId so we never lose Training Effect on Personal API rows
+  const teById = new Map<string, { aero?: number; anaero?: number }>();
+  for (const r of rawActivities) {
+    const id = String(r.activityId ?? r.id ?? '').replace(/^garmin-/, '');
+    if (!id) continue;
+    const aero = toNum(r.aerobicTrainingEffect);
+    const anaero = toNum(r.anaerobicTrainingEffect);
+    if (aero !== null || anaero !== null) {
+      teById.set(id, {
+        ...(aero !== null ? { aero: Number(aero.toFixed(1)) } : {}),
+        ...(anaero !== null ? { anaero: Number(anaero.toFixed(1)) } : {}),
+      });
     }
   }
 
   // Normalize activities & tag as garmin_direct
-  const activities = normalizeGarmlinkActivities(rawActivities).map((a) => ({
-    ...a,
-    source: 'garmin_direct' as WatchActivity['source'],
-    source_label: 'Garmin Connect Direct',
-  }));
+  const activities = normalizeGarmlinkActivities(rawActivities).map((a) => {
+    const rawId = a.id.replace(/^garmin-/, '');
+    const te = teById.get(rawId);
+    return {
+      ...a,
+      ...(a.aerobic_te == null && te?.aero != null ? { aerobic_te: te.aero } : {}),
+      ...(a.anaerobic_te == null && te?.anaero != null ? { anaerobic_te: te.anaero } : {}),
+      source: 'garmin_direct' as WatchActivity['source'],
+      source_label: 'Garmin Connect Direct',
+    };
+  });
 
-  const prs = derivePrsFromRawActivities(rawActivities);
+  const derivedPrs = derivePrsFromRawActivities(rawActivities);
+  const officialPrs = prRaw ? normalizeGarmlinkPrs(prRaw) : [];
+  const prs = mergeEffortsByDistance(officialPrs, derivedPrs);
+  const gear = gearRaw ? normalizeGarmlinkGear(gearRaw) : [];
   const vo2maxHistory = extractPersonalVo2MaxHistory(vo2Rows);
 
   const coreHealth = normalizeGarmlinkHealth(
@@ -868,6 +1192,7 @@ export async function syncGarminPersonalData(
       sleepRaw: normalizedSleepRows,
       batteryRaw: bodyBatteryRaw,
       summaryRaw: normalizedSummaryRows,
+      trainingRaw: trainingStatusRaw,
     },
     activities,
     todayStr
@@ -903,20 +1228,27 @@ export async function syncGarminPersonalData(
     }
   }
 
+  const anchorHealthDate = coreHealth?.date ?? todayStr;
   const { vo2max_running, ...extras } = normalizeGarminExtras(
     {
+      prRaw,
       sleepRaw: normalizedSleepRows,
       summaryRaw: normalizedSummaryRows,
+      readinessRaw: readinessRows.length > 0 ? readinessRows : undefined,
+      racePredRaw,
       vo2maxRaw: vo2Rows,
       spo2Raw: spo2Rows,
       stressRaw,
+      respirationRaw: combinedRespirationRows.length > 0 ? combinedRespirationRows : undefined,
       stepsRaw,
+      lactateRaw,
       fitnessAgeRaw,
     },
-    coreHealth?.date ?? todayStr
+    anchorHealthDate
   );
 
-  const loadStats = computeTrainingLoadFromActivities(rawActivities, coreHealth?.date ?? todayStr);
+  const loadStats = computeTrainingLoadFromActivities(rawActivities, anchorHealthDate);
+  const intensityStats = computeIntensityStatsFromSummaries(normalizedSummaryRows, anchorHealthDate);
 
   let health: HealthSnapshot | null = coreHealth;
   if (!health && (Object.keys(extras).length > 0 || vo2maxHistory.length > 0 || parsedHrZones)) {
@@ -953,10 +1285,19 @@ export async function syncGarminPersonalData(
     if (latestVo2 !== null) merged.vo2max = latestVo2;
     if (parsedHrZones) merged.hr_zones = parsedHrZones;
     if (vo2maxHistory.length > 0) merged.vo2max_history = vo2maxHistory;
-    if (loadStats.acuteLoad !== null) merged.acute_load = loadStats.acuteLoad;
-    if (loadStats.chronicLoad !== null) merged.chronic_load = loadStats.chronicLoad;
-    if (loadStats.acwrRatio !== null) merged.acwr_ratio = loadStats.acwrRatio;
-    if (loadStats.acwrStatus !== null) merged.acwr_status = loadStats.acwrStatus;
+    if (merged.acute_load == null && loadStats.acuteLoad !== null) merged.acute_load = loadStats.acuteLoad;
+    if (merged.chronic_load == null && loadStats.chronicLoad !== null) merged.chronic_load = loadStats.chronicLoad;
+    if (merged.acwr_ratio == null && loadStats.acwrRatio !== null) merged.acwr_ratio = loadStats.acwrRatio;
+    if (merged.acwr_status == null && loadStats.acwrStatus !== null) merged.acwr_status = loadStats.acwrStatus;
+    if (merged.intensity_weekly_total == null && intensityStats.weeklyTotal !== null) {
+      merged.intensity_weekly_total = intensityStats.weeklyTotal;
+    }
+    if (merged.intensity_week_goal == null && intensityStats.weekGoal !== null) {
+      merged.intensity_week_goal = intensityStats.weekGoal;
+    }
+    if (merged.vigorous_minutes_avg == null && intensityStats.vigorousAvg !== null) {
+      merged.vigorous_minutes_avg = intensityStats.vigorousAvg;
+    }
     health = merged as unknown as HealthSnapshot;
   }
 
@@ -1004,7 +1345,7 @@ export async function syncGarminPersonalData(
   return {
     activities,
     prs,
-    gear: [],
+    gear,
     health,
     health_history: healthHistory,
     strength_activities: strengthActivities,

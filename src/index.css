@@ -24,12 +24,16 @@
 
 :root {
   --ease-rk: cubic-bezier(0.22, 1, 0.36, 1);
+  --rk-safe-top: env(safe-area-inset-top, 0px);
+  --rk-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 @layer base {
   html {
     background-color: #111621;
     color-scheme: dark;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
@@ -37,8 +41,10 @@
     background-color: #111621;
     color: #F8FAFC;
     letter-spacing: -0.005em;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, h4 {
@@ -50,6 +56,7 @@
   button:not(:disabled),
   [role="button"] {
     cursor: pointer;
+    touch-action: manipulation;
   }
 
   ::-webkit-scrollbar {
@@ -70,6 +77,14 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.rk-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.rk-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .rk-keycap {
@@ -179,6 +194,71 @@ input[type="range"].racekit-slider::-moz-range-thumb {
 
 .rk-rise-in {
   animation: rk-rise-in 220ms var(--ease-rk) both;
+}
+
+/* Mobile phone ergonomics, safe areas & bottom tab bar clearance */
+@media (max-width: 1023px) {
+  #root > div > div > div > header {
+    padding-top: var(--rk-safe-top);
+    height: calc(3.5rem + var(--rk-safe-top));
+    background-color: rgba(17, 22, 33, 0.92);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+
+  #root main {
+    padding-bottom: calc(5.5rem + var(--rk-safe-bottom));
+  }
+}
+
+@media (max-width: 639px) {
+  /* Prevent iOS Safari auto-zoom when focusing text inputs on phones */
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="search"],
+  input[type="number"],
+  input[type="date"],
+  input[type="time"],
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+
+  /* Compact, breathing mobile workspace padding */
+  #root main {
+    padding-left: 0.875rem;
+    padding-right: 0.875rem;
+    padding-top: 1rem;
+  }
+
+  /* Keep horizontal sub-tab bars and data tables flick-scrollable without visible scrollbars */
+  nav[aria-label="Watch sections"],
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Ensure full-screen RunDetailDrawer respects iPhone notch & home indicator */
+  [data-testid="run-detail-drawer"] aside {
+    max-width: 100vw;
+    border-left-width: 0;
+    padding-top: var(--rk-safe-top);
+    padding-bottom: var(--rk-safe-bottom);
+  }
+
+  [data-testid="run-detail-drawer"] aside > div {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  /* Keep toast notifications safely clear of the mobile notch & edges */
+  [aria-live="polite"] {
+    left: 0.75rem;
+    right: 0.75rem;
+    top: calc(4rem + var(--rk-safe-top));
+    width: auto;
+    max-width: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

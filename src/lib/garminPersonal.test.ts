@@ -7,13 +7,14 @@ import {
   clearBearerTokenCache,
   derivePrsFromRawActivities,
   exchangePersonalApiKey,
+  extractBodyBatteryByDay,
   extractPersonalVo2MaxHistory,
   parseJwtExpiryMs,
   splitDateRange,
   syncGarminPersonalData,
 } from './garminPersonalClient';
 import { extractFitFromArchive } from './garminPersonalFit';
-import { createGarminPersonalRouter } from './garminPersonalRouter';
+import { createGarminPersonalRouter, mergeHybridSupplement } from './garminPersonalRouter';
 
 function makeFakeJwt(expSec: number): string {
   const hdr = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
@@ -71,7 +72,7 @@ test('extractFitFromArchive extracts .FIT from deflated ZIP, stored ZIP, and raw
   assert.deepEqual(extractFitFromArchive(makeSimpleZip('12345_ACTIVITY.fit', fakeFit, false)), fakeFit);
 });
 
-test('exchangePersonalApiKey parses plain-text JWT, caches 24h, and derives running PRs + VO2max', async () => {
+test('exchangePersonalApiKey parses plain-text JWT, caches 24h, derives PRs/VO2max/intensity/BB, and ignores 403 on optional endpoints', async () => {
   clearBearerTokenCache();
   const futureExp = Math.floor(Date.now() / 1000) + 86400;
   const jwt = makeFakeJwt(futureExp);
@@ -98,6 +99,8 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, and derives runn
             duration: 1144.75,
             averageHR: 190,
             maxHR: 201,
+            aerobicTrainingEffect: 4.3,
+            anaerobicTrainingEffect: 2.6,
             activityTrainingLoad: 185,
             fastestSplit_1000: 197.7,
             fastestSplit_1609: 318.9,
@@ -123,7 +126,23 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, and derives runn
     }
     if (u.includes('/sleep-service/sleep/dailySleepSummariesByDate')) {
       return new Response(
-        JSON.stringify([{ calendarDate: '2026-12-20', sleepTimeSeconds: 28800, deepSleepSeconds: 5400, lightSleepSeconds: 16200, remSleepSeconds: 7200, sleepScores: { overall: { value: 84 } } }]),
+        JSON.stringify([{ calendarDate: '2026-12-20', sleepTimeSeconds: 28800, deepSleepSeconds: 5400, lightSleepSeconds: 16200, remSleepSeconds: 7200, averageRespirationValue: 13.5, sleepScores: { overall: { value: 84 } } }]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/usersummary-service/v2/dailysummaries')) {
+      return new Response(
+        JSON.stringify([
+          { calendarDate: '2026-12-20', totalSteps: 9120, dailyStepGoal: 8000, moderateIntensityMinutes: 30, vigorousIntensityMinutes: 45, intensityMinutesGoal: 150 },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/wellness-service/wellness/bodyBattery/reports/daily')) {
+      return new Response(
+        JSON.stringify([
+          { date: '2026-12-20', charged: 42, drained: 28, bodyBatteryValuesArray: [[1000, 40], [2000, 88], [3000, 74]] },
+        ]),
         { status: 200 }
       );
     }
@@ -132,6 +151,10 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, and derives runn
         JSON.stringify([{ sport: 'RUNNING', zone1Floor: 104, zone2Floor: 125, zone3Floor: 146, zone4Floor: 166, zone5Floor: 187, maxHeartRateUsed: 208 }]),
         { status: 200 }
       );
+    }
+    // Simulate Garmin Personal API returning 403 on optional endpoints outside key scope
+    if (u.includes('trainingreadiness') || u.includes('gear-service') || u.includes('racepredictions')) {
+      return new Response('Forbidden', { status: 403 });
     }
     return new Response(JSON.stringify([]), { status: 200 });
   }) as typeof fetch;
@@ -153,16 +176,118 @@ test('exchangePersonalApiKey parses plain-text JWT, caches 24h, and derives runn
 
   assert.equal(synced.activities.length, 1);
   assert.equal(synced.activities[0].source, 'garmin_direct');
+  assert.equal(synced.activities[0].aerobic_te, 4.3);
+  assert.equal(synced.activities[0].anaerobic_te, 2.6);
   assert.equal(synced.health?.vo2max, 54.6); // Running only, never cycling 62.0
   assert.equal(synced.health?.hrv_last_night, 64);
   assert.equal(synced.health?.sleep_score, 84);
-  assert.equal(synced.prs.length, 3); // 1K, 1 Mile, 5K derived automatically
+  assert.equal(synced.health?.body_battery, 74); // From bodyBatteryValuesArray latest reading
+  assert.equal(synced.health?.bb_highest, 88);
+  assert.equal(synced.health?.intensity_weekly_total, 120); // 30 mod + 2*45 vig
+  assert.equal(synced.health?.intensity_week_goal, 150);
+  assert.equal(synced.health?.respiration_avg_sleep, 13.5);
+  assert.equal(synced.prs.length, 3);
   assert.equal(synced.health?.hr_zones?.length, 5);
+  assert.equal(synced.warnings.length, 0); // Optional 403s must never add noisy warnings
+
+  const bbMap = extractBodyBatteryByDay([{ date: '2026-12-20', bodyBatteryValuesArray: [[1, 35], [2, 92], [3, 61]] }]);
+  assert.equal(bbMap.get('2026-12-20')?.bb_highest, 92);
+  assert.equal(bbMap.get('2026-12-20')?.body_battery, 61);
 
   const vo2Hist = extractPersonalVo2MaxHistory([{ calendarDate: '2026-12-19', generic: { sport: 'RUNNING', vo2MaxPreciseValue: 54.6 } }]);
   assert.equal(vo2Hist[0].precise, 54.6);
   const prs = derivePrsFromRawActivities([{ activityType: { typeKey: 'running' }, startTimeLocal: '2026-12-19', distance: 5000, duration: 1140 }]);
   assert.equal(prs[0].label, '5K');
+});
+
+test('mergeHybridSupplement enriches missing Garmin Direct metrics without overwriting live Direct data', () => {
+  const direct = {
+    activities: [],
+    prs: [{ id: 'gm-pr-5k', distance_m: 5000, time_s: 1145, label: '5K', date: '2026-11-21', source: 'garmin_pr' as const }],
+    gear: [],
+    health: {
+      date: '2026-12-20',
+      vo2max: 54.6,
+      hrv_last_night: 64,
+      hrv_weekly_avg: 61,
+      hrv_status: 'BALANCED' as const,
+      hrv_baseline_low: 48,
+      hrv_baseline_high: 74,
+      sleep_score: 84,
+      sleep_hours: 8.0,
+      body_battery: 74,
+      resting_hr: 55,
+      stress_avg: 24,
+      load_anaerobic: null,
+      load_aerobic_low: null,
+      load_aerobic_high: null,
+      consecutive_run_days: 3,
+      source: 'garmin_direct' as const,
+      synced_at: '2026-12-20T12:00:00Z',
+    },
+    health_history: [],
+    strength_activities: [],
+    strength_history: [],
+    vo2max_history: [],
+    hr_zone_floors: null,
+    days_synced: 365,
+    endpoints_called: ['/activitylist-service/activities/search/activities'],
+    warnings: [],
+    synced_at: '2026-12-20T12:00:00Z',
+  };
+
+  const merged = mergeHybridSupplement(direct, {
+    health_patch: {
+      lthr_bpm: 185,
+      running_ftp_w: 256,
+      training_status_phrase: 'PRODUCTIVE_3',
+      load_aerobic_low: 357,
+      load_aerobic_low_min: 681,
+      readiness: {
+        date: '2026-12-20',
+        score: 72,
+        level: 'MODERATE',
+        feedback: 'GOOD',
+        recovery_hours: 14,
+        factors: {
+          sleep_score_pct: 84,
+          recovery_pct: 70,
+          hrv_pct: 90,
+          sleep_history_pct: 75,
+          stress_history_pct: 80,
+          acwr_pct: 85,
+        },
+      },
+      garmin_race_predictions: { time_5k_s: 1113, time_10k_s: 2410, time_half_s: 5480, time_marathon_s: 12000 },
+    },
+    gear: [
+      {
+        gear_id: 'shoe-1',
+        name: 'Trainers',
+        brand: 'Nike',
+        model: 'Pegasus',
+        type: 'Shoes',
+        category: 'Running Shoes',
+        distance_m: 414700,
+        distance_miles: 257.7,
+        max_distance_miles: 400,
+        percent_worn: 64,
+        status: 'Active',
+        date_added: '2026-09-07',
+      },
+    ],
+    prs: [{ id: 'gm-pr-1-mile', distance_m: 1609.344, time_s: 318.88, label: '1 Mile', date: '2026-11-19', source: 'garmin_pr' }],
+    tools_called: ['garmlink_readiness_get', 'garmlink_gear_list'],
+  });
+
+  assert.equal(merged.health?.hrv_last_night, 64); // Direct value preserved
+  assert.equal(merged.health?.lthr_bpm, 185);
+  assert.equal(merged.health?.readiness?.score, 72);
+  assert.equal(merged.health?.training_status_phrase, 'PRODUCTIVE_3');
+  assert.equal(merged.health?.load_aerobic_low, 357);
+  assert.equal(merged.health?.garmin_race_predictions?.time_5k_s, 1113);
+  assert.equal(merged.gear.length, 1);
+  assert.equal(merged.prs.length, 2);
 });
 
 test('garminPersonalRouter: sealed HttpOnly cookie persists key across simulated server restart', async () => {
@@ -212,9 +337,10 @@ test('garminPersonalRouter: sealed HttpOnly cookie persists key across simulated
   try {
     const st = (await fetch(`${s2.origin}/api/garmin/status`, {
       headers: { Cookie: cookiePair },
-    }).then((r) => r.json())) as { connected: boolean; source: string };
+    }).then((r) => r.json())) as { connected: boolean; source: string; hybrid_garmlink_linked: boolean };
     assert.equal(st.connected, true);
     assert.equal(st.source, 'garmin_direct');
+    assert.equal(st.hybrid_garmlink_linked, false);
   } finally {
     await new Promise<void>((r) => s2.server.close(() => r()));
   }

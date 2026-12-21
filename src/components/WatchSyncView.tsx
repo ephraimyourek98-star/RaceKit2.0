@@ -935,7 +935,7 @@ export function WatchSyncView({
 
         {/* Desktop aligned Distance / Pace / Score / Chevron */}
         <span className="hidden text-right font-mono text-sm font-medium tabular-nums text-ink sm:block">
-          {formatDist(activity.distance_m)}
+          {isTrackWorkoutActivity(activity) ? formatTrackMeters(activity.distance_m) : formatDist(activity.distance_m)}
         </span>
         <span className="hidden text-right font-mono text-sm tabular-nums text-ink-secondary sm:block">
           {formatPaceUnit(activity.duration_s, activity.distance_m)}

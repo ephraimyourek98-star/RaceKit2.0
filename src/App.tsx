@@ -881,8 +881,30 @@ export default function App() {
             }${data.health?.garmin_race_predictions ? ', race forecast' : ''} (${toolsCalled.length} endpoints)`,
             'success'
           );
-          if (data.refresh_trigger_status === 'started' || data.refresh_trigger_status === 'queued') {
-            notify('Started Garmin refresh on Garmlink — sync again in ~30s if a brand-new run is still uploading', 'info');
+          if (data.refresh_trigger_status === 'started' || data.refresh_trigger_status === 'queued' || data.refresh_trigger_status === 'already_running') {
+            const baselineSyncAt = (data as { garmin_last_sync_at?: string | null }).garmin_last_sync_at ?? null;
+            let checks = 0;
+            const pollFinish = async () => {
+              checks += 1;
+              if (checks > 8) return;
+              try {
+                const stHeaders: Record<string, string> = {};
+                if (token) stHeaders.Authorization = `Bearer ${token}`;
+                const sb = await getSupabaseAccessToken();
+                if (sb) stHeaders['x-supabase-token'] = sb;
+                const stRes = await fetch('/api/garmlink/refresh-status', { headers: stHeaders, credentials: 'same-origin' });
+                if (!stRes.ok) return;
+                const st = (await stRes.json()) as { running?: boolean; queued?: boolean; last_sync_at?: string | null };
+                const updated = Boolean(st.last_sync_at && st.last_sync_at !== baselineSyncAt);
+                if (updated || (!st.running && !st.queued && checks >= 2)) {
+                  void syncFromGarmlink(null, { triggerRefresh: false });
+                  return;
+                }
+              } catch {}
+              window.setTimeout(() => void pollFinish(), 15_000);
+            };
+            window.setTimeout(() => void pollFinish(), 15_000);
+            notify('Syncing fresh data from Garmin Connect — RaceKit will update automatically when ready', 'info');
           } else if (data.refresh_in_progress) {
             notify('Garmlink is still finishing a refresh from Garmin. Sync again in ~30s for the newest entries.', 'info');
           }

@@ -14,7 +14,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import { formatPace, formatTime } from '../lib/predictionEngine';
+import { formatTime } from '../lib/predictionEngine';
 import {
   analyzeRun,
   formatTrainingEffectLabel,
@@ -53,11 +53,28 @@ function fmtDurShort(sec: number | null | undefined): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
-function speedToPaceFmt(mps: number | null | undefined, useMetric: boolean): string {
-  if (mps == null || !Number.isFinite(mps) || mps <= 0.5) return '—';
-  return useMetric
-    ? `${formatPace(1000 / mps)}/km`
-    : `${formatPace(1609.344 / mps)}/mi`;
+/** Format seconds-per-unit strictly as M:SS with NO hardcoded "/mi" suffix. */
+function fmtPaceCore(secPerUnit: number | null | undefined): string {
+  if (secPerUnit == null || !Number.isFinite(secPerUnit) || secPerUnit <= 0) return '—';
+  let m = Math.floor(secPerUnit / 60);
+  let s = Math.round(secPerUnit % 60);
+  if (s === 60) {
+    m += 1;
+    s = 0;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function fmtPaceWithUnit(secPerUnit: number | null | undefined, useMetric: boolean): string {
+  const core = fmtPaceCore(secPerUnit);
+  if (core === '—') return '—';
+  return `${core}${useMetric ? '/km' : '/mi'}`;
+}
+
+function speedToPaceFmt(mps: number | null | undefined, useMetric: boolean): string | null {
+  if (mps == null || !Number.isFinite(mps) || mps <= 0.5) return null;
+  const sec = useMetric ? 1000 / mps : 1609.344 / mps;
+  return fmtPaceWithUnit(sec, useMetric);
 }
 
 function teBadgeClasses(raw: string | null | undefined): string {
@@ -77,13 +94,31 @@ function teBadgeClasses(raw: string | null | undefined): string {
   return 'border-white/[0.14] bg-[#222C3D] text-[#CBD5E1]';
 }
 
-function StatRow({ label, value }: { label: string; value: string }) {
+function StatCard({
+  title,
+  rows,
+}: {
+  title: string;
+  rows: Array<{ label: string; value: string | null | undefined }>;
+}) {
+  const visible = rows.filter(
+    (r): r is { label: string; value: string } =>
+      typeof r.value === 'string' && r.value.trim().length > 0 && r.value.trim() !== '—'
+  );
+  if (visible.length === 0) return null;
   return (
-    <div className="flex items-baseline justify-between gap-4 py-2 text-xs">
-      <span className="text-[#94A3B8]">{label}</span>
-      <span className="font-medium tabular-nums text-[#F8FAFC] text-right whitespace-nowrap">
-        {value}
-      </span>
+    <div className="rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
+      <h3 className="mb-1 text-xs font-semibold text-[#F8FAFC]">{title}</h3>
+      <div className="divide-y divide-white/[0.08]">
+        {visible.map((r) => (
+          <div key={r.label} className="flex items-baseline justify-between gap-4 py-2 text-xs">
+            <span className="text-[#94A3B8]">{r.label}</span>
+            <span className="font-medium tabular-nums text-[#F8FAFC] text-right whitespace-nowrap">
+              {r.value}
+            </span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -109,7 +144,7 @@ export function RunDetailDrawer({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [splitFilter, setSplitFilter] = useState<'work' | 'all'>('work');
 
-  // Inline Run Coach state (lives directly on runs until full Coach tab returns in summer)
+  // Inline Run Coach state
   const [coachOpen, setCoachOpen] = useState(false);
   const [coachDraft, setCoachDraft] = useState('');
   const [coachMsgs, setCoachMsgs] = useState<InlineMsg[]>([]);
@@ -199,11 +234,11 @@ export function RunDetailDrawer({
 
   const isTrack = isTrackWorkoutActivity(activity);
   const isMetric = unitSystem === 'metric';
-  // Track workouts always show splits in km/m; other runs show miles (or km if toggled)
+  // Track workouts always show splits in metric (m / km); road/XC follow unitSystem (default miles)
   const useMetricSplits = isTrack || isMetric;
 
   const workSplits = splits.filter((s) => s.split_role === 'work');
-  const hasIntervalSplits = workSplits.length >= 2;
+  const hasIntervalSplits = Boolean(intervals && intervals.work_count >= 2 && workSplits.length >= 2);
   const visibleSplits = hasIntervalSplits && splitFilter === 'work' ? workSplits : splits;
 
   const debrief = analyzeRun(activity, {
@@ -267,8 +302,8 @@ export function RunDetailDrawer({
         if (r.pace_s_per_km! < fastest.pace_s_per_km!) fastest = r;
         if (r.pace_s_per_km! > slowest.pace_s_per_km!) slowest = r;
       }
-      const fastFmt = `${formatPace(fastest.pace_s_per_km!)}/km`;
-      const slowFmt = `${formatPace(slowest.pace_s_per_km!)}/km`;
+      const fastFmt = fmtPaceWithUnit(fastest.pace_s_per_km!, true);
+      const slowFmt = fmtPaceWithUnit(slowest.pace_s_per_km!, true);
       displayWell.unshift({
         title: `Interval range: ${fastFmt} fastest rep`,
         detail: `${validReps.length} active reps ranged from ${fastFmt} (${fastest.distance_m} m) to ${slowFmt} (${slowest.distance_m} m).`,
@@ -299,26 +334,26 @@ export function RunDetailDrawer({
       if (spreadS <= 10) {
         displayWell.unshift({
           title: 'Even pacing across splits',
-          detail: `Full splits stayed within ${spreadS}s/mi (${formatPace(fastest.pace_s_per_mi!)} on split ${fastest.label} to ${formatPace(slowest.pace_s_per_mi!)} on split ${slowest.label}).`,
+          detail: `Full splits stayed within ${spreadS}s/mi (${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)} on split ${fastest.label} to ${fmtPaceWithUnit(slowest.pace_s_per_mi!, false)} on split ${slowest.label}).`,
         });
       } else if (deltaS <= -4) {
         displayWell.unshift({
           title: 'Negative split finish',
-          detail: `Second half averaged ${formatPace(secondAvg)}/mi vs ${formatPace(firstAvg)}/mi early (fastest split ${fastest.label} at ${formatPace(fastest.pace_s_per_mi!)}/mi).`,
+          detail: `Second half averaged ${fmtPaceWithUnit(secondAvg, false)} vs ${fmtPaceWithUnit(firstAvg, false)} early (fastest split ${fastest.label} at ${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)}).`,
         });
       } else if (deltaS >= 8) {
         displayBad.unshift({
           title: 'Positive split fade',
-          detail: `Slowed from ${formatPace(firstAvg)}/mi in the first half to ${formatPace(secondAvg)}/mi late (${spreadS}s/mi spread: split ${fastest.label} ${formatPace(fastest.pace_s_per_mi!)}/mi vs split ${slowest.label} ${formatPace(slowest.pace_s_per_mi!)}/mi).`,
+          detail: `Slowed from ${fmtPaceWithUnit(firstAvg, false)} in the first half to ${fmtPaceWithUnit(secondAvg, false)} late (${spreadS}s/mi spread: split ${fastest.label} ${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)} vs split ${slowest.label} ${fmtPaceWithUnit(slowest.pace_s_per_mi!, false)}).`,
         });
         displayFixes.unshift({
           action: `Open closer to average pace instead of surging split ${fastest.label}`,
-          target: `${formatPace(Math.round(avgPaceS))}/mi through mile 1`,
+          target: `${fmtPaceWithUnit(Math.round(avgPaceS), false)} through mile 1`,
         });
       } else {
         displayBad.unshift({
           title: 'Mile-to-mile pace swing',
-          detail: `${spreadS}s/mi spread between split ${fastest.label} (${formatPace(fastest.pace_s_per_mi!)}/mi) and split ${slowest.label} (${formatPace(slowest.pace_s_per_mi!)}/mi).`,
+          detail: `${spreadS}s/mi spread between split ${fastest.label} (${fmtPaceWithUnit(fastest.pace_s_per_mi!, false)}) and split ${slowest.label} (${fmtPaceWithUnit(slowest.pace_s_per_mi!, false)}).`,
         });
         displayFixes.unshift({
           action: 'Smooth out effort surges across rolling splits',
@@ -327,6 +362,164 @@ export function RunDetailDrawer({
       }
     }
   }
+
+  const workPacePrimary =
+    intervals && intervals.work_pace_s_per_km && intervals.work_pace_s_per_mi
+      ? fmtPaceWithUnit(
+          useMetricSplits ? intervals.work_pace_s_per_km : intervals.work_pace_s_per_mi,
+          useMetricSplits
+        )
+      : null;
+
+  // Build populated-only stat rows (hide every empty "—" metric)
+  const aerobicTe = ds?.aerobic_te ?? activity.aerobic_te ?? null;
+  const anaerobicTe = ds?.anaerobic_te ?? activity.anaerobic_te ?? null;
+  const teStr =
+    aerobicTe != null && anaerobicTe != null
+      ? `${aerobicTe.toFixed(1)} / ${anaerobicTe.toFixed(1)}`
+      : aerobicTe != null
+        ? `${aerobicTe.toFixed(1)} aero`
+        : anaerobicTe != null
+          ? `${anaerobicTe.toFixed(1)} anaero`
+          : null;
+  const modMin = ds?.moderate_intensity_min ?? null;
+  const vigMin = ds?.vigorous_intensity_min ?? null;
+  const intensityStr =
+    modMin != null || vigMin != null
+      ? `${modMin != null ? Math.round(modMin) : 0} mod / ${vigMin != null ? Math.round(vigMin) : 0} vig`
+      : null;
+
+  const teLoadRows = [
+    { label: 'Aerobic / Anaerobic TE', value: teStr },
+    { label: 'Primary benefit', value: formattedTeLabel !== '—' ? formattedTeLabel : null },
+    {
+      label: 'Training load',
+      value: ds?.activity_training_load != null ? String(Math.round(ds.activity_training_load)) : null,
+    },
+    {
+      label: 'Body Battery Δ',
+      value:
+        ds?.diff_body_battery != null && ds.diff_body_battery !== 0
+          ? `${ds.diff_body_battery > 0 ? '+' : ''}${Math.round(ds.diff_body_battery)}`
+          : null,
+    },
+    { label: 'VO2max', value: ds?.vo2max != null ? ds.vo2max.toFixed(1) : null },
+    { label: 'Intensity minutes', value: intensityStr },
+  ];
+
+  const fastestParts: string[] = [];
+  if (ds?.fastest_1000_s != null && ds.fastest_1000_s > 0) fastestParts.push(`1K ${fmtDurShort(ds.fastest_1000_s)}`);
+  if (ds?.fastest_1609_s != null && ds.fastest_1609_s > 0) fastestParts.push(`1mi ${fmtDurShort(ds.fastest_1609_s)}`);
+  if (ds?.fastest_5000_s != null && ds.fastest_5000_s > 0) fastestParts.push(`5K ${fmtDurShort(ds.fastest_5000_s)}`);
+
+  const timingParts: string[] = [];
+  if (ds?.moving_duration_s != null && ds.moving_duration_s > 0) timingParts.push(fmtDurShort(ds.moving_duration_s));
+  const timerDur = ds?.duration_s ?? activity.duration_s;
+  if (timerDur > 0) timingParts.push(fmtDurShort(timerDur));
+  if (ds?.elapsed_duration_s != null && ds.elapsed_duration_s > 0 && Math.abs(ds.elapsed_duration_s - timerDur) >= 2) {
+    timingParts.push(fmtDurShort(ds.elapsed_duration_s));
+  }
+
+  const pacingRows = [
+    { label: 'Work rep pace', value: workPacePrimary },
+    {
+      label: workPacePrimary ? 'Overall pace (w/ rest)' : 'Avg pace',
+      value:
+        ds?.avg_speed_mps != null
+          ? speedToPaceFmt(ds.avg_speed_mps, useMetricSplits)
+          : useMetricSplits
+            ? debrief.paceKmFmt
+            : debrief.paceFmt,
+    },
+    { label: 'GAP', value: speedToPaceFmt(ds?.gap_speed_mps, useMetricSplits) },
+    { label: 'Max pace', value: speedToPaceFmt(ds?.max_speed_mps, useMetricSplits) },
+    {
+      label: timingParts.length === 3 ? 'Moving / Timer / Elapsed' : timingParts.length === 2 ? 'Moving / Timer' : 'Duration',
+      value: timingParts.length > 0 ? timingParts.join(' / ') : null,
+    },
+    {
+      label: 'Fastest splits',
+      value: fastestParts.length > 0 ? fastestParts.join(' · ') : null,
+    },
+  ];
+
+  const avgCad = ds?.avg_cadence ?? activity.avg_cadence ?? null;
+  const maxCad = ds?.max_cadence ?? null;
+  const cadStr =
+    avgCad != null && maxCad != null
+      ? `${Math.round(avgCad)} / ${Math.round(maxCad)} spm`
+      : avgCad != null
+        ? `${Math.round(avgCad)} spm`
+        : maxCad != null
+          ? `Max ${Math.round(maxCad)} spm`
+          : null;
+
+  const dynamicsRows = [
+    { label: avgCad != null && maxCad != null ? 'Cadence (avg / max)' : 'Cadence', value: cadStr },
+    {
+      label: 'Stride length',
+      value:
+        ds?.stride_length_m != null
+          ? `${ds.stride_length_m.toFixed(2)} m`
+          : debrief.estStrideM != null
+            ? `~${debrief.estStrideM} m`
+            : null,
+    },
+    {
+      label: 'Ground contact time',
+      value: ds?.ground_contact_time_ms != null ? `${Math.round(ds.ground_contact_time_ms)} ms` : null,
+    },
+    {
+      label: 'Vertical oscillation',
+      value: ds?.vertical_oscillation_cm != null ? `${ds.vertical_oscillation_cm.toFixed(1)} cm` : null,
+    },
+    {
+      label: 'Vertical ratio',
+      value: ds?.vertical_ratio_pct != null ? `${ds.vertical_ratio_pct.toFixed(1)}%` : null,
+    },
+  ];
+
+  const elevGain = ds?.elev_gain_ft ?? activity.elevation_gain_ft ?? null;
+  const elevLoss = ds?.elev_loss_ft ?? null;
+  const hasNonZeroElev = (elevGain != null && elevGain > 0) || (elevLoss != null && elevLoss > 0);
+  const elevGainLossStr = hasNonZeroElev
+    ? `+${Math.round(elevGain ?? 0)} / -${Math.round(elevLoss ?? 0)} ft`
+    : null;
+  const elevMinMaxStr =
+    ds?.min_elev_ft != null && ds?.max_elev_ft != null && ds.max_elev_ft !== ds.min_elev_ft
+      ? `${ds.min_elev_ft} / ${ds.max_elev_ft} ft`
+      : null;
+
+  const humWindParts: string[] = [];
+  if (weather?.humidity_pct != null) humWindParts.push(`${Math.round(weather.humidity_pct)}%`);
+  if (weather?.wind_mph != null) {
+    humWindParts.push(`${Math.round(weather.wind_mph)} mph${weather.wind_dir ? ` ${weather.wind_dir}` : ''}`);
+  }
+
+  const calSweatParts: string[] = [];
+  if (ds?.calories != null && ds.calories > 0) calSweatParts.push(`${Math.round(ds.calories)} kcal`);
+  if (ds?.water_estimated_ml != null && ds.water_estimated_ml > 0) calSweatParts.push(`${Math.round(ds.water_estimated_ml)} ml`);
+
+  const envGearRows = [
+    { label: 'Elev gain / loss', value: elevGainLossStr },
+    { label: 'Elev min / max', value: elevMinMaxStr },
+    {
+      label: 'Temp (feels like)',
+      value:
+        weather?.temp_f != null
+          ? `${Math.round(weather.temp_f)}°F${weather.apparent_temp_f != null ? ` (${Math.round(weather.apparent_temp_f)}°F)` : ''}`
+          : null,
+    },
+    {
+      label: humWindParts.length === 2 ? 'Humidity / Wind' : weather?.humidity_pct != null ? 'Humidity' : 'Wind',
+      value: humWindParts.length > 0 ? humWindParts.join(' / ') : null,
+    },
+    {
+      label: calSweatParts.length === 2 ? 'Calories / Sweat' : ds?.calories != null ? 'Calories' : 'Sweat loss',
+      value: calSweatParts.length > 0 ? calSweatParts.join(' / ') : null,
+    },
+    { label: 'Shoe', value: ds?.gear_name ?? null },
+  ];
 
   const sendInlineCoach = async (text: string) => {
     const cleaned = text.trim();
@@ -342,15 +535,15 @@ export function RunDetailDrawer({
             rep: i + 1,
             distance_m: r.distance_m,
             time: fmtDurShort(r.duration_s),
-            pace_per_km: r.pace_s_per_km ? `${formatPace(r.pace_s_per_km)}/km` : '—',
+            pace_per_km: r.pace_s_per_km ? fmtPaceWithUnit(r.pace_s_per_km, true) : '—',
             avg_hr: r.avg_hr,
           }))
         : splits.slice(0, 12).map((s) => ({
             split: s.label,
             distance: useMetricSplits ? `${s.distance_m}m` : `${s.distance_mi.toFixed(2)} mi`,
             pace: useMetricSplits
-              ? s.pace_s_per_km ? `${formatPace(s.pace_s_per_km)}/km` : '—'
-              : s.pace_s_per_mi ? `${formatPace(s.pace_s_per_mi)}/mi` : '—',
+              ? fmtPaceWithUnit(s.pace_s_per_km, true)
+              : fmtPaceWithUnit(s.pace_s_per_mi, false),
             avg_hr: s.avg_hr,
           }));
 
@@ -370,15 +563,14 @@ export function RunDetailDrawer({
                 ? `${debrief.distKm.toFixed(2)} km`
                 : `${debrief.distMi.toFixed(2)} mi`,
               durationFormatted: formatTime(ds?.duration_s ?? activity.duration_s),
-              avgPaceFormatted:
-                intervals?.work_pace_s_per_km && useMetricSplits
-                  ? `${formatPace(intervals.work_pace_s_per_km)}/km (work reps)`
-                  : useMetricSplits
-                    ? debrief.paceKmFmt
-                    : debrief.paceFmt,
+              avgPaceFormatted: workPacePrimary
+                ? `${workPacePrimary} (work reps)`
+                : useMetricSplits
+                  ? debrief.paceKmFmt
+                  : debrief.paceFmt,
               avgHr: activity.avg_hr,
               maxHr: activity.max_hr,
-              trainingEffectLabel: formattedTeLabel,
+              trainingEffectLabel: formattedTeLabel !== '—' ? formattedTeLabel : null,
               workReps: intervals ? intervals.work_count : null,
               splits: repLines,
             },
@@ -404,13 +596,6 @@ export function RunDetailDrawer({
   };
 
   if (typeof document === 'undefined') return null;
-
-  const workPacePrimary =
-    intervals && intervals.work_pace_s_per_km && intervals.work_pace_s_per_mi
-      ? useMetricSplits
-        ? `${formatPace(intervals.work_pace_s_per_km)}/km`
-        : `${formatPace(intervals.work_pace_s_per_mi)}/mi`
-      : null;
 
   return createPortal(
     <div
@@ -506,18 +691,23 @@ export function RunDetailDrawer({
             <p className="mt-3 text-xs leading-relaxed text-[#94A3B8]">{debrief.summary}</p>
           </div>
 
-          {/* Primary Summary Strip — highlights fast Work Rep Pace on intervals while keeping full totals */}
+          {/* Primary Summary Strip */}
           <div className="flex flex-wrap items-start gap-x-8 gap-y-4 rounded-xl border border-white/[0.11] bg-[#18202E] px-5 py-4">
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-[#94A3B8]">Total Distance</div>
               <div className="mt-1 text-2xl font-semibold leading-tight tabular-nums text-[#F8FAFC] whitespace-nowrap">
                 {useMetricSplits
-                  ? `${debrief.distKm.toFixed(2)} km`
+                  ? activity.distance_m < 1000
+                    ? `${Math.round(activity.distance_m)} m`
+                    : `${debrief.distKm.toFixed(2)} km`
                   : `${debrief.distMi.toFixed(2)} mi`}
               </div>
               {intervals && (
                 <div className="mt-0.5 text-[11px] tabular-nums text-[#CBD5E1]">
-                  {(intervals.work_distance_m / 1000).toFixed(2)} km work · {intervals.work_count} reps
+                  {intervals.work_distance_m >= 1000
+                    ? `${(intervals.work_distance_m / 1000).toFixed(2)} km`
+                    : `${intervals.work_distance_m} m`}{' '}
+                  work · {intervals.work_count} reps
                 </div>
               )}
             </div>
@@ -580,7 +770,7 @@ export function RunDetailDrawer({
             </section>
           )}
 
-          {/* Per-Split Table — Track in km/m (Work reps first), Road/XC in miles */}
+          {/* Per-Split Table — Track in m / km (Work reps first), Road/XC in miles */}
           {splits.length > 0 && (
             <section className="space-y-3 border-t border-white/[0.11] pt-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -675,12 +865,11 @@ export function RunDetailDrawer({
                             {fmtDurShort(s.duration_s)}
                           </td>
                           <td className="py-2.5 px-2 text-right font-semibold text-[#1A9FFF] whitespace-nowrap">
-                            {paceVal != null ? formatPace(paceVal) : '—'}
+                            {paceVal != null ? fmtPaceWithUnit(paceVal, useMetricSplits) : '—'}
                           </td>
                           <td className="py-2.5 px-2 text-right text-[#CBD5E1] whitespace-nowrap">
                             {s.avg_hr != null ? Math.round(s.avg_hr) : '—'}
-                            {' / '}
-                            {s.max_hr != null ? Math.round(s.max_hr) : '—'}
+                            {s.max_hr != null ? ` / ${Math.round(s.max_hr)}` : ''}
                           </td>
                           <td className="py-2.5 px-2 text-right text-[#CBD5E1] whitespace-nowrap">
                             {s.avg_cadence != null ? `${Math.round(s.avg_cadence)}` : '—'}
@@ -734,9 +923,15 @@ export function RunDetailDrawer({
               {hasPower && ds && (
                 <div className="space-y-2 rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
                   <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs tabular-nums text-[#CBD5E1]">
-                    <span>Avg <strong className="text-[#F8FAFC]">{ds.avg_power_w != null ? `${Math.round(ds.avg_power_w)} W` : '—'}</strong></span>
-                    <span>Norm <strong className="text-[#F8FAFC]">{ds.norm_power_w != null ? `${Math.round(ds.norm_power_w)} W` : '—'}</strong></span>
-                    <span>Max <strong className="text-[#F8FAFC]">{ds.max_power_w != null ? `${Math.round(ds.max_power_w)} W` : '—'}</strong></span>
+                    {ds.avg_power_w != null && (
+                      <span>Avg <strong className="text-[#F8FAFC]">{Math.round(ds.avg_power_w)} W</strong></span>
+                    )}
+                    {ds.norm_power_w != null && (
+                      <span>Norm <strong className="text-[#F8FAFC]">{Math.round(ds.norm_power_w)} W</strong></span>
+                    )}
+                    {ds.max_power_w != null && (
+                      <span>Max <strong className="text-[#F8FAFC]">{Math.round(ds.max_power_w)} W</strong></span>
+                    )}
                   </div>
                   {powerZones.length > 0 && (
                     <div className="space-y-1.5 pt-1">
@@ -761,111 +956,13 @@ export function RunDetailDrawer({
             </section>
           )}
 
-          {/* Full Garmin Stats Breakdown */}
+          {/* Full Garmin Stats Breakdown — only populated metrics shown */}
           <section className="space-y-6 border-t border-white/[0.11] pt-6">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
-                <h3 className="mb-1 text-xs font-semibold text-[#F8FAFC]">Training Effect &amp; Load</h3>
-                <div className="divide-y divide-white/[0.08]">
-                  <StatRow
-                    label="Aerobic / Anaerobic TE"
-                    value={`${(ds?.aerobic_te ?? activity.aerobic_te) != null ? (ds?.aerobic_te ?? activity.aerobic_te)!.toFixed(1) : '—'} / ${(ds?.anaerobic_te ?? activity.anaerobic_te) != null ? (ds?.anaerobic_te ?? activity.anaerobic_te)!.toFixed(1) : '—'}`}
-                  />
-                  <StatRow label="Primary benefit" value={formattedTeLabel} />
-                  <StatRow
-                    label="Training load"
-                    value={ds?.activity_training_load != null ? String(Math.round(ds.activity_training_load)) : '—'}
-                  />
-                  <StatRow
-                    label="Body Battery Δ"
-                    value={ds?.diff_body_battery != null ? `${ds.diff_body_battery > 0 ? '+' : ''}${Math.round(ds.diff_body_battery)}` : '—'}
-                  />
-                  <StatRow
-                    label="VO2max"
-                    value={ds?.vo2max != null ? ds.vo2max.toFixed(1) : '—'}
-                  />
-                  <StatRow
-                    label="Intensity min (mod/vig)"
-                    value={`${ds?.moderate_intensity_min != null ? Math.round(ds.moderate_intensity_min) : '—'} / ${ds?.vigorous_intensity_min != null ? Math.round(ds.vigorous_intensity_min) : '—'}`}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
-                <h3 className="mb-1 text-xs font-semibold text-[#F8FAFC]">Pacing &amp; Timing</h3>
-                <div className="divide-y divide-white/[0.08]">
-                  {workPacePrimary && (
-                    <StatRow label="Work rep pace" value={workPacePrimary} />
-                  )}
-                  <StatRow
-                    label={workPacePrimary ? 'Overall pace (w/ rest)' : 'Avg pace'}
-                    value={ds?.avg_speed_mps != null ? speedToPaceFmt(ds.avg_speed_mps, useMetricSplits) : (useMetricSplits ? debrief.paceKmFmt : debrief.paceFmt)}
-                  />
-                  <StatRow label="GAP" value={speedToPaceFmt(ds?.gap_speed_mps, useMetricSplits)} />
-                  <StatRow label="Max pace" value={speedToPaceFmt(ds?.max_speed_mps, useMetricSplits)} />
-                  <StatRow
-                    label="Moving / Timer / Elapsed"
-                    value={`${fmtDurShort(ds?.moving_duration_s)} / ${fmtDurShort(ds?.duration_s ?? activity.duration_s)} / ${fmtDurShort(ds?.elapsed_duration_s)}`}
-                  />
-                  <StatRow
-                    label="Fastest 1K / 1 mi / 5K"
-                    value={`${fmtDurShort(ds?.fastest_1000_s)} / ${fmtDurShort(ds?.fastest_1609_s)} / ${fmtDurShort(ds?.fastest_5000_s)}`}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
-                <h3 className="mb-1 text-xs font-semibold text-[#F8FAFC]">Running Dynamics</h3>
-                <div className="divide-y divide-white/[0.08]">
-                  <StatRow
-                    label="Cadence (avg / max)"
-                    value={`${(ds?.avg_cadence ?? activity.avg_cadence) != null ? Math.round((ds?.avg_cadence ?? activity.avg_cadence)!) : '—'} / ${ds?.max_cadence != null ? Math.round(ds.max_cadence) : '—'} spm`}
-                  />
-                  <StatRow
-                    label="Stride length"
-                    value={ds?.stride_length_m != null ? `${ds.stride_length_m.toFixed(2)} m` : debrief.estStrideM != null ? `~${debrief.estStrideM} m` : '—'}
-                  />
-                  <StatRow
-                    label="Ground contact time"
-                    value={ds?.ground_contact_time_ms != null ? `${Math.round(ds.ground_contact_time_ms)} ms` : '—'}
-                  />
-                  <StatRow
-                    label="Vertical oscillation"
-                    value={ds?.vertical_oscillation_cm != null ? `${ds.vertical_oscillation_cm.toFixed(1)} cm` : '—'}
-                  />
-                  <StatRow
-                    label="Vertical ratio"
-                    value={ds?.vertical_ratio_pct != null ? `${ds.vertical_ratio_pct.toFixed(1)}%` : '—'}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-white/[0.11] bg-[#18202E] p-4">
-                <h3 className="mb-1 text-xs font-semibold text-[#F8FAFC]">Elevation, Weather &amp; Gear</h3>
-                <div className="divide-y divide-white/[0.08]">
-                  <StatRow
-                    label="Elev gain / loss"
-                    value={`${(ds?.elev_gain_ft ?? activity.elevation_gain_ft) != null ? `+${Math.round((ds?.elev_gain_ft ?? activity.elevation_gain_ft)!)}` : '—'} / ${ds?.elev_loss_ft != null ? `-${ds.elev_loss_ft}` : '—'} ft`}
-                  />
-                  <StatRow
-                    label="Elev min / max"
-                    value={`${ds?.min_elev_ft != null ? ds.min_elev_ft : '—'} / ${ds?.max_elev_ft != null ? ds.max_elev_ft : '—'} ft`}
-                  />
-                  <StatRow
-                    label="Temp (feels like)"
-                    value={weather?.temp_f != null ? `${Math.round(weather.temp_f)}°F${weather.apparent_temp_f != null ? ` (${Math.round(weather.apparent_temp_f)}°F)` : ''}` : '—'}
-                  />
-                  <StatRow
-                    label="Humidity / Wind"
-                    value={`${weather?.humidity_pct != null ? `${Math.round(weather.humidity_pct)}%` : '—'} / ${weather?.wind_mph != null ? `${Math.round(weather.wind_mph)} mph${weather.wind_dir ? ` ${weather.wind_dir}` : ''}` : '—'}`}
-                  />
-                  <StatRow
-                    label="Calories / Sweat"
-                    value={`${ds?.calories != null ? Math.round(ds.calories) : '—'} kcal / ${ds?.water_estimated_ml != null ? `${Math.round(ds.water_estimated_ml)} ml` : '—'}`}
-                  />
-                  <StatRow label="Shoe" value={ds?.gear_name ?? '—'} />
-                </div>
-              </div>
+              <StatCard title="Training Effect & Load" rows={teLoadRows} />
+              <StatCard title="Pacing & Timing" rows={pacingRows} />
+              <StatCard title="Running Dynamics" rows={dynamicsRows} />
+              <StatCard title="Elevation, Weather & Gear" rows={envGearRows} />
             </div>
           </section>
 

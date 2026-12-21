@@ -323,6 +323,182 @@ function normalizeJsonSchemaForOpenAI(schema: any): any {
   return out;
 }
 
+export interface LlmTarget {
+  provider: string;
+  url: string;
+  apiKey: string;
+  model: string;
+}
+
+function splitProviderKeys(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0 && !/^MY_[A-Z0-9_]+$/.test(k));
+}
+
+export function buildLlmProviderTargets(
+  env: Record<string, string | undefined> = process.env
+): LlmTarget[] {
+  const targets: LlmTarget[] = [];
+
+  // Optional local FreeLLMAPI OpenAI-compatible proxy for dev
+  const localBase = env.FREELMMAPI_BASE_URL?.trim().replace(/\/+$/, '');
+  if (localBase) {
+    const localUrl = localBase.endsWith('/chat/completions')
+      ? localBase
+      : localBase.endsWith('/v1')
+        ? `${localBase}/chat/completions`
+        : `${localBase}/v1/chat/completions`;
+    targets.push({
+      provider: 'freellmapi',
+      url: localUrl,
+      apiKey: env.FREELMMAPI_API_KEY?.trim() || 'local',
+      model: env.FREELMMAPI_MODEL?.trim() || 'auto',
+    });
+  }
+
+  const defs: Array<{ provider: string; envKey: string; url: string; models: string[] }> = [
+    {
+      provider: 'groq',
+      envKey: 'GROQ_API_KEY',
+      url: 'https://api.groq.com/openai/v1/chat/completions',
+      models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    },
+    {
+      provider: 'cerebras',
+      envKey: 'CEREBRAS_API_KEY',
+      url: 'https://api.cerebras.ai/v1/chat/completions',
+      models: ['llama-3.3-70b', 'llama3.1-8b'],
+    },
+    {
+      provider: 'gemini',
+      envKey: 'GEMINI_API_KEY',
+      url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      models: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+    },
+    {
+      provider: 'openrouter',
+      envKey: 'OPENROUTER_API_KEY',
+      url: 'https://openrouter.ai/api/v1/chat/completions',
+      models: ['meta-llama/llama-3.3-70b-instruct:free', 'google/gemma-3-27b-it:free'],
+    },
+    {
+      provider: 'mistral',
+      envKey: 'MISTRAL_API_KEY',
+      url: 'https://api.mistral.ai/v1/chat/completions',
+      models: ['mistral-small-latest'],
+    },
+    {
+      provider: 'sambanova',
+      envKey: 'SAMBANOVA_API_KEY',
+      url: 'https://api.sambanova.ai/v1/chat/completions',
+      models: ['Meta-Llama-3.3-70B-Instruct'],
+    },
+  ];
+
+  for (const def of defs) {
+    const keys = splitProviderKeys(env[def.envKey]);
+    for (const apiKey of keys) {
+      for (const model of def.models) {
+        targets.push({ provider: def.provider, url: def.url, apiKey, model });
+      }
+    }
+  }
+
+  return targets;
+}
+
+/**
+ * Multi-provider OpenAI-compatible LLM failover router.
+ * Fails over to the next key/provider on HTTP 429, 5xx, timeout, or invalid response.
+ * Never logs or includes raw API keys in errors.
+ */
+export async function callMultiProviderLlm(
+  messages: GroqChatMessage[],
+  options: {
+    timeoutMs?: number;
+    jsonMode?: boolean;
+    temperature?: number;
+    env?: Record<string, string | undefined>;
+    fetchImpl?: typeof fetch;
+  } = {}
+): Promise<{ text: string; provider: string; model: string }> {
+  const {
+    timeoutMs = 10_000,
+    jsonMode = false,
+    temperature = 0.3,
+    env = process.env,
+    fetchImpl = fetch,
+  } = options;
+
+  const targets = buildLlmProviderTargets(env);
+  if (targets.length === 0) {
+    throw new Error('No LLM provider keys configured.');
+  }
+
+  const failures: string[] = [];
+  for (const target of targets) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const bodyPayload: Record<string, unknown> = {
+        model: target.model,
+        messages,
+        temperature,
+      };
+      if (jsonMode) {
+        bodyPayload.response_format = { type: 'json_object' };
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${target.apiKey}`,
+      };
+      if (target.provider === 'openrouter') {
+        headers['X-Title'] = 'RaceKit';
+      }
+
+      const res = await fetchImpl(target.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyPayload),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        failures.push(`${target.provider}:${target.model}=HTTP_${res.status}`);
+        console.warn(`[LLM Router] ${target.provider}/${target.model} HTTP ${res.status} — failing over`);
+        continue;
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string | null } }>;
+      };
+      const text = data?.choices?.[0]?.message?.content?.trim() ?? '';
+      if (!text) {
+        failures.push(`${target.provider}:${target.model}=EMPTY`);
+        console.warn(`[LLM Router] ${target.provider}/${target.model} returned empty content — failing over`);
+        continue;
+      }
+
+      return { text, provider: target.provider, model: target.model };
+    } catch (err) {
+      const isAbort =
+        err instanceof Error &&
+        (err.name === 'AbortError' || /abort|timeout/i.test(err.message));
+      const reason = isAbort ? 'TIMEOUT' : 'NETWORK_ERROR';
+      failures.push(`${target.provider}:${target.model}=${reason}`);
+      console.warn(`[LLM Router] ${target.provider}/${target.model} ${reason} — failing over`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw new Error(`All configured LLM providers failed (${failures.join(', ')})`);
+}
+
 /**
  * Primary fast LLM call to Groq (llama-3.3-70b-versatile with qwen/qwen3.8-27b fallback).
  * If GROQ_API_KEY is missing or invalid, silently returns null without throwing errors.
@@ -2451,6 +2627,118 @@ ${
   }
 });
 
+// ── Daily Post-Practice Strength Generator (Multi-Provider Failover) ──────
+
+app.post('/api/strength/generate', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      equipment?: unknown;
+      equipment_notes?: unknown;
+      strength_history?: unknown;
+      today_run?: unknown;
+      load_7d?: unknown;
+      readiness?: unknown;
+      quick_adjust?: unknown;
+    };
+
+    const equipment = Array.isArray(body.equipment)
+      ? body.equipment.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 30)
+      : [];
+    const equipmentNotes = typeof body.equipment_notes === 'string' ? body.equipment_notes.trim().slice(0, 400) : '';
+    const strengthHistory = Array.isArray(body.strength_history) ? body.strength_history.slice(0, 25) : [];
+    const todayRun = body.today_run && typeof body.today_run === 'object' ? body.today_run : null;
+    const load7d = body.load_7d && typeof body.load_7d === 'object' ? body.load_7d : null;
+    const readiness = body.readiness && typeof body.readiness === 'object' ? body.readiness : null;
+    const quickAdjust =
+      body.quick_adjust === 'shorter_15m' || body.quick_adjust === 'upper_core' || body.quick_adjust === 'legs_fresh'
+        ? body.quick_adjust
+        : null;
+
+    const adjustInstruction =
+      quickAdjust === 'shorter_15m'
+        ? 'QUICK ADJUST: Make it a crisp 12-15 minute express session with 3-4 exercises.'
+        : quickAdjust === 'upper_core'
+          ? 'QUICK ADJUST: Focus strictly on upper body and core; skip heavy lower-body loading.'
+          : quickAdjust === 'legs_fresh'
+            ? 'QUICK ADJUST: Athlete reports legs feel fresh — include compound lower-body strength work.'
+            : 'Choose focus automatically from today’s running load and readiness/ACWR.';
+
+    const systemPrompt = [
+      'You are a collegiate track & distance strength coach designing ONE concise post-practice strength session.',
+      'Return ONLY a valid JSON object matching this exact schema (no markdown fences, no prose):',
+      '{"focus":"string","rationale":"1 concise sentence","estimated_minutes":20,"exercises":[{"name":"string","sets":3,"repsOrDuration":"10 reps or 45s","targetWeightLbs":0,"restSec":60}]}',
+      'Rules:',
+      '- ONLY prescribe equipment from the athlete’s saved equipment list + bodyweight. Never invent missing gear.',
+      '- Bias upper body and core after hard running/track days, elevated ACWR, or low readiness.',
+      '- Include lower-body strength on easy or rest days (or when legs_fresh is selected).',
+      '- Use the athlete’s Garmin strength_history weights (in lbs) for realistic targetWeightLbs (0 = bodyweight).',
+      '- Include 4-6 exercises (or 3-4 if shorter_15m). Keep rationale strictly to 1 sentence.',
+      adjustInstruction,
+    ].join('\n');
+
+    const userPrompt = JSON.stringify({
+      equipment: equipment.length > 0 ? equipment : ['Bodyweight'],
+      equipment_notes: equipmentNotes || undefined,
+      today_run: todayRun,
+      load_7d: load7d,
+      readiness,
+      strength_history: strengthHistory,
+      quick_adjust: quickAdjust,
+    });
+
+    const llmResult = await callMultiProviderLlm(
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      { jsonMode: true, timeoutMs: 12_000, temperature: 0.3 }
+    );
+
+    const parsed = JSON.parse(extractJsonFromText(llmResult.text)) as {
+      focus?: unknown;
+      rationale?: unknown;
+      estimated_minutes?: unknown;
+      exercises?: unknown[];
+    };
+
+    const rawExercises = Array.isArray(parsed.exercises) ? parsed.exercises : [];
+    const exercises = rawExercises
+      .filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object')
+      .slice(0, 8)
+      .map((e) => {
+        const setsNum = Math.round(Number(e.sets));
+        const wtNum = Math.round(Number(e.targetWeightLbs ?? e.target_weight_lbs ?? 0));
+        const restNum = Math.round(Number(e.restSec ?? e.rest_sec ?? 60));
+        return {
+          name: String(e.name ?? 'Strength Exercise').trim() || 'Strength Exercise',
+          sets: Number.isFinite(setsNum) && setsNum >= 1 ? Math.min(8, setsNum) : 3,
+          repsOrDuration: String(e.repsOrDuration ?? e.reps_or_duration ?? '10 reps').trim() || '10 reps',
+          targetWeightLbs: Number.isFinite(wtNum) && wtNum > 0 ? wtNum : 0,
+          restSec: Number.isFinite(restNum) && restNum >= 0 ? Math.min(300, restNum) : 60,
+        };
+      });
+
+    if (exercises.length === 0) {
+      res.status(502).json({ error: 'LLM returned no exercises. Please retry.' });
+      return;
+    }
+
+    const estMin = Math.round(Number(parsed.estimated_minutes));
+    res.json({
+      focus: String(parsed.focus ?? 'Post-Practice Strength').trim() || 'Post-Practice Strength',
+      rationale:
+        String(parsed.rationale ?? 'Balanced to match today’s running load and recovery state.').trim(),
+      estimated_minutes: Number.isFinite(estMin) && estMin > 0 ? Math.min(90, estMin) : 20,
+      exercises,
+      provider: llmResult.provider,
+      model: llmResult.model,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to generate strength session';
+    res.status(503).json({ error: msg });
+  }
+});
+
 // ── Vite Dev Middleware / Production Static Hosting ────────────────────────
 
 async function startServer() {
@@ -2492,4 +2780,9 @@ async function startServer() {
   }
 }
 
-startServer();
+const isMainModule = process.argv[1]
+  ? path.resolve(process.argv[1]) === __filename
+  : false;
+if (isMainModule) {
+  startServer();
+}

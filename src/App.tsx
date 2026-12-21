@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarDays,
+  Dumbbell,
   Gauge,
   Menu,
   MessageSquareText,
@@ -14,7 +15,7 @@ import { AuthModal } from './components/AuthModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { RacePredictorView } from './components/RacePredictorView';
 import { RunnerProfileModal } from './components/RunnerProfileModal';
-import { TrainingPlanView } from './components/TrainingPlanView';
+import { StrengthDayView } from './components/StrengthDayView';
 import { WatchSyncView } from './components/WatchSyncView';
 import { PredictionEngine } from './lib/predictionEngine';
 import {
@@ -48,7 +49,11 @@ import {
   parseDayTargetedPrompt,
   slicePlanToRemainingDays,
 } from './lib/trainingPlans';
-import { compute4WeekRunningVolume } from './lib/watchData';
+import {
+  compute4WeekRunningVolume,
+  type ExerciseHistorySummary,
+  type StrengthActivitySummary,
+} from './lib/watchData';
 import type {
   CoachMessage,
   DailyWorkout,
@@ -63,7 +68,7 @@ import type {
 } from './lib/types';
 import type { GarmlinkGearItem, GarmlinkHistoryDay } from './lib/watchData';
 
-type ActiveTab = 'watch' | 'plan' | 'predictor' | 'coach';
+type ActiveTab = 'watch' | 'strength' | 'predictor' | 'coach';
 
 interface ToastItem {
   id: string;
@@ -276,6 +281,8 @@ export default function App() {
   const garmlinkSessionRef = useRef<string | null>(null);
   garmlinkSessionRef.current = garmlinkSessionToken;
   const [liveGear, setLiveGear] = useState<GarmlinkGearItem[] | null>(null);
+  const [strengthActivities, setStrengthActivities] = useState<StrengthActivitySummary[]>([]);
+  const [strengthHistory, setStrengthHistory] = useState<ExerciseHistorySummary[]>([]);
   const syncSeqRef = useRef(0);
   const syncAbortRef = useRef<AbortController | null>(null);
   const ownerPasscodeRef = useRef(ownerPasscode);
@@ -492,6 +499,8 @@ export default function App() {
     garmlinkSessionRef.current = null;
     setLiveGear(null);
     setHealthHistory([]);
+    setStrengthActivities([]);
+    setStrengthHistory([]);
     try {
       localStorage.removeItem(HEALTH_HISTORY_KEY);
     } catch {}
@@ -587,6 +596,8 @@ export default function App() {
       setActivities([]);
       setEfforts([]);
       setHealthHistory([]);
+    setStrengthActivities([]);
+    setStrengthHistory([]);
     }
     notify('Exited sample preview', 'info');
   }, [isOwnerUnlocked, currentUser, notify]);
@@ -720,6 +731,8 @@ export default function App() {
           gear?: GarmlinkGearItem[];
           health?: HealthSnapshot | null;
           health_history?: GarmlinkHistoryDay[];
+          strength_activities?: StrengthActivitySummary[];
+          strength_history?: ExerciseHistorySummary[];
           sync_source?: 'garmlink_live' | 'local_bridge' | 'none';
           refresh_in_progress?: boolean;
           session_expired?: boolean;
@@ -787,6 +800,8 @@ export default function App() {
 
         const liveHistory = isLiveSync && Array.isArray(data.health_history) ? data.health_history : [];
         setHealthHistory(liveHistory);
+        setStrengthActivities(Array.isArray(data.strength_activities) ? data.strength_activities : []);
+        setStrengthHistory(Array.isArray(data.strength_history) ? data.strength_history : []);
         try {
           if (liveHistory.length > 0) localStorage.setItem(HEALTH_HISTORY_KEY, JSON.stringify(liveHistory));
           else localStorage.removeItem(HEALTH_HISTORY_KEY);
@@ -1663,7 +1678,7 @@ export default function App() {
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Watch }> = [
     { id: 'watch', label: 'Today', icon: Watch },
-    { id: 'plan', label: 'Plan', icon: CalendarDays },
+    { id: 'strength', label: 'Strength', icon: Dumbbell },
     { id: 'predictor', label: 'Predict', icon: Gauge },
     { id: 'coach', label: 'Coach', icon: MessageSquareText },
   ];
@@ -1999,7 +2014,7 @@ export default function App() {
                   notify('Cleared synced watch activities', 'info');
                 }}
                 onUpdateHealth={setHealth}
-                onGoToAiPlan={() => setActiveTab('plan')}
+                onGoToAiPlan={() => setActiveTab('strength')}
                 onGoToPredict={() => setActiveTab('predictor')}
                 onAskCoach={(prompt) => {
                   setCoachDraft(prompt);
@@ -2009,60 +2024,13 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'plan' && (
-              <TrainingPlanView
-                focus={planFocus}
-                plan={trainingPlan}
-                targetRace={targetRace}
-                hasCustomAiPlan={
-                  Boolean(aiGeneratedPlan) ||
-                  Object.keys(adaptedDays).length > 0 ||
-                  Object.keys(customizedDays).length > 0
-                }
-                activities={displayActivities}
-                health={health}
-                aiPlanLoading={aiPlanLoading}
-                aiWorkoutLoading={aiWorkoutLoading}
-                aiWorkoutDay={aiWorkoutDay}
-                aiError={aiPlanError}
-                todayDay={todayName}
-                zones={zones}
-                customizedDays={customizedDays}
-                onChangeFocus={(next) => {
-                  setPlanFocus(next);
-                  setAiGeneratedPlan(null);
-                }}
-                onGenerateAiPlan={(goal, focusOverride) => void handleGenerateAiPlan(goal, focusOverride)}
-                onGenerateSingleWorkout={(day, goal) => void handleGenerateSingleWorkout(day, goal)}
-                onSaveCustomWorkout={(day, workout) => applyDayWorkoutOverride(day, workout)}
-                onToggleDayRest={handleToggleDayRest}
-                onResetDay={handleResetDay}
-                onSetTargetRace={(race) => {
-                  setAiGeneratedPlan(null);
-                  setTargetRace(race);
-                  notify(
-                    `Race-week taper scheduled for ${race.name} (${race.dist}) on ${race.day}`,
-                    'success'
-                  );
-                }}
-                onClearTargetRace={() => {
-                  setTargetRace(null);
-                  notify('Cleared race-week taper', 'info');
-                }}
-                onResetToBasePlan={() => {
-                  setAiGeneratedPlan(null);
-                  setCustomizedDays({});
-                  setAdaptedDaysByFocus((prev) => ({
-                    ...prev,
-                    [planFocus]: {},
-                  }));
-                  setAiPlanError(null);
-                  notify('Restored base weekly template', 'info');
-                }}
-                onOpenCoachForWorkout={(prompt) => {
-                  setCoachDraft(prompt);
-                  setActiveTab('coach');
-                }}
+            {activeTab === 'strength' && (
+              <StrengthDayView
+                activities={garmlinkActivities}
+                strengthActivities={strengthActivities}
+                strengthHistory={strengthHistory}
+                health={garmlinkHealth}
+                userKey={currentUser?.id ?? (isOwnerUnlocked ? 'owner' : 'guest')}
                 onNotify={notify}
               />
             )}

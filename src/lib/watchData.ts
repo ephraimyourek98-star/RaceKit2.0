@@ -165,6 +165,206 @@ export function parseWatchActivityFile(
   throw new Error('Unsupported watch file format. Please upload a .gpx, .tcx, or Garmin .json export.');
 }
 
+export interface StrengthSetEntry {
+  exercise: string;
+  set_number: number;
+  reps: number | null;
+  weight_lbs: number;
+  duration_s: number | null;
+}
+
+export interface StrengthActivitySummary {
+  activity_id: string;
+  name: string;
+  date: string;
+  duration_s: number;
+  sets: StrengthSetEntry[];
+}
+
+export interface ExerciseHistorySummary {
+  exercise: string;
+  last_date: string;
+  last_weight_lbs: number;
+  best_weight_lbs: number;
+  last_reps: number | null;
+  recent_sets: number;
+}
+
+export interface RunningLoadContext {
+  today_run: {
+    name: string;
+    date: string;
+    distance_mi: number;
+    duration_min: number;
+    avg_hr: number | null;
+    intensity: 'hard' | 'moderate' | 'easy';
+  } | null;
+  weekly_run_miles_7d: number;
+  weekly_run_minutes_7d: number;
+  hard_days_7d: number;
+}
+
+/** Convert Garmin gram weight to rounded pounds (0 / null / negative = bodyweight 0 lbs). */
+export function gramsToLbs(weight: unknown): number {
+  const n = toFiniteNumber(weight);
+  if (n === null || n <= 0) return 0;
+  return Math.round(n / 453.592);
+}
+
+/** Humanize Garmin exercise enum identifiers like `DUMBBELL_BENCH_PRESS` into `Dumbbell Bench Press`. */
+export function humanizeExerciseName(raw: string | null | undefined): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return 'Strength Exercise';
+  return s
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Parse `garmlink_exercise_sets_get` payloads (`sets.exerciseSets`), keeping only ACTIVE sets.
+ * Converts gram weights to lbs (0 = bodyweight) and extracts reps + duration.
+ */
+export function parseGarmlinkExerciseSets(raw: unknown): StrengthSetEntry[] {
+  const payload = unwrapMcpToolResult(raw);
+  if (!payload || typeof payload !== 'object') return [];
+
+  const obj = payload as Record<string, unknown>;
+  const dataObj =
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : null;
+
+  const setsCandidate =
+    (obj.sets && typeof obj.sets === 'object' && !Array.isArray(obj.sets)
+      ? (obj.sets as Record<string, unknown>).exerciseSets
+      : undefined) ??
+    obj.exerciseSets ??
+    (dataObj?.sets && typeof dataObj.sets === 'object' && !Array.isArray(dataObj.sets)
+      ? (dataObj.sets as Record<string, unknown>).exerciseSets
+      : undefined) ??
+    dataObj?.exerciseSets ??
+    (Array.isArray(payload) ? payload : undefined);
+
+  if (!Array.isArray(setsCandidate)) return [];
+
+  const out: StrengthSetEntry[] = [];
+  let setNumber = 1;
+  for (const item of setsCandidate) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Record<string, unknown>;
+    const setType = String(s.setType ?? s.set_type ?? '').toUpperCase().trim();
+    if (setType !== 'ACTIVE') continue;
+
+    const exercises = Array.isArray(s.exercises) ? s.exercises : [];
+    const ex0 =
+      exercises[0] && typeof exercises[0] === 'object'
+        ? (exercises[0] as Record<string, unknown>)
+        : null;
+    const rawName = ex0?.name ?? ex0?.category ?? s.category ?? s.exerciseName ?? s.name ?? '';
+    const repsRaw = toFiniteNumber(s.repetitionCount ?? s.reps ?? s.rep_count);
+    const durRaw = toFiniteNumber(s.duration ?? s.duration_s ?? s.durationSeconds);
+
+    out.push({
+      exercise: humanizeExerciseName(String(rawName)),
+      set_number: setNumber++,
+      reps: repsRaw !== null && repsRaw > 0 ? Math.round(repsRaw) : null,
+      weight_lbs: gramsToLbs(s.weight),
+      duration_s: durRaw !== null && durRaw > 0 ? Math.round(durRaw) : null,
+    });
+  }
+  return out;
+}
+
+/** Aggregate per-exercise strength history (last weight, best weight, reps, recent sets) newest-first. */
+export function summarizeStrengthHistory(
+  activities: StrengthActivitySummary[]
+): ExerciseHistorySummary[] {
+  const sorted = [...activities].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+  const map = new Map<string, ExerciseHistorySummary>();
+
+  for (const act of sorted) {
+    for (const s of act.sets) {
+      const key = s.exercise.toLowerCase();
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, {
+          exercise: s.exercise,
+          last_date: act.date,
+          last_weight_lbs: s.weight_lbs,
+          best_weight_lbs: s.weight_lbs,
+          last_reps: s.reps,
+          recent_sets: 1,
+        });
+      } else {
+        prev.recent_sets += 1;
+        if (s.weight_lbs > prev.best_weight_lbs) {
+          prev.best_weight_lbs = s.weight_lbs;
+        }
+      }
+    }
+  }
+
+  return [...map.values()].sort((a, b) => b.last_date.localeCompare(a.last_date));
+}
+
+/** Compute today's running/track session + 7-day running load context for post-practice strength programming. */
+export function computeRunningLoadContext(
+  activities: WatchActivity[],
+  nowMs: number = Date.now()
+): RunningLoadContext {
+  const runs = activities
+    .filter((a) => isRunningActivityType(a.activity_type) && Number.isFinite(a.distance_m) && a.distance_m > 0)
+    .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+
+  const todayStr = new Date(nowMs).toISOString().slice(0, 10);
+  const sevenDaysMs = 7 * 86_400_000;
+  const hardRe = /\b(track|interval|tempo|threshold|race|tt|time\s*trial|workout|progression|speed|fartlek|hills?|repeat)\b/i;
+
+  const classify = (a: WatchActivity): 'hard' | 'moderate' | 'easy' => {
+    if (hardRe.test(String(a.name ?? '')) || /track/.test(String(a.activity_type ?? ''))) return 'hard';
+    if (a.avg_hr != null && a.avg_hr >= 162) return 'hard';
+    if (a.distance_m >= 12_000 || (a.avg_hr != null && a.avg_hr >= 150)) return 'moderate';
+    return 'easy';
+  };
+
+  let miles7d = 0;
+  let minutes7d = 0;
+  const hardDays = new Set<string>();
+  let todayRun: RunningLoadContext['today_run'] = null;
+
+  for (const run of runs) {
+    const runMs = Date.parse(run.date);
+    if (Number.isFinite(runMs)) {
+      const age = nowMs - runMs;
+      if (age >= -86_400_000 && age <= sevenDaysMs) {
+        miles7d += run.distance_m / 1609.344;
+        minutes7d += (run.duration_s || 0) / 60;
+        if (classify(run) === 'hard') hardDays.add(run.date.slice(0, 10));
+      }
+    }
+    if (!todayRun && run.date.slice(0, 10) === todayStr) {
+      todayRun = {
+        name: run.name,
+        date: run.date.slice(0, 10),
+        distance_mi: Number((run.distance_m / 1609.344).toFixed(2)),
+        duration_min: Math.round((run.duration_s || 0) / 60),
+        avg_hr: run.avg_hr ?? null,
+        intensity: classify(run),
+      };
+    }
+  }
+
+  return {
+    today_run: todayRun,
+    weekly_run_miles_7d: Number(miles7d.toFixed(1)),
+    weekly_run_minutes_7d: Math.round(minutes7d),
+    hard_days_7d: hardDays.size,
+  };
+}
+
 /**
  * Compute real 6-week average weekly miles and longest run from synced watch activities.
  */

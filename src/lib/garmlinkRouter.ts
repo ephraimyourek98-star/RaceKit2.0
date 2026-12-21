@@ -6,12 +6,20 @@ import {
   DEFAULT_GARMLINK_MCP_URL,
   GarmlinkAuthError,
   GarmlinkRpcError,
+  callGarmlinkMcpTool,
+  closeGarmlinkMcpSession,
+  openGarmlinkMcpSession,
   resolveAllowedOrigin,
   syncGarmlinkLiveData,
   type McpToolDescriptor,
   type ResolveOriginOptions,
   type SyncGarmlinkOptions,
 } from './garmlinkClient';
+import {
+  parseGarmlinkExerciseSets,
+  summarizeStrengthHistory,
+  type StrengthActivitySummary,
+} from './watchData';
 
 export const GARMLINK_AUTH_BASE = 'https://api.garmlink.ai/api/auth/oauth2';
 export const GARMLINK_COOKIE_NAME = 'racekit_garmlink_sid';
@@ -958,6 +966,8 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
               gear: localData.gear,
               health: localData.health,
               health_history: localData.health_history,
+              strength_activities: localData.strength_activities ?? [],
+              strength_history: localData.strength_history ?? [],
               device: localData.device,
               tools_discovered: tools,
               tools_called: localData.tools_called,
@@ -977,6 +987,8 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
           gear: [],
           health: null,
           health_history: [],
+          strength_activities: [],
+          strength_history: [],
           device: null,
           tools_discovered: [],
           tools_called: [],
@@ -1048,6 +1060,79 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         return;
       }
 
+      // Fetch exercise sets for the 5 most recent strength_training activities when supported
+      let strengthActivities: StrengthActivitySummary[] = [];
+      const hasSetsTool = syncResult.tools_discovered.some(
+        (t) => t.name === 'garmlink_exercise_sets_get'
+      );
+      if (hasSetsTool && Array.isArray(syncResult.activities)) {
+        const recentStrength = [...syncResult.activities]
+          .filter((a) => /strength|weight|lift|resistance/i.test(`${a.activity_type ?? ''} ${a.name ?? ''}`))
+          .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''))
+          .slice(0, 5);
+
+        if (recentStrength.length > 0) {
+          let mcpSession: Awaited<ReturnType<typeof openGarmlinkMcpSession>> | null = null;
+          try {
+            const validToken = session
+              ? await refreshSessionIfNeeded(session, sessionKeyHash, false)
+              : accessToken;
+            mcpSession = await openGarmlinkMcpSession(validToken, { mcpUrl, fetchImpl });
+            const toolDesc = mcpSession.tools.find((t) => t.name === 'garmlink_exercise_sets_get');
+            const props =
+              toolDesc?.inputSchema &&
+              typeof toolDesc.inputSchema === 'object' &&
+              'properties' in toolDesc.inputSchema &&
+              toolDesc.inputSchema.properties &&
+              typeof toolDesc.inputSchema.properties === 'object'
+                ? Object.keys(toolDesc.inputSchema.properties as Record<string, unknown>)
+                : [];
+            const idKey = props.find((k) => /activity.*id/i.test(k)) ?? 'activity_id';
+
+            const collected: StrengthActivitySummary[] = [];
+            let setsRpcId = 100;
+            for (const act of recentStrength) {
+              const rawId = String(act.id ?? '').replace(/^garmin-/, '');
+              if (!rawId) continue;
+              const argVal = /^\d+$/.test(rawId) ? Number(rawId) : rawId;
+              try {
+                const rawSets = await callGarmlinkMcpTool(
+                  validToken,
+                  mcpSession.mcpSessionId,
+                  'garmlink_exercise_sets_get',
+                  { [idKey]: argVal },
+                  setsRpcId++,
+                  { mcpUrl, fetchImpl }
+                );
+                const sets = parseGarmlinkExerciseSets(rawSets);
+                collected.push({
+                  activity_id: rawId,
+                  name: act.name,
+                  date: act.date,
+                  duration_s: act.duration_s,
+                  sets,
+                });
+              } catch (err) {
+                logger.warn(
+                  `[Garmlink MCP] Strength sets fetch failed for ${rawId}: ${err instanceof Error ? err.message : String(err)}`
+                );
+              }
+            }
+            strengthActivities = collected;
+          } catch (err) {
+            logger.warn(
+              `[Garmlink MCP] Strength session error: ${err instanceof Error ? err.message : String(err)}`
+            );
+          } finally {
+            if (mcpSession?.mcpSessionId) {
+              const closeToken = session?.access_token ?? accessToken;
+              await closeGarmlinkMcpSession(closeToken, mcpSession.mcpSessionId, { mcpUrl, fetchImpl }).catch(() => {});
+            }
+          }
+        }
+      }
+      const strengthHistory = summarizeStrengthHistory(strengthActivities);
+
       res.json({
         activities: syncResult.activities,
         prs: syncResult.prs,
@@ -1055,6 +1140,8 @@ export function createGarmlinkRouter(deps: GarmlinkRouterDeps): GarmlinkRouterHa
         gear: syncResult.gear,
         health: syncResult.health,
         health_history: syncResult.health_history,
+        strength_activities: strengthActivities,
+        strength_history: strengthHistory,
         sync_source: 'garmlink_live',
         refresh_in_progress: syncResult.refresh_in_progress,
         tools_discovered: toolNames,

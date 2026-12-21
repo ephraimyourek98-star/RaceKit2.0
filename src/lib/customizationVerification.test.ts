@@ -23,8 +23,7 @@ const engine = new PredictionEngine(
   VERIFIED_PR_EFFORTS,
   54.6,
   { longest_run_miles: 8, avg_weekly_miles: 25 },
-  60,
-  null
+  60
 );
 const zones = engine.getTrainingZones();
 

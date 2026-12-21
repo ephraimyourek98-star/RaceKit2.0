@@ -16,7 +16,7 @@ import { RacePredictorView } from './components/RacePredictorView';
 import { RunnerProfileModal } from './components/RunnerProfileModal';
 import { TrainingPlanView } from './components/TrainingPlanView';
 import { WatchSyncView } from './components/WatchSyncView';
-import { PredictionEngine, normalizeSurface } from './lib/predictionEngine';
+import { PredictionEngine } from './lib/predictionEngine';
 import {
   getCurrentUser,
   signOutUser,
@@ -48,15 +48,13 @@ import {
   parseDayTargetedPrompt,
   slicePlanToRemainingDays,
 } from './lib/trainingPlans';
-import { computeVolumeFromActivities } from './lib/watchData';
+import { compute4WeekRunningVolume } from './lib/watchData';
 import type {
   CoachMessage,
-  CourseConditions,
   DailyWorkout,
   Effort,
   GarmlinkSyncMeta,
   HealthSnapshot,
-  RaceWeatherSync,
   RunnerProfile,
   TrainingFocusId,
   TrainingPlan,
@@ -300,27 +298,8 @@ export default function App() {
     error: null,
   });
 
-  // Race predictor & race-time weather state
+  // Race predictor selected distance
   const [selectedDistance, setSelectedDistance] = useState('5K');
-  const [selectedCourseId, setSelectedCourseId] = useState('run_for_pie_glasgow');
-  const [raceDate, setRaceDate] = useState<string>(persisted?.raceDate ?? getDefaultRaceDate());
-  const [raceTime, setRaceTime] = useState<string>(persisted?.raceTime ?? '08:30');
-  const [syncedWeather, setSyncedWeather] = useState<RaceWeatherSync | null>(null);
-  const [conditions, setConditions] = useState<CourseConditions>({
-    elevation_gain_ft: 55,
-    elevation_loss_ft: 55,
-    surface: 'road',
-    altitude_ft: 70,
-    temperature_f: 50,
-    humidity_pct: 50,
-    wind_mph: 0,
-    wind_direction: 'mixed',
-    shoe_type: 'streakfly',
-    use_readiness: Boolean(persisted?.health),
-    hrv_status: persisted?.health?.hrv_status ?? 'BALANCED',
-    sleep_score: persisted?.health?.sleep_score ?? 80,
-    body_battery: persisted?.health?.body_battery ?? 55,
-  });
 
   // Training plan & AI builder state
   const [planFocus, setPlanFocus] = useState<TrainingFocusId>(
@@ -648,60 +627,12 @@ export default function App() {
           adaptedDays,
           adaptedDaysByFocus,
           customizedDays,
-          raceDate,
-          raceTime,
         })
       );
     } catch {
       // Ignore storage quota issues
     }
-  }, [health, efforts, activities, planFocus, aiGeneratedPlan, targetRace, adaptedDays, adaptedDaysByFocus, customizedDays, raceDate, raceTime]);
-
-  // Keep readiness condition fields synced with real health snapshot (zero made-up metrics)
-  useEffect(() => {
-    const sleepVal = health?.sleep_score;
-    const hrvVal = health?.hrv_last_night;
-    if (!health || sleepVal == null || hrvVal == null) {
-      // Watch was not worn overnight — disable readiness derating rather than inventing metrics
-      setConditions((prev) => ({ ...prev, use_readiness: false }));
-      return;
-    }
-    setConditions((prev) => ({
-      ...prev,
-      hrv_status:
-        health.hrv_last_night != null &&
-        health.hrv_baseline_low != null &&
-        health.hrv_last_night < health.hrv_baseline_low
-          ? 'LOW'
-          : health.hrv_status,
-      sleep_score: sleepVal,
-      body_battery: health.body_battery ?? 55,
-    }));
-  }, [health]);
-
-  // Auto-sync target race into training plan state from active Race Predictor selection
-  useEffect(() => {
-    const course = PRESET_COURSES.find((c) => c.course_id === selectedCourseId);
-    if (!course || selectedCourseId === 'custom') return;
-    try {
-      const d = new Date(raceDate + 'T12:00:00');
-      const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()];
-      if (dayName) {
-        setTargetRace((prev) => {
-          if (prev && prev.name === course.name && prev.day === dayName && prev.dist === selectedDistance) {
-            return prev;
-          }
-          return {
-            name: course.name,
-            dist: selectedDistance,
-            day: dayName,
-          };
-        });
-      }
-    } catch {
-      // Ignore invalid date
-    }
-  }, [selectedCourseId, selectedDistance, raceDate]);
+  }, [health, efforts, activities, planFocus, aiGeneratedPlan, targetRace, adaptedDays, adaptedDaysByFocus, customizedDays]);
 
   // Check if server already has a configured Garmlink session on load
   useEffect(() => {
@@ -1197,27 +1128,61 @@ export default function App() {
     notify('Disconnected Garmlink MCP session', 'info');
   };
 
-  // Derived prediction engine & fitness metrics (uses REAL synced activity volume when present)
-  const engine = useMemo(() => {
-    const realVolume = isAthleteActive ? computeVolumeFromActivities(activities) : null;
-    const guestVolume = {
-      longest_run_miles: Math.round(runnerProfile.weekly_miles * 0.35),
-      avg_weekly_miles: runnerProfile.weekly_miles,
+  // Strictly Garmlink-synced running telemetry for Race Predictor & engine
+  const garmlinkActivities = useMemo(
+    () => (isAthleteActive ? activities.filter((a) => a.source === 'garmlink_mcp') : []),
+    [isAthleteActive, activities]
+  );
+
+  const garmlinkHealth = useMemo(() => {
+    if (!isAthleteActive || !health || health.source !== 'garmlink_mcp') return null;
+    return health as HealthSnapshot & {
+      lt_speed_mps?: number | null;
+      lt_pace_s_per_mi?: number | null;
+      lt_date?: string | null;
     };
-    return new PredictionEngine(
-      runnerEfforts,
-      health?.vo2max ?? (runnerProfile.vdot || null),
-      realVolume ?? guestVolume,
-      60,
-      health?.garmin_race_predictions ?? null
-    );
-  }, [runnerEfforts, health?.vo2max, health?.garmin_race_predictions, activities, isAthleteActive, runnerProfile]);
+  }, [isAthleteActive, health]);
+
+  const garmlinkVolume4w = useMemo(
+    () => compute4WeekRunningVolume(garmlinkActivities),
+    [garmlinkActivities]
+  );
+
+  const garmlinkLactateThreshold = useMemo(() => {
+    if (!garmlinkHealth) return null;
+    if (
+      garmlinkHealth.lt_speed_mps == null &&
+      garmlinkHealth.lt_pace_s_per_mi == null &&
+      garmlinkHealth.lthr_bpm == null
+    ) {
+      return null;
+    }
+    return {
+      speed_mps: garmlinkHealth.lt_speed_mps ?? null,
+      pace_s_per_mi: garmlinkHealth.lt_pace_s_per_mi ?? null,
+      hr_bpm: garmlinkHealth.lthr_bpm ?? null,
+      date: garmlinkHealth.lt_date ?? null,
+    };
+  }, [garmlinkHealth]);
+
+  // Derived prediction engine & fitness metrics (100% Garmlink-driven, zero fabricated fallbacks)
+  const engine = useMemo(
+    () =>
+      PredictionEngine.fromGarmlink({
+        activities: garmlinkActivities,
+        lactateThreshold: garmlinkLactateThreshold,
+        vo2max: garmlinkHealth?.vo2max ?? null,
+        volume4w: garmlinkVolume4w,
+        garminPredictions: garmlinkHealth?.garmin_race_predictions ?? null,
+      }),
+    [garmlinkActivities, garmlinkLactateThreshold, garmlinkHealth?.vo2max, garmlinkHealth?.garmin_race_predictions, garmlinkVolume4w]
+  );
 
   const fitness = useMemo(() => engine.getFitnessMetrics(), [engine]);
   const zones = useMemo(() => engine.getTrainingZones(), [engine]);
   const activePrediction = useMemo(
-    () => engine.predict(selectedDistance, conditions),
-    [engine, selectedDistance, conditions]
+    () => engine.predict(selectedDistance),
+    [engine, selectedDistance]
   );
 
   // Build active training plan: base + AI plan + adapted overrides + pinned user customizations, strictly remaining days
@@ -1282,31 +1247,6 @@ export default function App() {
           : undefined,
     });
   }, [aiGeneratedPlan, planFocus, zones, targetRace, adaptedDays, customizedDays, health, todayName]);
-
-  const handleSelectCourse = (courseId: string) => {
-    setSelectedCourseId(courseId);
-    setSyncedWeather(null);
-    const course = PRESET_COURSES.find((c) => c.course_id === courseId);
-    if (!course || courseId === 'custom') return;
-    if (course.distance_label) {
-      setSelectedDistance(course.distance_label);
-    }
-    const normSurf = normalizeSurface(course.surface);
-    const defaultShoe =
-      normSurf === 'xc'
-        ? 'dragonfly_xc'
-        : normSurf === 'track'
-          ? 'dragonfly_track'
-          : 'streakfly';
-    setConditions((prev) => ({
-      ...prev,
-      surface: normSurf,
-      shoe_type: defaultShoe,
-      elevation_gain_ft: course.elevation_gain_ft,
-      elevation_loss_ft: course.elevation_loss_ft,
-      altitude_ft: course.altitude_ft,
-    }));
-  };
 
   // Apply and persist a customized or modified single-day workout across customizedDays, focus overrides, AI plan, and user storage
   const applyDayWorkoutOverride = useCallback(
@@ -1619,10 +1559,7 @@ export default function App() {
             zones,
             prs: runnerEfforts,
             active_prediction: activePrediction,
-            active_course:
-              PRESET_COURSES.find((c) => c.course_id === selectedCourseId)?.name ?? 'Custom',
-            race_schedule: { date: raceDate, time: raceTime, weather: syncedWeather },
-            conditions,
+            volume_4w: garmlinkVolume4w,
             target_race: targetRace,
             customized_days: customizedDays,
             current_plan: planSnapshot,
@@ -2126,9 +2063,18 @@ export default function App() {
 
             {activeTab === 'predictor' && (
               <RacePredictorView
+                connected={garmlink.connected || garmlinkActivities.length > 0}
+                syncing={garmlink.syncing}
+                lastSyncedAt={garmlink.last_synced_at}
+                activities={garmlinkActivities}
+                health={garmlinkHealth}
+                lactateThreshold={garmlinkLactateThreshold}
+                volume4w={garmlinkVolume4w}
+                garminPredictions={garmlinkHealth?.garmin_race_predictions ?? null}
                 selectedDistance={selectedDistance}
                 onSelectDistance={setSelectedDistance}
-                onNotify={notify}
+                onSyncGarmlink={() => void syncFromGarmlink()}
+                onConnectGarmlink={() => void handleConnectGarmlink()}
               />
             )}
 

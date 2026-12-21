@@ -1,19 +1,11 @@
-import { ATHLETE_PROFILE, SHOE_DATABASE } from './seedData';
 import type {
-  CourseConditions,
   Effort,
   FitnessMetrics,
-  HrvStatus,
   ModelContribution,
   RacePrediction,
-  RaceSplit,
-  ShoeComparison,
-  ShoeId,
-  SplitStrategy,
-  SurfaceType,
   TrainingZones,
   VolumeProfile,
-  WindDirection,
+  WatchActivity,
 } from './types';
 
 export const STANDARD_DISTANCES: Record<string, number> = {
@@ -33,6 +25,65 @@ export const STANDARD_DISTANCES: Record<string, number> = {
   'Half Marathon': 21097.5,
   Marathon: 42195,
 };
+
+export const PRIMARY_DISTANCES = [
+  '800m',
+  'Mile',
+  '3200m',
+  '5K',
+  '10K',
+  'Half Marathon',
+  'Marathon',
+];
+
+export interface LactateThresholdInput {
+  speed_mps?: number | null;
+  pace_s_per_mi?: number | null;
+  hr_bpm?: number | null;
+  date?: string | null;
+}
+
+export interface GarminRacePredictionsRef {
+  time_5k_s?: number | null;
+  time_10k_s?: number | null;
+  time_half_s?: number | null;
+  time_marathon_s?: number | null;
+}
+
+export interface AnchorEffort extends Effort {
+  time_fmt: string;
+  kind: 'race' | 'sustained' | 'lt';
+  weight_multiplier: number;
+  avg_hr?: number | null;
+}
+
+export interface GarmlinkPredictorInput {
+  activities: WatchActivity[];
+  lactateThreshold?: LactateThresholdInput | null;
+  vo2max?: number | null;
+  volume4w?: VolumeProfile | null;
+  garminPredictions?: GarminRacePredictionsRef | null;
+  recencyHalflifeDays?: number;
+  nowMs?: number;
+}
+
+export interface PredictorSummary {
+  hasData: boolean;
+  cs_mps: number | null;
+  cs_pace_s_per_mi: number | null;
+  cs_pace_fmt: string;
+  d_prime_m: number | null;
+  cs_r2: number | null;
+  cs_used: boolean;
+  riegel_k: number;
+  avg_weekly_miles_4w: number | null;
+  longest_run_miles_4w: number | null;
+  anchors: AnchorEffort[];
+  lt_included: boolean;
+  lt_excluded_reason: string | null;
+  vo2max: number | null;
+  garmin_predictions: GarminRacePredictionsRef | null;
+}
 
 /** Parse any standard label or numeric distance string (m, km/k, mi/miles) into meters. */
 export function parseDistanceMeters(distanceInput: string | number | null | undefined): number {
@@ -63,32 +114,6 @@ export function parseDistanceMeters(distanceInput: string | number | null | unde
   return 5000;
 }
 
-export const PRIMARY_DISTANCES = [
-  '800m',
-  '1500m',
-  '1600m',
-  '1 Mile',
-  '3000m',
-  '3200m',
-  '5K',
-  '10K',
-  'Half Marathon',
-  'Marathon',
-];
-
-export const ROTATION_SHOES: ShoeId[] = [
-  'dragonfly_track',
-  'dragonfly_elite',
-  'victory_2',
-  'avanti_tyo',
-  'fuelcell_sc_ldx',
-  'dragonfly_xc',
-  'rival_xc_7',
-  'streakfly',
-  'vaporfly_next2',
-  'nb_1080',
-];
-
 export function formatTime(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '—';
   if (seconds >= 3600) {
@@ -113,480 +138,542 @@ export function formatPace(secPerMile: number | null | undefined): string {
   return `${m}:${String(s).padStart(2, '0')}/mi`;
 }
 
-// ── Condition Adjustment Functions (% change: + slower, - faster) ──────────
-
-export function temperatureAdjustment(tempF: number, distanceM: number): number {
-  const t = Number.isFinite(tempF) ? tempF : 55;
-  const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 5000;
-  // Optimal distance running temperature window is 40°F–55°F (0.0% penalty)
-  if (t >= 40 && t <= 55) {
-    return 0.0;
+/**
+ * Dynamic Riegel exponent k scaled from 4-week rolling Garmlink weekly running mileage.
+ * Higher volume yields a lower exponent (stronger aerobic durability), clamped to [1.04, 1.12].
+ */
+export function computeRiegelExponent(avgWeeklyMiles4w: number | null | undefined): number {
+  if (avgWeeklyMiles4w == null || !Number.isFinite(avgWeeklyMiles4w) || avgWeeklyMiles4w <= 0) {
+    return 1.08;
   }
-  if (t < 40) {
-    // Cool/cold temps (30°F–39°F) carry minimal penalty: ~0.1%–0.3% (+1–4s on 5K, not +10s)
-    if (t < 20) {
-      return 0.5 + (20 - t) * 0.06;
+  const raw = 1.12 - ((avgWeeklyMiles4w - 10) / 60) * 0.08;
+  return Math.max(1.04, Math.min(1.12, Number(raw.toFixed(4))));
+}
+
+function isRunningActivity(activityType: string | null | undefined): boolean {
+  const t = String(activityType ?? '').toLowerCase();
+  if (!t) return false;
+  if (/walk|hik|cycl|bik|swim|strength|yoga|ellip|row|stair|pilates|breath|medit|golf|ski|snow/.test(t)) {
+    return false;
+  }
+  return /run|track|trail|treadmill|marathon|race/.test(t);
+}
+
+const EXCLUDED_NAME_RE =
+  /\b(warm\s*-?\s*up|w\/?u|wu|cool\s*-?\s*down|c\/?d|cd|easy|recovery|recov|shake\s*-?\s*out|jog|walk|hike|strides?|drills?|commute|base\s+run|aerobic\s+easy|long\s+easy)\b/i;
+
+const RACE_OR_TT_NAME_RE =
+  /\b(race|time\s*trial|tt|pr|pb|parkrun|invitational|meet|championship|classic|qualifier|open\s+meet|relay|5k\s*race|10k\s*race|half\s*marathon|marathon|1600m?\s*tt|3200m?\s*tt|mile\s*tt|800m?\s*tt)\b/i;
+
+const SUSTAINED_NAME_RE = /\b(tempo|threshold|lactate|progression|hard|fast\s+finish|time\s+trial|race)\b/i;
+
+function isPhysiologicalSpeed(distanceM: number, durationS: number): boolean {
+  if (!Number.isFinite(distanceM) || !Number.isFinite(durationS)) return false;
+  if (distanceM < 600 || distanceM > 100_000 || durationS < 90 || durationS > 43_200) return false;
+  const speed = distanceM / durationS;
+  if (!Number.isFinite(speed) || speed <= 0) return false;
+  // Minimum running speed (~12:11/mi) filters walks & stops
+  if (speed < 2.2) return false;
+  // Upper bounds filter GPS distance spikes by duration/distance class
+  if (distanceM < 1000) return speed <= 7.5;
+  if (distanceM < 3500) return speed <= 6.9;
+  if (distanceM < 12_000) return speed <= 6.4;
+  return speed <= 5.9;
+}
+
+function distanceBucket(distanceM: number): string {
+  if (distanceM < 1200) return '800m';
+  if (distanceM < 2400) return 'mile';
+  if (distanceM < 4000) return '3200m';
+  if (distanceM < 7500) return '5k';
+  if (distanceM < 15_000) return '10k';
+  if (distanceM < 30_000) return 'half';
+  return 'marathon';
+}
+
+/**
+ * Filter Garmlink running activities down to maximal / near-maximal anchor efforts.
+ * Excludes easy runs, warmups/cooldowns, walks, non-running sports, and GPS spikes.
+ * Adds Garmlink lactate threshold pace as a ~60-min anchor if measured within 60 days.
+ */
+export function extractAnchorEfforts(
+  activities: WatchActivity[],
+  lactateThreshold?: LactateThresholdInput | null,
+  options?: { nowMs?: number }
+): {
+  anchors: AnchorEffort[];
+  ltIncluded: boolean;
+  ltExcludedReason: string | null;
+} {
+  const nowMs = options?.nowMs ?? Date.now();
+  const validRuns = activities.filter(
+    (a) =>
+      isRunningActivity(a.activity_type) &&
+      Number.isFinite(a.distance_m) &&
+      Number.isFinite(a.duration_s) &&
+      a.distance_m > 0 &&
+      a.duration_s > 0
+  );
+
+  // Derive real observed max HR from synced Garmlink running activities (no assumed constants)
+  let observedMaxHr: number | null = null;
+  for (const run of validRuns) {
+    if (run.max_hr != null && Number.isFinite(run.max_hr) && run.max_hr >= 150 && run.max_hr <= 230) {
+      if (observedMaxHr === null || run.max_hr > observedMaxHr) {
+        observedMaxHr = run.max_hr;
+      }
     }
-    return (40 - t) * 0.025; // at 32°F: (40-32)*0.025 = +0.20%
   }
-  // Warm/Hot conditions (>55°F)
-  const excess = t - 55;
-  const baseRate =
-    d <= 1650
-      ? 0.06
-      : d <= 5000
-        ? 0.08
-        : d <= 10000
-          ? 0.14
-          : d <= 21097
-            ? 0.22
-            : 0.30;
-  const linearPenalty = excess * baseRate;
-  const extremeHeat = Math.max(0, t - 80);
-  const nonLinearPenalty = 0.015 * extremeHeat * extremeHeat * (d <= 5000 ? 1.0 : 1.2);
-  return linearPenalty + nonLinearPenalty;
+
+  const ltHr =
+    lactateThreshold?.hr_bpm != null &&
+    Number.isFinite(lactateThreshold.hr_bpm) &&
+    lactateThreshold.hr_bpm >= 120 &&
+    lactateThreshold.hr_bpm <= 220
+      ? lactateThreshold.hr_bpm
+      : null;
+
+  const candidates: AnchorEffort[] = [];
+  const maxAnchorAgeDays = 365;
+
+  for (const act of validRuns) {
+    if (!isPhysiologicalSpeed(act.distance_m, act.duration_s)) continue;
+
+    const name = String(act.name ?? '').trim();
+    if (EXCLUDED_NAME_RE.test(name)) continue;
+
+    const parsedDate = Date.parse(act.date);
+    if (!Number.isFinite(parsedDate)) continue;
+    const daysAgo = (nowMs - parsedDate) / 86_400_000;
+    if (daysAgo < -1 || daysAgo > maxAnchorAgeDays) continue;
+
+    const isRaceOrTt = RACE_OR_TT_NAME_RE.test(name);
+    const isSustainedName = SUSTAINED_NAME_RE.test(name);
+    const avgHr =
+      act.avg_hr != null && Number.isFinite(act.avg_hr) && act.avg_hr >= 80 && act.avg_hr <= 230
+        ? act.avg_hr
+        : null;
+
+    // Exclude clearly sub-maximal runs when heart rate telemetry is present
+    if (avgHr !== null) {
+      if (ltHr !== null) {
+        const minHr = isRaceOrTt ? ltHr * 0.88 : ltHr * 0.92;
+        if (avgHr < minHr) continue;
+      } else if (observedMaxHr !== null) {
+        const minHr = isRaceOrTt ? observedMaxHr * 0.80 : observedMaxHr * 0.84;
+        if (avgHr < minHr) continue;
+      } else if (!isRaceOrTt && avgHr < 158) {
+        continue;
+      }
+    }
+
+    const highHrEffort =
+      avgHr !== null &&
+      ((ltHr !== null && avgHr >= ltHr * 0.92) ||
+        (ltHr === null && observedMaxHr !== null && avgHr >= observedMaxHr * 0.84) ||
+        (ltHr === null && observedMaxHr === null && avgHr >= 165));
+
+    if (!isRaceOrTt && !highHrEffort && !(isSustainedName && avgHr === null && act.distance_m >= 1500)) {
+      continue;
+    }
+
+    candidates.push({
+      id: act.id,
+      label: name || 'Run effort',
+      distance_m: act.distance_m,
+      time_s: act.duration_s,
+      time_fmt: formatTime(act.duration_s),
+      date: act.date.slice(0, 10),
+      source: 'garmlink_mcp',
+      kind: isRaceOrTt ? 'race' : 'sustained',
+      weight_multiplier: isRaceOrTt ? 1.0 : 0.75,
+      avg_hr: avgHr,
+    });
+  }
+
+  // Keep the top sustained effort (fastest pace) per distance bucket so repeated runs at one distance don't dominate WLS
+  const bestByBucket = new Map<string, AnchorEffort>();
+  for (const cand of candidates) {
+    const bucket = distanceBucket(cand.distance_m);
+    const prev = bestByBucket.get(bucket);
+    const candSpeed = cand.distance_m / cand.time_s;
+    if (!prev) {
+      bestByBucket.set(bucket, cand);
+      continue;
+    }
+    const prevSpeed = prev.distance_m / prev.time_s;
+    // Prefer race over sustained if speeds are close; otherwise take faster sustained effort
+    if (cand.kind === 'race' && prev.kind !== 'race' && candSpeed >= prevSpeed * 0.97) {
+      bestByBucket.set(bucket, cand);
+    } else if (prev.kind === 'race' && cand.kind !== 'race' && prevSpeed >= candSpeed * 0.97) {
+      continue;
+    } else if (candSpeed > prevSpeed) {
+      bestByBucket.set(bucket, cand);
+    }
+  }
+
+  const anchors = [...bestByBucket.values()];
+
+  // Include Garmlink LT pace as a ~60-minute anchor if measured within 60 days
+  let ltIncluded = false;
+  let ltExcludedReason: string | null = null;
+  if (lactateThreshold) {
+    const rawSpeed =
+      lactateThreshold.speed_mps != null && Number.isFinite(lactateThreshold.speed_mps)
+        ? lactateThreshold.speed_mps
+        : lactateThreshold.pace_s_per_mi != null &&
+            Number.isFinite(lactateThreshold.pace_s_per_mi) &&
+            lactateThreshold.pace_s_per_mi > 0
+          ? 1609.344 / lactateThreshold.pace_s_per_mi
+          : null;
+
+    if (rawSpeed === null || rawSpeed < 2.0 || rawSpeed > 6.8) {
+      ltExcludedReason = 'No valid Garmlink LT pace reported.';
+    } else if (!lactateThreshold.date) {
+      ltExcludedReason = 'LT pace missing measurement date (60-day recency required).';
+    } else {
+      const ltMs = Date.parse(lactateThreshold.date);
+      if (!Number.isFinite(ltMs)) {
+        ltExcludedReason = 'LT measurement date is invalid.';
+      } else {
+        const ltDaysAgo = (nowMs - ltMs) / 86_400_000;
+        if (ltDaysAgo > 60) {
+          ltExcludedReason = `LT pace is ${Math.floor(ltDaysAgo)} days old (older than 60-day window).`;
+        } else if (ltDaysAgo < -1) {
+          ltExcludedReason = 'LT measurement date is in the future.';
+        } else {
+          const ltDistM = Math.round(rawSpeed * 3600);
+          if (Number.isFinite(ltDistM) && ltDistM >= 7200 && ltDistM <= 24_500) {
+            anchors.push({
+              id: 'garmlink_lt_60m',
+              label: `LT Pace (~60m · ${formatPace(1609.344 / rawSpeed)})`,
+              distance_m: ltDistM,
+              time_s: 3600,
+              time_fmt: formatTime(3600),
+              date: lactateThreshold.date.slice(0, 10),
+              source: 'garmlink_lt',
+              kind: 'lt',
+              weight_multiplier: 0.85,
+              avg_hr: ltHr,
+            });
+            ltIncluded = true;
+          }
+        }
+      }
+    }
+  }
+
+  anchors.sort((a, b) => a.distance_m - b.distance_m);
+  return { anchors, ltIncluded, ltExcludedReason };
 }
 
-export function humidityAdjustment(humidityPct: number, tempF: number): number {
-  const h = Number.isFinite(humidityPct) ? Math.max(0, Math.min(100, humidityPct)) : 50;
-  const t = Number.isFinite(tempF) ? tempF : 55;
-  // High humidity does NOT impair cooling below 60°F (evaporation is not heat-limiting in cold air)
-  if (t < 60 || h < 50) return 0.0;
-  const excessHumid = h - 50;
-  const excessTemp = t - 60;
-  const baseInter = excessHumid * excessTemp * 0.0018;
-  if (t > 80 && h > 70) {
-    const surge = ((t - 80) / 20) * ((h - 70) / 30) * 5.0;
-    return baseInter + surge;
-  }
-  return baseInter;
-}
-
-export function windAdjustment(windMph: number, direction: WindDirection): number {
-  const w = Number.isFinite(windMph) && windMph > 0 ? windMph : 0;
-  if (w < 2) return 0.0;
-  if (direction === 'head') {
-    // Pure headwind capped and scaled realistically (~1.5%–2.8% for 15–22 mph)
-    return Math.min(0.08 * w + 0.0018 * w * w, 4.5);
-  }
-  if (direction === 'tail') {
-    // Tailwind benefit (-0.5% to -1.2%)
-    return Math.max(-(0.035 * w + 0.0004 * w * w), -1.5);
-  }
-  if (direction === 'cross') {
-    return 0.03 * w + 0.0008 * w * w;
-  }
-  // Loop / Out-and-Back (Mixed): headwind is partially offset by tailwind/sheltered segments
-  // (+0.3% to +1.0% for 15–22 mph, e.g. ~3–11s on 18:30 5K)
-  return 0.025 * w + 0.0007 * w * w;
-}
-
-export function elevationAdjustment(
-  gainFt: number,
-  lossFt: number | null | undefined,
-  distanceM: number,
-  surface?: SurfaceType
-): number {
-  const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 0;
-  const gain = Number.isFinite(gainFt) && gainFt > 0 ? gainFt : 0;
-  const loss = lossFt != null && Number.isFinite(lossFt) && lossFt > 0 ? lossFt : 0;
-  if (d <= 0) return 0.0;
-  if (surface === 'track' || (gain <= 0 && loss <= 0)) return 0.0;
-  const gainM = gain * 0.3048;
-  const lossM = (lossFt != null && Number.isFinite(lossFt) ? Math.max(0, lossFt) : gain) * 0.3048;
-  const distanceFactor = Math.pow(5000 / d, 0.4);
-  const climbPenalty = (gainM / 100) * 3.6;
-  const descentRecovery = (lossM / 100) * 1.9;
-  const lossPerKm = lossM / (d / 1000);
-  const brakingPenalty = lossPerKm > 25 ? Math.min((lossPerKm - 25) * 0.02, 1.2) : 0;
-  return Math.max((climbPenalty - descentRecovery + brakingPenalty) * distanceFactor, -4.5);
-}
-
-export function surfaceAdjustment(surface: SurfaceType): number {
-  const penalties: Record<SurfaceType, number> = {
-    track: -0.5,
-    road: 0.0,
-    treadmill: -1.0,
-    grass: 3.0,
-    xc: 3.6,
-    trail: 4.5,
-    gravel: 2.5,
+function toAnchorEffort(e: Effort): AnchorEffort {
+  const existing = e as Partial<AnchorEffort>;
+  return {
+    ...e,
+    time_fmt: existing.time_fmt ?? formatTime(e.time_s),
+    kind: existing.kind ?? (e.source === 'garmlink_lt' ? 'lt' : 'race'),
+    weight_multiplier:
+      existing.weight_multiplier != null &&
+      Number.isFinite(existing.weight_multiplier) &&
+      existing.weight_multiplier > 0
+        ? existing.weight_multiplier
+        : 1.0,
+    avg_hr: existing.avg_hr ?? null,
   };
-  return penalties[surface] ?? 0.0;
 }
 
-export function normalizeSurface(surface: string | undefined | null): SurfaceType {
-  const s = String(surface ?? '').toLowerCase().trim();
-  if (s.includes('track')) return 'track';
-  if (s.includes('xc') || s.includes('cross') || s.includes('grass')) return 'xc';
-  if (s.includes('trail')) return 'trail';
-  if (s.includes('gravel')) return 'gravel';
-  if (s.includes('treadmill')) return 'treadmill';
-  return 'road';
-}
-
-export function shoeAdjustment(shoe: ShoeId | 'neutral', surface: SurfaceType): number {
-  if (shoe === 'neutral' || String(shoe).startsWith('custom_')) return 0;
-  const norm = normalizeSurface(surface);
-  if (norm === 'track') {
-    const map: Record<string, number> = {
-      dragonfly_elite: -3.2,
-      victory_2: -3.0,
-      dragonfly_track: -2.8,
-      fuelcell_sc_ldx: -2.6,
-      avanti_tyo: -2.5,
-      dragonfly_xc: -2.0,
-      rival_xc_7: -1.8,
-      streakfly: -1.5,
-      vaporfly_next2: -1.2,
-      nb_1080: 0.6,
-    };
-    return map[shoe] ?? -1.5;
-  }
-  if (norm === 'xc' || norm === 'grass') {
-    const map: Record<string, number> = {
-      dragonfly_xc: -2.5,
-      rival_xc_7: -2.2,
-      dragonfly_elite: -1.9,
-      dragonfly_track: -1.8,
-      fuelcell_sc_ldx: -1.7,
-      avanti_tyo: -1.7,
-      victory_2: -1.6,
-      streakfly: -1.2,
-      vaporfly_next2: -0.4,
-      nb_1080: 0.6,
-    };
-    return map[shoe] ?? -1.2;
-  }
-  if (norm === 'trail' || norm === 'gravel') {
-    const map: Record<string, number> = {
-      dragonfly_xc: -1.0,
-      rival_xc_7: -1.0,
-      streakfly: -0.5,
-      vaporfly_next2: -0.2,
-      nb_1080: 0.4,
-      dragonfly_track: 1.2,
-      dragonfly_elite: 1.2,
-      victory_2: 1.5,
-      avanti_tyo: 1.2,
-      fuelcell_sc_ldx: 1.2,
-    };
-    return map[shoe] ?? 0;
-  }
-  // Road / asphalt / treadmill default
-  // Racing shoes & road super-shoes provide ~1.5%–1.8% economy benefit over daily trainers
-  // Metal pin spikes on asphalt road have a 2.0%–3.0% hazard/braking penalty
-  const map: Record<string, number> = {
-    streakfly: -1.8,
-    vaporfly_next2: -1.6,
-    nb_1080: 0.2,
-    dragonfly_xc: 2.0,
-    rival_xc_7: 2.0,
-    dragonfly_track: 2.5,
-    dragonfly_elite: 2.8,
-    victory_2: 3.0,
-    avanti_tyo: 2.5,
-    fuelcell_sc_ldx: 2.5,
-  };
-  return map[shoe] ?? 0;
-}
-
-export function altitudeAdjustment(altitudeFt: number, distanceM: number): number {
-  const alt = Number.isFinite(altitudeFt) ? altitudeFt : 0;
-  const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 5000;
-  const altitudeM = alt * 0.3048;
-  if (altitudeM < 500) return 0.0;
-  const penaltyPer1000 = altitudeM < 1500 ? 2.0 : altitudeM < 2500 ? 4.0 : 6.5;
-  const base = ((altitudeM - 500) / 1000) * penaltyPer1000;
-  const factor = d > 21000 ? 1.4 : d > 10000 ? 1.2 : 1.0;
-  return base * factor;
-}
-
-export function readinessAdjustment(
-  hrvStatus: HrvStatus,
-  sleepScore: number | null | undefined,
-  bodyBattery: number | null | undefined
-): number {
-  let total = 0;
-  const hrvPenalties: Record<HrvStatus, number> = {
-    BALANCED: 0.0,
-    LOW: 0.6,
-    UNBALANCED: 0.8,
-    POOR: 1.2,
-  };
-  total += hrvPenalties[hrvStatus] ?? 0.0;
-
-  if (sleepScore != null) {
-    if (sleepScore >= 80) total -= 0.2;
-    else if (sleepScore < 40) total += 0.8;
-    else if (sleepScore < 60) total += 0.5;
-  }
-
-  if (bodyBattery != null) {
-    if (bodyBattery >= 80) total -= 0.2;
-    else if (bodyBattery < 25) total += 0.8;
-    else if (bodyBattery < 50) total += 0.4;
-    else if (bodyBattery < 65) total += 0.1;
-  }
-  // Realistic readiness derating capped strictly to [0.0%, 2.0%]
-  return Math.max(0.0, Math.min(2.0, Number(total.toFixed(1))));
-}
-
-// ── Multi-Model Ensemble Prediction Engine ─────────────────────────────────
+// ── Garmlink Physiology Prediction Engine ──────────────────────────────────
 
 export class PredictionEngine {
-  efforts: Effort[];
+  efforts: AnchorEffort[];
   vo2max: number | null;
   recencyHalflifeDays: number;
-  volume: VolumeProfile;
+  volume: VolumeProfile | null;
+  nowMs: number;
 
   cs: number | null = null;
   dPrime: number | null = null;
   csR2: number | null = null;
-  bMileTo5k: number | null = null;
-  mileEffort: Effort | null = null;
-  fiveKEffort: Effort | null = null;
+  riegelK: number;
   effectiveVdot: number | null = null;
-  vdotSource: 'race_pr' | 'garmin_race_prediction' | 'garmin_vo2max' | null = null;
-  garminPredictions: { time_5k_s?: number | null; time_10k_s?: number | null } | null = null;
-  applyVolumePenalty: boolean;
+  ltIncluded = false;
+  ltExcludedReason: string | null = null;
+  lactateThreshold: LactateThresholdInput | null = null;
+  garminPredictions: GarminRacePredictionsRef | null = null;
 
   constructor(
-    efforts: Effort[],
+    efforts: Array<Effort | AnchorEffort>,
     vo2max: number | null = null,
-    volume: VolumeProfile = { longest_run_miles: 8.91, avg_weekly_miles: 17.1 },
+    volume: VolumeProfile | null = null,
     recencyHalflifeDays = 60,
-    garminPredictions: { time_5k_s?: number | null; time_10k_s?: number | null } | null = null,
-    options?: { applyVolumePenalty?: boolean }
+    options?: {
+      lactateThreshold?: LactateThresholdInput | null;
+      garminPredictions?: GarminRacePredictionsRef | null;
+      ltIncluded?: boolean;
+      ltExcludedReason?: string | null;
+      nowMs?: number;
+    }
   ) {
-    this.garminPredictions = garminPredictions;
-    this.applyVolumePenalty = options?.applyVolumePenalty ?? true;
-    this.efforts = [...efforts]
-      .filter((e) => Number.isFinite(e.distance_m) && e.distance_m > 0 && Number.isFinite(e.time_s) && e.time_s > 0)
+    this.nowMs = options?.nowMs ?? Date.now();
+    this.lactateThreshold = options?.lactateThreshold ?? null;
+    this.garminPredictions = options?.garminPredictions ?? null;
+    this.ltIncluded = options?.ltIncluded ?? false;
+    this.ltExcludedReason = options?.ltExcludedReason ?? null;
+    this.vo2max =
+      vo2max != null && Number.isFinite(vo2max) && vo2max >= 20 && vo2max <= 90 ? vo2max : null;
+    this.volume =
+      volume &&
+      Number.isFinite(volume.avg_weekly_miles) &&
+      volume.avg_weekly_miles > 0
+        ? {
+            avg_weekly_miles: volume.avg_weekly_miles,
+            longest_run_miles: Number.isFinite(volume.longest_run_miles)
+              ? Math.max(0, volume.longest_run_miles)
+              : 0,
+          }
+        : null;
+    this.recencyHalflifeDays =
+      Number.isFinite(recencyHalflifeDays) && recencyHalflifeDays > 0 ? recencyHalflifeDays : 60;
+    this.riegelK = computeRiegelExponent(this.volume?.avg_weekly_miles ?? null);
+
+    this.efforts = efforts
+      .filter(
+        (e) =>
+          Number.isFinite(e.distance_m) &&
+          e.distance_m > 0 &&
+          Number.isFinite(e.time_s) &&
+          e.time_s > 0
+      )
+      .map(toAnchorEffort)
       .sort((a, b) => a.distance_m - b.distance_m);
-    this.vo2max = vo2max;
-    this.volume = volume;
-    this.recencyHalflifeDays = recencyHalflifeDays;
-    this.fitModels();
+
+    this.fitCriticalSpeed();
     this.resolveVdot();
+  }
+
+  static fromGarmlink(input: GarmlinkPredictorInput): PredictionEngine {
+    const nowMs = input.nowMs ?? Date.now();
+    const { anchors, ltIncluded, ltExcludedReason } = extractAnchorEfforts(
+      input.activities,
+      input.lactateThreshold ?? null,
+      { nowMs }
+    );
+    return new PredictionEngine(
+      anchors,
+      input.vo2max ?? null,
+      input.volume4w ?? null,
+      input.recencyHalflifeDays ?? 60,
+      {
+        lactateThreshold: input.lactateThreshold ?? null,
+        garminPredictions: input.garminPredictions ?? null,
+        ltIncluded,
+        ltExcludedReason,
+        nowMs,
+      }
+    );
+  }
+
+  get hasData(): boolean {
+    return this.efforts.length > 0;
   }
 
   private recencyWeight(dateStr: string): number {
     const parsed = Date.parse(dateStr);
-    if (Number.isNaN(parsed)) return 0.5;
-    const daysAgo = Math.max(0, (Date.now() - parsed) / 86_400_000);
-    return Math.pow(2, -daysAgo / this.recencyHalflifeDays);
+    if (!Number.isFinite(parsed)) return 0.5;
+    const daysAgo = Math.max(0, (this.nowMs - parsed) / 86_400_000);
+    const w = Math.pow(2, -daysAgo / this.recencyHalflifeDays);
+    return Number.isFinite(w) && w > 0 ? w : 0.1;
   }
 
-  private fitModels() {
-    if (!this.efforts.length) return;
-
-    for (const e of this.efforts) {
-      if (Math.abs(e.distance_m - 1609.344) < 100 || e.label.toLowerCase().includes('mile')) {
-        if (!this.mileEffort || e.time_s < this.mileEffort.time_s) {
-          this.mileEffort = e;
-        }
-      } else if (Math.abs(e.distance_m - 5000) < 100 || e.label.toLowerCase().includes('5k')) {
-        if (!this.fiveKEffort || e.time_s < this.fiveKEffort.time_s) {
-          this.fiveKEffort = e;
-        }
-      }
-    }
-
-    if (this.mileEffort && this.fiveKEffort) {
-      this.bMileTo5k =
-        Math.log(this.fiveKEffort.time_s / this.mileEffort.time_s) /
-        Math.log(this.fiveKEffort.distance_m / this.mileEffort.distance_m);
-    } else if (this.efforts.length >= 2) {
-      const e1 = this.efforts[0];
-      const e2 = this.efforts[this.efforts.length - 1];
-      this.bMileTo5k =
-        Math.log(e2.time_s / e1.time_s) / Math.log(e2.distance_m / e1.distance_m);
-    } else {
-      this.bMileTo5k = 1.08;
-    }
-
-    // Fit Critical Speed (CS) and D-prime ONLY from verified race distances >= 1500m (Mile, 5K, 10K)
-    // Never fit CS or D-prime from short track intervals/sprints (< 1500m)
-    let csEfforts = this.efforts.filter(
-      (e) => e.distance_m >= 1500 && e.distance_m <= 12000 && e.time_s >= 240 && e.time_s <= 3600
+  /**
+   * Weighted least-squares fit of t(d) = (d - D') / CS = (1/CS)*d + (-D'/CS).
+   * Requires 2+ distinct-distance efforts (max(d)/min(d) >= 1.15) within 600m..22000m.
+   */
+  private fitCriticalSpeed() {
+    const csEfforts = this.efforts.filter(
+      (e) => e.distance_m >= 600 && e.distance_m <= 22_000 && e.time_s >= 90 && e.time_s <= 6000
     );
-    if (csEfforts.length < 2) {
-      csEfforts = this.efforts.filter((e) => e.distance_m >= 1500);
+    if (csEfforts.length < 2) return;
+
+    const minD = Math.min(...csEfforts.map((e) => e.distance_m));
+    const maxD = Math.max(...csEfforts.map((e) => e.distance_m));
+    if (!Number.isFinite(minD) || !Number.isFinite(maxD) || minD <= 0 || maxD / minD < 1.15) {
+      return;
     }
 
-    if (csEfforts.length >= 2) {
-      const weights = csEfforts.map((e) => this.recencyWeight(e.date));
-      const wSum = weights.reduce((acc, w) => acc + w, 0);
-      if (wSum > 0) {
-        const tBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.time_s, 0) / wSum;
-        const dBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.distance_m, 0) / wSum;
+    const weights = csEfforts.map((e) => this.recencyWeight(e.date) * e.weight_multiplier);
+    const wSum = weights.reduce((acc, w) => acc + w, 0);
+    if (!Number.isFinite(wSum) || wSum <= 0) return;
 
-        const covTd = csEfforts.reduce(
-          (acc, e, i) => acc + weights[i] * (e.time_s - tBar) * (e.distance_m - dBar),
-          0
-        );
-        const varT = csEfforts.reduce(
-          (acc, e, i) => acc + weights[i] * (e.time_s - tBar) ** 2,
-          0
-        );
+    const dBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.distance_m, 0) / wSum;
+    const tBar = csEfforts.reduce((acc, e, i) => acc + weights[i] * e.time_s, 0) / wSum;
 
-        if (varT > 0) {
-          let cs = covTd / varT;
-          let dPrime = dBar - cs * tBar;
+    const varD = csEfforts.reduce(
+      (acc, e, i) => acc + weights[i] * (e.distance_m - dBar) ** 2,
+      0
+    );
+    const covDt = csEfforts.reduce(
+      (acc, e, i) => acc + weights[i] * (e.distance_m - dBar) * (e.time_s - tBar),
+      0
+    );
 
-          if (this.fiveKEffort) {
-            const v5k = this.fiveKEffort.distance_m / this.fiveKEffort.time_s;
-            const maxSustainableCs = v5k * (this.volume.avg_weekly_miles < 25 ? 0.86 : 0.9);
-            if (cs > maxSustainableCs) {
-              cs = maxSustainableCs;
-              if (this.mileEffort) {
-                dPrime = Math.max(50, this.mileEffort.distance_m - cs * this.mileEffort.time_s);
-              }
-            }
-          }
+    if (!Number.isFinite(varD) || !Number.isFinite(covDt) || varD <= 0 || covDt <= 0) return;
 
-          if (cs > 2.5 && cs < 6.0 && dPrime > 50 && dPrime < 800) {
-            this.cs = cs;
-            this.dPrime = dPrime;
-            const ssTot = csEfforts.reduce(
-              (acc, e, i) => acc + weights[i] * (e.distance_m - dBar) ** 2,
-              0
-            );
-            const ssRes = csEfforts.reduce(
-              (acc, e, i) => acc + weights[i] * (e.distance_m - (cs * e.time_s + dPrime)) ** 2,
-              0
-            );
-            this.csR2 = ssTot > 0 ? 1 - ssRes / ssTot : 0.99;
-          }
-        }
-      }
-    } else if (csEfforts.length === 1) {
-      // Derive sustainable CS anchor from the single verified race effort (e.g. 5K)
-      const e = csEfforts[0];
-      const cs = (e.distance_m / e.time_s) * (e.distance_m >= 5000 ? 0.92 : 0.88);
-      this.cs = cs;
-      this.dPrime = Math.max(100, e.distance_m - cs * e.time_s);
-      this.csR2 = 0.95;
+    const slope = covDt / varD; // 1 / CS
+    const intercept = tBar - slope * dBar; // -D' / CS
+    if (!Number.isFinite(slope) || !Number.isFinite(intercept) || slope <= 0) return;
+
+    const cs = 1 / slope;
+    const dPrime = -intercept * cs;
+
+    if (
+      !Number.isFinite(cs) ||
+      !Number.isFinite(dPrime) ||
+      cs < 2.0 ||
+      cs > 6.8 ||
+      dPrime < 0 ||
+      dPrime > 1000
+    ) {
+      return;
     }
 
+    this.cs = cs;
+    this.dPrime = dPrime;
+
+    const ssTot = csEfforts.reduce(
+      (acc, e, i) => acc + weights[i] * (e.time_s - tBar) ** 2,
+      0
+    );
+    const ssRes = csEfforts.reduce(
+      (acc, e, i) => acc + weights[i] * (e.time_s - (slope * e.distance_m + intercept)) ** 2,
+      0
+    );
+    if (Number.isFinite(ssTot) && Number.isFinite(ssRes) && ssTot > 0) {
+      this.csR2 = Math.max(0, Math.min(1, 1 - ssRes / ssTot));
+    }
   }
 
   private resolveVdot() {
-    // VDOT source priority (never short track intervals < 1500m):
-    //   1. Verified race-distance PRs (5K preferred, then the PR closest to 5K: 10K / 1 Mile)
-    //   2. Garmin watch race prediction (garmlink_race_predictions_get: 5K, then 10K)
-    //   3. Garmin running VO2max (garmlink_vo2max_history)
-    const raceEfforts = this.efforts.filter(
-      (e) => e.distance_m >= 1500 && e.distance_m <= 42200 && e.time_s >= 200
+    // Purely from synced Garmlink anchor efforts (never blends Garmin native predictions)
+    const endurance = this.efforts.filter(
+      (e) => e.distance_m >= 1400 && e.distance_m <= 42_200 && e.time_s >= 180
     );
-    const anchor =
-      this.fiveKEffort && this.fiveKEffort.distance_m >= 1500
-        ? this.fiveKEffort
-        : [...raceEfforts].sort(
-            (x, y) => Math.abs(Math.log(x.distance_m / 5000)) - Math.abs(Math.log(y.distance_m / 5000))
-          )[0];
+    const anchor = [...endurance].sort(
+      (x, y) => Math.abs(Math.log(x.distance_m / 5000)) - Math.abs(Math.log(y.distance_m / 5000))
+    )[0];
     const anchorVdot = anchor ? this.vdotFromPerformance(anchor.distance_m, anchor.time_s) : null;
-    const g5k = this.garminPredictions?.time_5k_s;
-    const g10k = this.garminPredictions?.time_10k_s;
-    const garminVdot =
-      (g5k ? this.vdotFromPerformance(5000, g5k) : null) ??
-      (g10k ? this.vdotFromPerformance(10000, g10k) : null);
 
-    if (anchorVdot !== null && anchorVdot >= 20 && anchorVdot <= 90) {
-      this.effectiveVdot = Number(anchorVdot.toFixed(1)); // e.g. 19:04.8 5K -> 52.6
-      this.vdotSource = 'race_pr';
-    } else if (garminVdot !== null && garminVdot >= 20 && garminVdot <= 90) {
-      this.effectiveVdot = Number(garminVdot.toFixed(1));
-      this.vdotSource = 'garmin_race_prediction';
-    } else if (this.vo2max && this.vo2max >= 20 && this.vo2max <= 90) {
+    if (anchorVdot !== null && Number.isFinite(anchorVdot) && anchorVdot >= 20 && anchorVdot <= 90) {
+      this.effectiveVdot = Number(anchorVdot.toFixed(1));
+    } else if (this.vo2max !== null) {
       this.effectiveVdot = Number(this.vo2max.toFixed(1));
-      this.vdotSource = 'garmin_vo2max';
     }
   }
 
-  /** Raw Jack Daniels / Gilbert VDOT formula (no distance guard — used to invert predictions). */
   private danielsVdot(distM: number, timeS: number): number | null {
     const tMin = timeS / 60;
-    if (tMin <= 0) return null;
+    if (!Number.isFinite(distM) || !Number.isFinite(tMin) || distM <= 0 || tMin <= 0) return null;
     const vMMin = distM / tMin;
     const vo2 = -4.6 + 0.182258 * vMMin + 0.000104 * vMMin * vMMin;
     const pctMax =
       0.8 + 0.1894393 * Math.exp(-0.012778 * tMin) + 0.2989558 * Math.exp(-0.1932605 * tMin);
-    if (pctMax <= 0) return null;
-    return vo2 / pctMax;
+    if (!Number.isFinite(vo2) || !Number.isFinite(pctMax) || pctMax <= 0) return null;
+    const res = vo2 / pctMax;
+    return Number.isFinite(res) ? res : null;
   }
 
   vdotFromPerformance(distM: number, timeS: number): number | null {
-    // Fitting VDOT is physiologically valid only for race endurance efforts >= 1400m
-    if (distM < 1400 || timeS < 180) return null;
+    if (!Number.isFinite(distM) || !Number.isFinite(timeS) || distM < 1400 || timeS < 180) {
+      return null;
+    }
     return this.danielsVdot(distM, timeS);
   }
 
-  private predictDaniels(distM: number): number | null {
-    const vdot = this.effectiveVdot;
-    if (!vdot) return null;
-    let low = 30;
-    let high = 20000;
-    let mid = 300;
-    for (let i = 0; i < 50; i++) {
-      mid = (low + high) / 2;
-      const vEst = this.danielsVdot(distM, mid);
-      if (vEst === null) break;
-      if (vEst < vdot) high = mid;
-      else low = mid;
+  private predictCs(distM: number): number | null {
+    if (
+      this.cs === null ||
+      this.dPrime === null ||
+      !Number.isFinite(this.cs) ||
+      !Number.isFinite(this.dPrime) ||
+      this.cs <= 0 ||
+      distM <= this.dPrime
+    ) {
+      return null;
     }
-    return mid;
+    const t = (distM - this.dPrime) / this.cs;
+    return Number.isFinite(t) && t > 0 ? t : null;
+  }
+
+  private pickRiegelAnchor(targetDistM: number): AnchorEffort | null {
+    if (this.efforts.length === 0) return null;
+    const pool =
+      targetDistM >= 5000
+        ? this.efforts.filter((e) => e.distance_m >= 1500)
+        : this.efforts;
+    const candidates = pool.length > 0 ? pool : this.efforts;
+
+    let best: AnchorEffort | null = null;
+    let bestScore = Infinity;
+    for (const e of candidates) {
+      const distPenalty = Math.abs(Math.log(targetDistM / e.distance_m));
+      const score = distPenalty / Math.max(0.25, e.weight_multiplier);
+      if (Number.isFinite(score) && score < bestScore) {
+        bestScore = score;
+        best = e;
+      }
+    }
+    return best;
   }
 
   private predictRiegel(distM: number): number | null {
-    const baseEffort = this.mileEffort ?? this.efforts[0];
-    if (!baseEffort) return null;
-
-    if (this.fiveKEffort && Math.abs(distM - 5000) < 100) {
-      return this.fiveKEffort.time_s;
-    }
-
-    const bBase = this.bMileTo5k ?? 1.1;
-    let b: number;
-    let refDist = baseEffort.distance_m;
-    let refTime = baseEffort.time_s;
-
-    if (distM <= 800) {
-      b = 1.082;
-    } else if (distM <= 1609.344) {
-      b = 1.06;
-    } else if (distM <= 3200) {
-      b = this.bMileTo5k ?? 1.1;
-    } else if (distM <= 5000) {
-      b = bBase;
-    } else {
-      b = 1.09;
-      if (this.fiveKEffort) {
-        refDist = this.fiveKEffort.distance_m;
-        refTime = this.fiveKEffort.time_s;
-      }
-    }
-    return refTime * Math.pow(distM / refDist, b);
+    const anchor = this.pickRiegelAnchor(distM);
+    if (!anchor || !Number.isFinite(this.riegelK)) return null;
+    const t = anchor.time_s * Math.pow(distM / anchor.distance_m, this.riegelK);
+    return Number.isFinite(t) && t > 0 ? t : null;
   }
 
-  private predictCs(distM: number): number | null {
-    if (this.cs === null || this.dPrime === null) return null;
-    if (distM <= this.dPrime) {
-      return distM / (this.cs * 1.35);
-    }
-    if (distM <= 1000) {
-      const v = Math.min(this.cs * (1 + this.dPrime / distM), this.cs * 1.32);
-      return distM / v;
-    }
-    const t = (distM - this.dPrime) / this.cs;
-    return t > 0 ? t : null;
+  private emptyPrediction(distanceM: number, label: string): RacePrediction {
+    return {
+      distance_m: distanceM,
+      distance_label: label,
+      time_s: 0,
+      time_fmt: '—',
+      fast_s: 0,
+      fast_fmt: '—',
+      slow_s: 0,
+      slow_fmt: '—',
+      pace_per_mile_s: 0,
+      pace_per_mile: '—',
+      theoretical_time_s: 0,
+      theoretical_time_fmt: '—',
+      volume_penalty_pct: 0,
+      readiness_status: 'READY',
+      readiness_note: 'Sync Garmlink running activities to compute predictions.',
+      models: {},
+      adjustments: {},
+      adjustment_pct: 0,
+    };
   }
 
   predictBase(distanceM: number, label = ''): RacePrediction {
-    // Exact 1600m / Mile coupling
-    if ((Math.abs(distanceM - 1600) < 1 || label === '1600m') && Math.abs(distanceM - 1609.344) > 1) {
+    const d = Number.isFinite(distanceM) && distanceM > 0 ? distanceM : 5000;
+    let resolvedLabel = label;
+    if (!resolvedLabel) {
+      const closest = Object.entries(STANDARD_DISTANCES).reduce((best, curr) =>
+        Math.abs(curr[1] - d) < Math.abs(best[1] - d) ? curr : best
+      );
+      resolvedLabel = Math.abs(closest[1] - d) < 40 ? closest[0] : `${Math.round(d)}m`;
+    }
+
+    if (!this.hasData) {
+      return this.emptyPrediction(d, resolvedLabel);
+    }
+
+    // 1600m / Mile exact scaling
+    if (Math.abs(d - 1600) < 1 && label === '1600m') {
       const milePred = this.predictBase(1609.344, 'Mile');
+      if (milePred.time_s <= 0) return this.emptyPrediction(1600, '1600m');
       const ratio = 1600 / 1609.344;
       const models: Record<string, ModelContribution> = {};
       for (const [k, m] of Object.entries(milePred.models)) {
@@ -596,9 +683,8 @@ export class PredictionEngine {
       const timeS = milePred.time_s * ratio;
       const fastS = milePred.fast_s * ratio;
       const slowS = milePred.slow_s * ratio;
-      const theoS = milePred.theoretical_time_s * ratio;
-
       return {
+        ...milePred,
         distance_m: 1600,
         distance_label: '1600m',
         time_s: Number(timeS.toFixed(2)),
@@ -607,159 +693,94 @@ export class PredictionEngine {
         fast_fmt: formatTime(fastS),
         slow_s: Number(slowS.toFixed(2)),
         slow_fmt: formatTime(slowS),
-        pace_per_mile_s: milePred.pace_per_mile_s,
-        pace_per_mile: milePred.pace_per_mile,
-        theoretical_time_s: Number(theoS.toFixed(2)),
-        theoretical_time_fmt: formatTime(theoS),
-        volume_penalty_pct: milePred.volume_penalty_pct,
-        readiness_status: milePred.readiness_status,
-        readiness_note: milePred.readiness_note,
+        theoretical_time_s: Number(timeS.toFixed(2)),
+        theoretical_time_fmt: formatTime(timeS),
         models,
-        adjustments: {},
-        adjustment_pct: 0,
       };
     }
 
+    const csTime = this.predictCs(d);
+    const riegelTime = this.predictRiegel(d);
+
     const rawModels: Record<string, number> = {};
-    const riegel = this.predictRiegel(distanceM);
-    if (riegel !== null && riegel > 5) rawModels.calibrated_riegel = riegel;
-    const cs = this.predictCs(distanceM);
-    if (cs !== null && cs > 5) rawModels.critical_speed = cs;
-    const daniels = this.predictDaniels(distanceM);
-    if (daniels !== null && daniels > 5) rawModels.daniels_vdot = daniels;
+    const weightMap: Record<string, number> = {};
 
-    if (Object.keys(rawModels).length === 0) {
-      rawModels.standard_riegel = 300 * Math.pow(distanceM / 1600, 1.06);
-    }
-
-    const weightMap: Record<string, number> =
-      distanceM <= 850
-        ? { calibrated_riegel: 0.6, critical_speed: 0.2, daniels_vdot: 0.2 }
-        : distanceM <= 1650
-          ? { calibrated_riegel: 0.65, critical_speed: 0.1, daniels_vdot: 0.25 }
-          : distanceM <= 5500
-            ? { calibrated_riegel: 0.55, critical_speed: 0.05, daniels_vdot: 0.4 }
-            : { calibrated_riegel: 0.55, critical_speed: 0.05, daniels_vdot: 0.4 };
-
-    const keys = Object.keys(rawModels);
-    const totalW = keys.reduce((acc, k) => acc + (weightMap[k] ?? 0.2), 0);
-    const theoreticalS =
-      keys.reduce((acc, k) => acc + rawModels[k] * (weightMap[k] ?? 0.2), 0) / totalW;
-
-    const distMi = distanceM / 1609.344;
-    const longestMi = this.volume.longest_run_miles;
-    const weeklyMi = this.volume.avg_weekly_miles;
-    const ratio = distMi / Math.max(longestMi, 1.0);
-
-    const longPenalty =
-      this.applyVolumePenalty && ratio > 1.05 ? Math.min(40, 14 * Math.pow(ratio - 1.0, 1.35)) : 0;
-    const targetMpw =
-      distMi <= 3.1 ? 15 : distMi <= 6.2 ? 25 : distMi <= 13.1 ? 35 : 50;
-    const volPenalty =
-      this.applyVolumePenalty && weeklyMi < targetMpw && distMi > 5.0
-        ? Math.min(25, ((targetMpw - weeklyMi) / targetMpw) * 22 * (distMi / 26.2))
-        : 0;
-    const volumePenaltyPct = Number((longPenalty + volPenalty).toFixed(1));
-    const realisticS = theoreticalS * (1 + volumePenaltyPct / 100);
-
-    let readinessStatus: RacePrediction['readiness_status'] = 'READY';
-    let readinessNote = 'Standard physiological prediction.';
-    if (this.applyVolumePenalty) {
-      readinessNote = 'Fully supported by current weekly volume and long run base.';
-      if (ratio <= 1.05 && distMi <= 6.2) {
-        readinessStatus = 'READY';
-      } else if (ratio <= 1.6 && distMi <= 14.0) {
-        readinessStatus = 'VOLUME STRETCH';
-        readinessNote = `Distance (${distMi.toFixed(1)} mi) exceeds your ${longestMi.toFixed(1)} mi long run. Late aerobic fade expected.`;
-      } else {
-        readinessStatus = 'HIGH BONK RISK';
-        readinessNote = `Aerobic base deficit: longest run is ${longestMi.toFixed(1)} mi on ${weeklyMi.toFixed(0)} mpw (vs ${targetMpw}+ mpw recommended). Glycogen depletion will force pace collapse.`;
+    if (d < 4900) {
+      // 800m, Mile (1600m), 3200m: Critical Speed + D' primary, fall back to Riegel
+      if (csTime !== null) {
+        rawModels.critical_speed = csTime;
+        weightMap.critical_speed = 1.0;
+        if (riegelTime !== null) {
+          rawModels.calibrated_riegel = riegelTime;
+          weightMap.calibrated_riegel = 0.0;
+        }
+      } else if (riegelTime !== null) {
+        rawModels.calibrated_riegel = riegelTime;
+        weightMap.calibrated_riegel = 1.0;
+      }
+    } else if (d <= 5100) {
+      // 5K: bridge CS + D' and dynamic Riegel when both exist
+      if (csTime !== null && riegelTime !== null) {
+        rawModels.critical_speed = csTime;
+        weightMap.critical_speed = 0.5;
+        rawModels.calibrated_riegel = riegelTime;
+        weightMap.calibrated_riegel = 0.5;
+      } else if (csTime !== null) {
+        rawModels.critical_speed = csTime;
+        weightMap.critical_speed = 1.0;
+      } else if (riegelTime !== null) {
+        rawModels.calibrated_riegel = riegelTime;
+        weightMap.calibrated_riegel = 1.0;
+      }
+    } else {
+      // 10K, Half Marathon, Marathon: dynamic Riegel scaled by 4-week Garmlink volume
+      if (riegelTime !== null) {
+        rawModels.calibrated_riegel = riegelTime;
+        weightMap.calibrated_riegel = 1.0;
+      } else if (csTime !== null) {
+        rawModels.critical_speed = csTime;
+        weightMap.critical_speed = 1.0;
       }
     }
 
-    const vals = Object.values(rawModels);
+    const keys = Object.keys(rawModels);
+    if (keys.length === 0) {
+      return this.emptyPrediction(d, resolvedLabel);
+    }
+
+    const totalW = keys.reduce((acc, k) => acc + (weightMap[k] ?? 0), 0);
+    if (!Number.isFinite(totalW) || totalW <= 0) {
+      return this.emptyPrediction(d, resolvedLabel);
+    }
+
+    const timeS = keys.reduce((acc, k) => acc + rawModels[k] * (weightMap[k] ?? 0), 0) / totalW;
+    if (!Number.isFinite(timeS) || timeS <= 0) {
+      return this.emptyPrediction(d, resolvedLabel);
+    }
+
+    const vals = keys.map((k) => rawModels[k]).filter((v) => Number.isFinite(v) && v > 0);
     const margin =
       vals.length > 1
-        ? Math.max(Math.min(((Math.max(...vals) - Math.min(...vals)) / theoreticalS) * 0.45, 0.035), 0.012)
+        ? Math.max(Math.min(((Math.max(...vals) - Math.min(...vals)) / timeS) * 0.45, 0.035), 0.012)
         : 0.02;
 
-    const fastS = realisticS * (1 - margin);
-    const slowS = realisticS * (1 + margin);
-    const paceS = realisticS / distMi;
-
-    let resolvedLabel = label;
-    if (!resolvedLabel) {
-      const closest = Object.entries(STANDARD_DISTANCES).reduce((best, curr) =>
-        Math.abs(curr[1] - distanceM) < Math.abs(best[1] - distanceM) ? curr : best
-      );
-      resolvedLabel = Math.abs(closest[1] - distanceM) < 40 ? closest[0] : `${Math.round(distanceM)}m`;
-    }
+    const fastS = timeS * (1 - margin);
+    const slowS = timeS * (1 + margin);
+    const paceS = timeS / (d / 1609.344);
 
     const models: Record<string, ModelContribution> = {};
     for (const k of keys) {
+      const w = (weightMap[k] ?? 0) / totalW;
       models[k] = {
         time_s: Number(rawModels[k].toFixed(2)),
         time_fmt: formatTime(rawModels[k]),
-        weight: Number(((weightMap[k] ?? 0.2) / totalW).toFixed(3)),
+        weight: Number(w.toFixed(3)),
       };
     }
 
     return {
-      distance_m: distanceM,
+      distance_m: d,
       distance_label: resolvedLabel,
-      time_s: Number(realisticS.toFixed(2)),
-      time_fmt: formatTime(realisticS),
-      fast_s: Number(fastS.toFixed(2)),
-      fast_fmt: formatTime(fastS),
-      slow_s: Number(slowS.toFixed(2)),
-      slow_fmt: formatTime(slowS),
-      pace_per_mile_s: Number(paceS.toFixed(2)),
-      pace_per_mile: formatTime(paceS),
-      theoretical_time_s: Number(theoreticalS.toFixed(2)),
-      theoretical_time_fmt: formatTime(theoreticalS),
-      volume_penalty_pct: volumePenaltyPct,
-      readiness_status: readinessStatus,
-      readiness_note: readinessNote,
-      models,
-      adjustments: {},
-      adjustment_pct: 0,
-    };
-  }
-
-  applyConditions(base: RacePrediction, cond: CourseConditions): RacePrediction {
-    const adjustments: Record<string, number> = {};
-    const d = base.distance_m;
-
-    const add = (key: string, val: number) => {
-      const rounded = Number(val.toFixed(1));
-      if (Math.abs(rounded) >= 0.1) adjustments[key] = rounded;
-    };
-
-    add('temperature', temperatureAdjustment(cond.temperature_f, d));
-    add('humidity', humidityAdjustment(cond.humidity_pct, cond.temperature_f));
-    add('wind', windAdjustment(cond.wind_mph, cond.wind_direction));
-    add('elevation', elevationAdjustment(cond.elevation_gain_ft, cond.elevation_loss_ft, d, cond.surface));
-    add('surface', surfaceAdjustment(cond.surface));
-    add('shoes', shoeAdjustment(cond.shoe_type, cond.surface));
-    add('altitude', altitudeAdjustment(cond.altitude_ft, d));
-
-    if (cond.use_readiness) {
-      add('readiness', readinessAdjustment(cond.hrv_status, cond.sleep_score, cond.body_battery));
-    }
-
-    const totalPct = Number(
-      Object.values(adjustments)
-        .reduce((a, b) => a + b, 0)
-        .toFixed(1)
-    );
-    const factor = 1 + totalPct / 100;
-    const timeS = base.time_s * factor;
-    const fastS = base.fast_s * factor;
-    const slowS = base.slow_s * factor;
-    const paceS = timeS / (d / 1609.344);
-
-    return {
-      ...base,
       time_s: Number(timeS.toFixed(2)),
       time_fmt: formatTime(timeS),
       fast_s: Number(fastS.toFixed(2)),
@@ -768,248 +789,45 @@ export class PredictionEngine {
       slow_fmt: formatTime(slowS),
       pace_per_mile_s: Number(paceS.toFixed(2)),
       pace_per_mile: formatTime(paceS),
-      adjustments,
-      adjustment_pct: totalPct,
+      theoretical_time_s: Number(timeS.toFixed(2)),
+      theoretical_time_fmt: formatTime(timeS),
+      volume_penalty_pct: 0,
+      readiness_status: 'READY',
+      readiness_note: 'Tapered physiological prediction (no readiness penalties applied).',
+      models,
+      adjustments: {},
+      adjustment_pct: 0,
     };
   }
 
-  predict(distanceLabel: string, conditions: CourseConditions): RacePrediction {
+  predict(distanceLabel: string): RacePrediction {
     const distM = parseDistanceMeters(distanceLabel);
-    const base = this.predictBase(distM, distanceLabel);
-    return this.applyConditions(base, conditions);
+    return this.predictBase(distM, distanceLabel);
   }
 
-  predictAll(conditions: CourseConditions): RacePrediction[] {
-    return PRIMARY_DISTANCES.map((d) => this.predict(d, conditions));
+  predictAll(): RacePrediction[] {
+    return PRIMARY_DISTANCES.map((d) => this.predict(d));
   }
 
-  compareShoes(distanceLabel: string, conditions: CourseConditions): ShoeComparison[] {
-    const distM = parseDistanceMeters(distanceLabel);
-    const base = this.predictBase(distM, distanceLabel);
-    const surfaceNorm = normalizeSurface(conditions.surface);
-    const isTrack = surfaceNorm === 'track';
-    const isRoadOrTreadmill = surfaceNorm === 'road' || surfaceNorm === 'treadmill';
-
-    // On track: filter out dedicated XC muddy spikes
-    // On XC / grass: filter out fragile track sprint/distance spikes without rubber outsoles
-    let candidateShoes = ROTATION_SHOES;
-    if (isTrack) {
-      candidateShoes = ROTATION_SHOES.filter((s) => s !== 'rival_xc_7');
-    } else if (surfaceNorm === 'xc' || surfaceNorm === 'grass') {
-      candidateShoes = ROTATION_SHOES.filter((s) => s !== 'victory_2');
-    }
-
-    const isSpike = (id: string) =>
-      [
-        'dragonfly_track',
-        'dragonfly_elite',
-        'victory_2',
-        'avanti_tyo',
-        'fuelcell_sc_ldx',
-        'dragonfly_xc',
-        'rival_xc_7',
-      ].includes(id);
-
-    const isTrackSpike = (id: string) =>
-      ['dragonfly_track', 'dragonfly_elite', 'victory_2', 'avanti_tyo', 'fuelcell_sc_ldx'].includes(id);
-
-    const isXcSpike = (id: string) =>
-      ['dragonfly_xc', 'rival_xc_7'].includes(id);
-
-    const rows = candidateShoes.map((shoeId) => {
-      const adj = this.applyConditions(base, { ...conditions, surface: surfaceNorm, shoe_type: shoeId });
-      const shoePct = adj.adjustments.shoes ?? 0;
-      const info = SHOE_DATABASE[shoeId] ?? {
-        label: shoeId,
-        short_label: shoeId,
-        default_surface: 'road',
-        weight_g: 200,
-        description: '',
-      };
-      return {
-        shoe_id: shoeId,
-        label: info.label,
-        short_label: info.short_label,
-        time_s: adj.time_s,
-        time_fmt: adj.time_fmt,
-        pace_per_mile: adj.pace_per_mile,
-        shoe_pct: shoePct,
-        delta_s: 0,
-        tag: 'VIABLE' as ShoeComparison['tag'],
-      };
-    });
-
-    rows.sort((a, b) => a.time_s - b.time_s);
-    const best = rows[0].time_s;
-
-    return rows.map((r, idx) => {
-      const isSpikeOnRoad = isRoadOrTreadmill && isSpike(r.shoe_id);
-
-      let tag: ShoeComparison['tag'];
-      if (isSpikeOnRoad) {
-        tag = 'SURFACE HAZARD';
-      } else if (isTrack) {
-        if (isTrackSpike(r.shoe_id)) {
-          tag = 'OPTIMAL';
-        } else if (isXcSpike(r.shoe_id)) {
-          tag = 'VIABLE';
-        } else if (idx === 0) {
-          tag = 'OPTIMAL';
-        } else if (r.shoe_pct <= 0) {
-          tag = 'VIABLE';
-        } else {
-          tag = 'TRAINING HEAVY';
-        }
-      } else if (idx === 0) {
-        tag = 'OPTIMAL';
-      } else if (r.shoe_pct <= 0) {
-        tag = 'VIABLE';
-      } else {
-        tag = 'TRAINING HEAVY';
-      }
-
-      return {
-        ...r,
-        delta_s: Number((r.time_s - best).toFixed(1)),
-        tag,
-      };
-    });
-  }
-
-  generateSplits(
-    prediction: RacePrediction,
-    strategy: SplitStrategy = 'course_gap',
-    courseProfileFt?: number[]
-  ): RaceSplit[] {
-    const distM = prediction.distance_m;
-    const totalS = prediction.time_s;
-    if (distM <= 0 || totalS <= 0) return [];
-
-    const checkpoints: Array<{ label: string; segM: number }> = [];
-    if (distM <= 1650) {
-      let cur = 0;
-      let lap = 1;
-      while (cur + 400 < distM - 15) {
-        cur += 400;
-        checkpoints.push({ label: `Lap ${lap} (${cur}m)`, segM: 400 });
-        lap++;
-      }
-      if (distM - cur > 1) {
-        checkpoints.push({ label: `Finish (${Math.round(distM)}m)`, segM: distM - cur });
-      }
-    } else if (distM <= 3250) {
-      let cur = 0;
-      while (cur + 800 < distM - 25) {
-        cur += 800;
-        checkpoints.push({ label: `${cur}m`, segM: 800 });
-      }
-      if (distM - cur > 1) {
-        checkpoints.push({ label: `Finish (${Math.round(distM)}m)`, segM: distM - cur });
-      }
-    } else {
-      const mileM = 1609.344;
-      let cur = 0;
-      let mi = 1;
-      while (cur + mileM < distM - 60) {
-        cur += mileM;
-        checkpoints.push({ label: `Mile ${mi}`, segM: mileM });
-        mi++;
-      }
-      if (distM - cur > 1) {
-        const remMi = (distM - cur) / mileM;
-        checkpoints.push({
-          label: remMi < 0.9 ? `Kick (${remMi.toFixed(2)} mi)` : `Mile ${mi}`,
-          segM: distM - cur,
-        });
-      }
-    }
-
-    const interpElev = (frac: number) => {
-      if (!courseProfileFt || courseProfileFt.length < 2) return 0;
-      const pos = Math.max(0, Math.min(1, frac)) * (courseProfileFt.length - 1);
-      const lo = Math.floor(pos);
-      const hi = Math.min(lo + 1, courseProfileFt.length - 1);
-      const f = pos - lo;
-      return courseProfileFt[lo] * (1 - f) + courseProfileFt[hi] * f;
+  getSummary(): PredictorSummary {
+    const csPaceS = this.cs !== null && this.cs > 0 ? 1609.344 / this.cs : null;
+    return {
+      hasData: this.hasData,
+      cs_mps: this.cs !== null ? Number(this.cs.toFixed(3)) : null,
+      cs_pace_s_per_mi: csPaceS !== null ? Number(csPaceS.toFixed(1)) : null,
+      cs_pace_fmt: csPaceS !== null ? formatPace(csPaceS) : '—',
+      d_prime_m: this.dPrime !== null ? Number(this.dPrime.toFixed(1)) : null,
+      cs_r2: this.csR2 !== null ? Number(this.csR2.toFixed(3)) : null,
+      cs_used: this.cs !== null && this.dPrime !== null,
+      riegel_k: Number(this.riegelK.toFixed(3)),
+      avg_weekly_miles_4w: this.volume?.avg_weekly_miles ?? null,
+      longest_run_miles_4w: this.volume?.longest_run_miles ?? null,
+      anchors: this.efforts,
+      lt_included: this.ltIncluded,
+      lt_excluded_reason: this.ltExcludedReason,
+      vo2max: this.effectiveVdot ?? this.vo2max ?? null,
+      garmin_predictions: this.garminPredictions,
     };
-
-    const n = checkpoints.length;
-    const avgSpeedMps = distM / totalS;
-    const rawTimes: number[] = [];
-    const metas: Array<{
-      label: string;
-      segM: number;
-      elevDeltaFt: number;
-      gradePct: number;
-      cue: string;
-    }> = [];
-
-    let cumDist = 0;
-    checkpoints.forEach((cp, idx) => {
-      const startFrac = cumDist / distM;
-      const endFrac = (cumDist + cp.segM) / distM;
-      cumDist += cp.segM;
-
-      const deltaFt = interpElev(endFrac) - interpElev(startFrac);
-      const gradePct = cp.segM > 0 ? ((deltaFt * 0.3048) / cp.segM) * 100 : 0;
-
-      let factor = 1.0;
-      let cue = 'Hold steady rhythm';
-
-      if (strategy === 'negative') {
-        const prog = idx / Math.max(n - 1, 1);
-        factor = 1.018 - 0.04 * prog;
-        cue =
-          prog < 0.35
-            ? 'Controlled patience'
-            : prog < 0.7
-              ? 'Lock into rhythm'
-              : 'Empty anaerobic reserve';
-      } else if (strategy === 'course_gap') {
-        const gradeAdj = gradePct >= 0 ? gradePct * 0.034 : Math.max(gradePct * 0.018, -0.05);
-        const kickAdj = idx === n - 1 && n >= 3 ? -0.012 : idx === 0 ? 0.008 : 0;
-        factor = Math.max(0.9, 1 + gradeAdj + kickAdj);
-
-        if (deltaFt >= 12) cue = `Climb (+${Math.round(deltaFt)} ft) · Shorten stride`;
-        else if (deltaFt <= -12) cue = `Descent (${Math.round(deltaFt)} ft) · Open turnover`;
-        else if (idx === n - 1) cue = "Final kick · Empty D' reserve";
-        else if (idx === 0) cue = 'Controlled opening · Avoid early redline';
-        else cue = 'Aerobic lock · Smooth cadence';
-      }
-
-      rawTimes.push((cp.segM / avgSpeedMps) * factor);
-      metas.push({
-        label: cp.label,
-        segM: Number(cp.segM.toFixed(1)),
-        elevDeltaFt: Number(deltaFt.toFixed(1)),
-        gradePct: Number(gradePct.toFixed(1)),
-        cue,
-      });
-    });
-
-    const sumRaw = rawTimes.reduce((a, b) => a + b, 0);
-    if (sumRaw <= 0) return [];
-    const scale = totalS / sumRaw;
-    let cumT = 0;
-
-    return rawTimes.map((rt, i) => {
-      const segT = rt * scale;
-      cumT += segT;
-      const meta = metas[i];
-      const paceS = segT / (meta.segM / 1609.344);
-      return {
-        label: meta.label,
-        segment_m: meta.segM,
-        segment_time_s: Number(segT.toFixed(2)),
-        segment_time_fmt: formatTime(segT),
-        cumulative_time_s: Number(cumT.toFixed(2)),
-        cumulative_time_fmt: formatTime(cumT),
-        pace_per_mile: formatTime(paceS),
-        elev_delta_ft: meta.elevDeltaFt,
-        grade_pct: meta.gradePct,
-        cue: meta.cue,
-      };
-    });
   }
 
   private paceAtVo2Pct(pct: number): number | null {
@@ -1024,14 +842,14 @@ export class PredictionEngine {
   }
 
   getTrainingZones(): TrainingZones {
-    const easySlow = this.paceAtVo2Pct(0.62) ?? 525; // ~8:42/mi at VDOT 52.7
-    const easyFast = this.paceAtVo2Pct(0.70) ?? 475; // ~7:54/mi at VDOT 52.7
-    const marathon = this.paceAtVo2Pct(0.82) ?? 417; // ~6:57/mi at VDOT 52.7
-    const thresholdVdot = this.paceAtVo2Pct(0.89) ?? 390; // ~6:30/mi at VDOT 52.7
+    const easySlow = this.paceAtVo2Pct(0.62) ?? 525;
+    const easyFast = this.paceAtVo2Pct(0.70) ?? 475;
+    const marathon = this.paceAtVo2Pct(0.82) ?? 417;
+    const thresholdVdot = this.paceAtVo2Pct(0.89) ?? 390;
     const csPace = this.cs ? 1609.344 / this.cs : thresholdVdot;
     const threshold = (thresholdVdot * 2 + Math.min(csPace, thresholdVdot + 10)) / 3;
-    const interval = this.paceAtVo2Pct(0.985) ?? 359; // ~5:59/mi at VDOT 52.7
-    const rep = this.paceAtVo2Pct(1.072) ?? 335; // ~5:35/mi at VDOT 52.7
+    const interval = this.paceAtVo2Pct(0.985) ?? 359;
+    const rep = this.paceAtVo2Pct(1.072) ?? 335;
     const rep400S = rep / 4.02336;
 
     return {
@@ -1055,20 +873,17 @@ export class PredictionEngine {
   }
 
   getFitnessMetrics(): FitnessMetrics {
-    const pace = this.cs ? formatTime(1609.344 / this.cs) + '/mi' : '—';
+    const pace = this.cs ? formatPace(1609.344 / this.cs) : '—';
     let fatigueProfile = 'Balanced Distance';
-    if (this.bMileTo5k !== null) {
-      if (this.bMileTo5k < 1.05) fatigueProfile = 'Endurance Specialist';
-      else if (this.bMileTo5k < 1.09) fatigueProfile = 'Balanced Distance';
-      else if (this.bMileTo5k < 1.14) fatigueProfile = 'Middle-Distance / Fast-Twitch';
-      else fatigueProfile = 'High Anaerobic Bias';
-    }
+    if (this.riegelK < 1.06) fatigueProfile = 'Endurance Specialist';
+    else if (this.riegelK <= 1.09) fatigueProfile = 'Balanced Distance';
+    else fatigueProfile = 'Middle-Distance / Fast-Twitch';
 
     return {
-      critical_speed_mps: this.cs ? Number(this.cs.toFixed(3)) : null,
+      critical_speed_mps: this.cs !== null ? Number(this.cs.toFixed(3)) : null,
       critical_speed_pace: pace,
-      d_prime_m: this.dPrime ? Number(this.dPrime.toFixed(1)) : null,
-      riegel_exponent: this.bMileTo5k ? Number(this.bMileTo5k.toFixed(3)) : null,
+      d_prime_m: this.dPrime !== null ? Number(this.dPrime.toFixed(1)) : null,
+      riegel_exponent: Number(this.riegelK.toFixed(3)),
       vo2max: this.effectiveVdot
         ? Number(this.effectiveVdot.toFixed(1))
         : this.vo2max
@@ -1076,10 +891,10 @@ export class PredictionEngine {
           : null,
       fatigue_profile: fatigueProfile,
       num_efforts: this.efforts.length,
-      model_fit_r2: this.csR2 ? Number(this.csR2.toFixed(3)) : null,
-      longest_run_miles: this.volume.longest_run_miles,
-      avg_weekly_miles: this.volume.avg_weekly_miles,
-      lt_hr_bpm: ATHLETE_PROFILE.lt_hr_bpm,
+      model_fit_r2: this.csR2 !== null ? Number(this.csR2.toFixed(3)) : null,
+      longest_run_miles: this.volume?.longest_run_miles ?? 0,
+      avg_weekly_miles: this.volume?.avg_weekly_miles ?? 0,
+      lt_hr_bpm: this.lactateThreshold?.hr_bpm ?? 0,
     };
   }
 }

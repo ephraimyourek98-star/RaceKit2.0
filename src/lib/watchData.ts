@@ -199,6 +199,58 @@ export function computeVolumeFromActivities(activities: WatchActivity[]): Volume
 }
 
 /**
+ * Compute rolling 4-week average weekly running mileage and longest run strictly from Garmlink running activities.
+ * Returns null if no valid running activities exist in the trailing 28-day window.
+ */
+export function compute4WeekRunningVolume(
+  activities: WatchActivity[],
+  nowMs: number = Date.now()
+): VolumeProfile | null {
+  const runActivities = activities.filter(
+    (a) =>
+      isRunningActivityType(a.activity_type) &&
+      Number.isFinite(a.distance_m) &&
+      a.distance_m > 0
+  );
+
+  if (runActivities.length === 0) return null;
+
+  const fourWeeksMs = 28 * 86_400_000;
+  const futureSkewMs = 86_400_000;
+  let longestMiles = 0;
+  let totalWindowMiles = 0;
+  let countInWindow = 0;
+  let earliestAnyMs = nowMs;
+
+  for (const act of runActivities) {
+    const actMs = Date.parse(act.date);
+    if (!Number.isFinite(actMs)) continue;
+    if (actMs < earliestAnyMs) earliestAnyMs = actMs;
+    const ageMs = nowMs - actMs;
+    if (ageMs >= -futureSkewMs && ageMs <= fourWeeksMs) {
+      const miles = act.distance_m / 1609.344;
+      totalWindowMiles += miles;
+      countInWindow += 1;
+      if (miles > longestMiles) longestMiles = miles;
+    }
+  }
+
+  if (countInWindow === 0 || !Number.isFinite(totalWindowMiles) || totalWindowMiles <= 0) {
+    return null;
+  }
+
+  const weeksCovered = Math.max(1, Math.min(4, (nowMs - earliestAnyMs) / (7 * 86_400_000)));
+  const avgWeekly = totalWindowMiles / weeksCovered;
+
+  if (!Number.isFinite(avgWeekly) || avgWeekly <= 0) return null;
+
+  return {
+    longest_run_miles: Number(longestMiles.toFixed(2)),
+    avg_weekly_miles: Number(avgWeekly.toFixed(1)),
+  };
+}
+
+/**
  * Extract structured JSON from an MCP tool call result block (supports both text JSON and structuredContent).
  */
 export function unwrapMcpToolResult(result: unknown): unknown {
@@ -1022,8 +1074,20 @@ const inRange = (n: number | null, lo: number, hi: number): number | null =>
 export function normalizeGarminExtras(
   payloads: Record<string, unknown>,
   snapshotDate?: string
-): GarminExtras & Partial<HealthSnapshot> & { vo2max_running?: number | null } {
-  const out: GarminExtras & Partial<HealthSnapshot> & { vo2max_running?: number | null } = {};
+): GarminExtras &
+  Partial<HealthSnapshot> & {
+    vo2max_running?: number | null;
+    lt_speed_mps?: number | null;
+    lt_pace_s_per_mi?: number | null;
+    lt_date?: string | null;
+  } {
+  const out: GarminExtras &
+    Partial<HealthSnapshot> & {
+      vo2max_running?: number | null;
+      lt_speed_mps?: number | null;
+      lt_pace_s_per_mi?: number | null;
+      lt_date?: string | null;
+    } = {};
   const r1 = (n: number | null) => (n !== null ? Number(n.toFixed(1)) : null);
   const r0 = (n: number | null) => (n !== null ? Math.round(n) : null);
 
@@ -1239,6 +1303,65 @@ export function normalizeGarminExtras(
     if (lthr !== null) out.lthr_bpm = r0(lthr);
     if (ftp !== null) out.running_ftp_w = r0(ftp);
     if (wkg !== null) out.running_ftp_wkg = Number(wkg.toFixed(2));
+
+    // Lactate threshold speed / pace + measurement date (handles m/s, Garmin 0.1*m/s, sec/km, sec/mi, or "M:SS")
+    let ltSpeedMps: number | null = null;
+    const rawSpeedDirect = toFiniteNumber(
+      shr.lt_speed_mps ?? shr.speed_mps ?? shr.lactate_threshold_speed_mps
+    );
+    if (rawSpeedDirect !== null) {
+      ltSpeedMps = inRange(rawSpeedDirect, 2.0, 6.8);
+    }
+    if (ltSpeedMps === null) {
+      const rawSpeed = toFiniteNumber(
+        shr.lactateThresholdSpeed ?? shr.lactate_threshold_speed ?? shr.speed ?? shr.lt_speed
+      );
+      if (rawSpeed !== null) {
+        if (rawSpeed >= 2.0 && rawSpeed <= 6.8) ltSpeedMps = rawSpeed;
+        else if (rawSpeed >= 0.2 && rawSpeed <= 0.68) ltSpeedMps = rawSpeed * 10;
+      }
+    }
+    if (ltSpeedMps === null) {
+      const secPerKm = inRange(
+        toFiniteNumber(shr.pace_sec_per_km ?? shr.lt_pace_s_km ?? shr.pace_s_per_km),
+        150,
+        500
+      );
+      if (secPerKm !== null) ltSpeedMps = 1000 / secPerKm;
+    }
+    if (ltSpeedMps === null) {
+      const secPerMi = inRange(
+        toFiniteNumber(shr.lt_pace_sec_per_mi ?? shr.lt_pace_s_mi ?? shr.pace_s_per_mi),
+        240,
+        800
+      );
+      if (secPerMi !== null) ltSpeedMps = 1609.344 / secPerMi;
+    }
+    if (ltSpeedMps === null) {
+      const paceStr = pickStr([shr, ltData], ['lt_pace', 'lactate_threshold_pace', 'lactateThresholdPace', 'pace']);
+      if (paceStr) {
+        const m = paceStr.trim().match(/^(\d{1,2}):(\d{2}(?:\.\d+)?)\s*(?:\/\s*(km|k|mi|mile))?$/i);
+        if (m) {
+          const secs = Number(m[1]) * 60 + Number(m[2]);
+          const unit = (m[3] ?? 'mi').toLowerCase();
+          const dist = unit.startsWith('k') ? 1000 : 1609.344;
+          if (Number.isFinite(secs) && secs > 0) {
+            ltSpeedMps = inRange(dist / secs, 2.0, 6.8);
+          }
+        }
+      }
+    }
+    const ltDateRaw =
+      pickStr([shr], ['calendarDate', 'calendar_date', 'date', 'day', 'measured_at', 'timestamp']) ??
+      pickStr([ltData], ['calendarDate', 'calendar_date', 'date', 'day', 'measured_at', 'timestamp']) ??
+      (ltLatest ? rowDate(ltLatest) : null);
+    if (ltSpeedMps !== null) {
+      out.lt_speed_mps = Number(ltSpeedMps.toFixed(4));
+      out.lt_pace_s_per_mi = Number((1609.344 / ltSpeedMps).toFixed(1));
+    }
+    if (ltDateRaw) {
+      out.lt_date = ltDateRaw.slice(0, 10);
+    }
   }
 
   // HR + running power zones

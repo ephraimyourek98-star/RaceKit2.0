@@ -29,7 +29,6 @@ import {
   saveUserWorkouts,
 } from './supabaseClient';
 import type {
-  CourseConditions,
   DailyWorkout,
   HealthSnapshot,
   TrainingFocusId,
@@ -45,22 +44,6 @@ const MOCK_ZONES: TrainingZones = {
   interval: { pace_s: 360, label: '5:50–6:05/mi' },
   repetition: { pace_s: 330, label: '5:15–5:30/mi' },
   rep_400m: '78–82s',
-};
-
-const BASE_CONDITIONS: CourseConditions = {
-  elevation_gain_ft: 0,
-  elevation_loss_ft: 0,
-  surface: 'road',
-  altitude_ft: 0,
-  temperature_f: 50,
-  humidity_pct: 50,
-  wind_mph: 0,
-  wind_direction: 'mixed',
-  shoe_type: 'streakfly',
-  use_readiness: false,
-  hrv_status: 'BALANCED',
-  sleep_score: 85,
-  body_battery: 85,
 };
 
 test('1. Single-Day Workout Edits: Day-targeted prompts parse reliably and update ONLY the targeted day', () => {
@@ -174,49 +157,34 @@ test('2. Training Plan Switching & Weekly Summary Consistency: Day cards and sum
   }
 });
 
-test('3. Race Predictor Consistency: 1600m is strictly faster than 1 Mile across any course & weather conditions', () => {
+test('3. Race Predictor Consistency: 1600m is strictly faster than 1 Mile', () => {
   const engine = new PredictionEngine(VERIFIED_PR_EFFORTS, 53.2, {
     longest_run_miles: 9.0,
     avg_weekly_miles: 25.0,
   });
 
-  const testConditionsList: CourseConditions[] = [
-    BASE_CONDITIONS,
-    { ...BASE_CONDITIONS, temperature_f: 85, humidity_pct: 80 }, // extreme heat & humidity
-    { ...BASE_CONDITIONS, temperature_f: 28, humidity_pct: 40 }, // cold
-    { ...BASE_CONDITIONS, wind_mph: 22, wind_direction: 'head' }, // heavy headwind
-    { ...BASE_CONDITIONS, elevation_gain_ft: 450, elevation_loss_ft: 450, surface: 'xc' }, // hilly XC
-    { ...BASE_CONDITIONS, altitude_ft: 5280, surface: 'road' }, // high altitude
-    { ...BASE_CONDITIONS, surface: 'track', shoe_type: 'dragonfly_track' }, // track spikes
-  ];
+  const predMile = engine.predict('1 Mile');
+  const pred1600 = engine.predict('1600m');
 
-  for (const cond of testConditionsList) {
-    const predMile = engine.predict('1 Mile', cond);
-    const pred1600 = engine.predict('1600m', cond);
+  // 1600m time MUST strictly be less than 1 Mile time
+  assert.ok(
+    pred1600.time_s < predMile.time_s,
+    `1600m (${pred1600.time_s}s) must be faster than 1 Mile (${predMile.time_s}s)`
+  );
 
-    // 1600m time MUST strictly be less than 1 Mile time
-    assert.ok(
-      pred1600.time_s < predMile.time_s,
-      `1600m (${pred1600.time_s}s) must be faster than 1 Mile (${predMile.time_s}s)`
-    );
+  // Exact ratio check (1600 / 1609.344)
+  const expected1600 = predMile.time_s * (1600 / 1609.344);
+  assert.ok(
+    Math.abs(pred1600.time_s - expected1600) < 0.05,
+    `1600m should strictly equal 1 Mile * (1600 / 1609.344)`
+  );
 
-    // Exact ratio check (1600 / 1609.344)
-    const expected1600 = predMile.time_s * (1600 / 1609.344);
-    assert.ok(
-      Math.abs(pred1600.time_s - expected1600) < 0.05,
-      `1600m should strictly equal 1 Mile * (1600 / 1609.344)`
-    );
-
-    // Pace per mile must be identical
-    assert.equal(pred1600.pace_per_mile, predMile.pace_per_mile);
-
-    // Condition adjustment percentage must be identical
-    assert.equal(pred1600.adjustment_pct, predMile.adjustment_pct);
-  }
+  // Pace per mile must be identical
+  assert.equal(pred1600.pace_per_mile, predMile.pace_per_mile);
 
   // 3200m vs 2 Mile
-  const predTwoMile = engine.predict('2 Mile', BASE_CONDITIONS);
-  const pred3200 = engine.predict('3200m', BASE_CONDITIONS);
+  const predTwoMile = engine.predict('2 Mile');
+  const pred3200 = engine.predict('3200m');
   assert.ok(pred3200.time_s < predTwoMile.time_s, '3200m must be faster than 2 Mile');
 });
 
@@ -237,13 +205,13 @@ test('3b. Race Predictor & Custom Race Distance Parsing: Handles custom distance
   assert.equal(parseDistanceMeters('10 miles'), 10 * 1609.344);
 
   // Predict with custom distance '8K'
-  const pred8k = engine.predict('8K', BASE_CONDITIONS);
+  const pred8k = engine.predict('8K');
   assert.ok(pred8k.time_s > 0);
   assert.equal(pred8k.distance_m, 8000);
 
   // Predict with '5k' lowercase
-  const pred5kLower = engine.predict('5k', BASE_CONDITIONS);
-  const pred5kUpper = engine.predict('5K', BASE_CONDITIONS);
+  const pred5kLower = engine.predict('5k');
+  const pred5kUpper = engine.predict('5K');
   assert.equal(pred5kLower.time_s, pred5kUpper.time_s);
 
   // Pace formatting check
@@ -252,7 +220,7 @@ test('3b. Race Predictor & Custom Race Distance Parsing: Handles custom distance
   assert.ok(!formatPace(360).includes('/mi/mi'), 'No duplicate /mi');
 
   // PredictAll strictly monotonic
-  const all = engine.predictAll(BASE_CONDITIONS);
+  const all = engine.predictAll();
   for (let i = 1; i < all.length; i++) {
     if (all[i].distance_m > all[i - 1].distance_m) {
       assert.ok(

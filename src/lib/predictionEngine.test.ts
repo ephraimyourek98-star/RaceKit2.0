@@ -27,63 +27,174 @@ function makeActivity(overrides: Partial<WatchActivity>): WatchActivity {
   };
 }
 
-test('CS + D-prime weighted least-squares fits exact t(d) = (d - D\') / CS from 2+ distinct distances', () => {
+test('CS + D-prime constrained WLS recovers exact parameters when unbounded and respects >=5K CS floor', () => {
   const trueCs = 4.2; // m/s
   const trueDPrime = 210; // m
-  const activities: WatchActivity[] = [
-    makeActivity({
-      id: 'mile-tt',
-      name: 'Mile Time Trial',
-      date: '2026-12-15',
-      distance_m: 1609.344,
-      duration_s: (1609.344 - trueDPrime) / trueCs,
-      avg_hr: 184,
-      max_hr: 194,
-    }),
-    makeActivity({
-      id: '5k-race',
-      name: 'Holiday 5K Race',
-      date: '2026-12-12',
-      distance_m: 5000,
-      duration_s: (5000 - trueDPrime) / trueCs,
-      avg_hr: 180,
-      max_hr: 192,
-    }),
-  ];
-
-  const engine = PredictionEngine.fromGarmlink({
-    activities,
+  // Unbounded case (1 Mile + 3200m): exact recovery within [120, 300]
+  const midEngine = PredictionEngine.fromGarmlink({
+    activities: [
+      makeActivity({
+        id: 'mile-tt',
+        name: 'Mile Time Trial',
+        date: '2026-12-15',
+        distance_m: 1609.344,
+        duration_s: (1609.344 - trueDPrime) / trueCs,
+        avg_hr: 184,
+        max_hr: 194,
+      }),
+      makeActivity({
+        id: '3200-tt',
+        name: '3200m Time Trial',
+        date: '2026-12-12',
+        distance_m: 3200,
+        duration_s: (3200 - trueDPrime) / trueCs,
+        avg_hr: 181,
+        max_hr: 193,
+      }),
+    ],
     volume4w: { avg_weekly_miles: 40, longest_run_miles: 12 },
     nowMs: FIXED_NOW,
   });
 
-  const summary = engine.getSummary();
-  assert.equal(summary.hasData, true);
-  assert.equal(summary.cs_used, true);
-  assert.ok(summary.cs_mps !== null && Math.abs(summary.cs_mps - trueCs) < 0.01);
-  assert.ok(summary.d_prime_m !== null && Math.abs(summary.d_prime_m - trueDPrime) < 2);
-  assert.ok(summary.cs_r2 !== null && summary.cs_r2 > 0.999);
+  const midSummary = midEngine.getSummary();
+  assert.equal(midSummary.hasData, true);
+  assert.equal(midSummary.cs_used, true);
+  assert.ok(midSummary.cs_mps !== null && Math.abs(midSummary.cs_mps - trueCs) < 0.01);
+  assert.ok(midSummary.d_prime_m !== null && Math.abs(midSummary.d_prime_m - trueDPrime) < 2);
+  assert.ok(midSummary.cs_r2 !== null && midSummary.cs_r2 > 0.999);
 
-  // 800m, Mile, 3200m should follow (d - D') / CS exactly
-  const pred800 = engine.predict('800m');
-  const predMile = engine.predict('Mile');
-  const pred3200 = engine.predict('3200m');
+  const pred800 = midEngine.predict('800m');
+  const predMile = midEngine.predict('Mile');
+  const pred3200 = midEngine.predict('3200m');
   assert.ok(Math.abs(pred800.time_s - (800 - trueDPrime) / trueCs) < 0.5);
   assert.ok(Math.abs(predMile.time_s - (1609.344 - trueDPrime) / trueCs) < 0.5);
   assert.ok(Math.abs(pred3200.time_s - (3200 - trueDPrime) / trueCs) < 0.5);
   assert.equal(predMile.volume_penalty_pct, 0);
   assert.equal(predMile.adjustment_pct, 0);
+
+  // Bounded case (Mile + 5K): CS must never be slower than 5K speed, D' stays in [120, 300]
+  const fiveKD = 5000;
+  const fiveKT = (fiveKD - trueDPrime) / trueCs;
+  const boundedEngine = PredictionEngine.fromGarmlink({
+    activities: [
+      makeActivity({
+        id: 'mile-tt-2',
+        name: 'Mile Time Trial',
+        date: '2026-12-15',
+        distance_m: 1609.344,
+        duration_s: (1609.344 - trueDPrime) / trueCs,
+        avg_hr: 184,
+        max_hr: 194,
+      }),
+      makeActivity({
+        id: '5k-race',
+        name: 'Holiday 5K Race',
+        date: '2026-12-12',
+        distance_m: fiveKD,
+        duration_s: fiveKT,
+        avg_hr: 180,
+        max_hr: 192,
+      }),
+    ],
+    volume4w: { avg_weekly_miles: 40, longest_run_miles: 12 },
+    nowMs: FIXED_NOW,
+  });
+  const boundedSummary = boundedEngine.getSummary();
+  assert.ok(boundedSummary.cs_mps !== null && boundedSummary.cs_mps >= fiveKD / fiveKT - 0.001);
+  assert.ok(
+    boundedSummary.d_prime_m !== null &&
+      boundedSummary.d_prime_m >= 120 &&
+      boundedSummary.d_prime_m <= 300
+  );
 });
 
-test('Dynamic Riegel exponent k scales inversely with 4-week mileage and clamps to [1.04, 1.12]', () => {
+test('Regression: 350m rep + stale 3.42 m/s LT + 19:04 5K PR + 8.08km/32:19 yields physiological monotonic predictions', () => {
+  const activities: WatchActivity[] = [
+    // 350m track rep must be excluded (< 1000m and < 180s)
+    makeActivity({
+      id: 'rep-350',
+      name: '350m track rep',
+      date: '2026-12-18',
+      distance_m: 350,
+      duration_s: 57.7,
+      avg_hr: 175,
+      max_hr: 192,
+    }),
+    // Fast sustained 8.08 km run in 32:19 (1939s)
+    makeActivity({
+      id: 'run-808',
+      name: '8.08 km progression',
+      date: '2026-12-10',
+      distance_m: 8080,
+      duration_s: 1939,
+      avg_hr: 176,
+      max_hr: 191,
+    }),
+  ];
+
+  const personalRecords = [
+    {
+      id: 'gm-pr-5k',
+      label: '5K',
+      distance_m: 5000,
+      time_s: 19 * 60 + 4, // 19:04 (1144s, 4.37 m/s — faster than 3.42 m/s LT!)
+      date: '2026-11-26',
+      source: 'garmlink_pr',
+    },
+  ];
+
+  const engine = PredictionEngine.fromGarmlink({
+    activities,
+    personalRecords,
+    lactateThreshold: { speed_mps: 3.42, hr_bpm: 172, date: '2026-12-05' }, // dominated by 19:04 5K!
+    vo2max: 53.6,
+    volume4w: { avg_weekly_miles: 28, longest_run_miles: 9.5 },
+    nowMs: FIXED_NOW,
+  });
+
+  const summary = engine.getSummary();
+  assert.equal(summary.hasData, true);
+  assert.equal(summary.lt_included, false);
+  assert.equal(summary.anchors.some((a) => a.id === 'rep-350'), false);
+  assert.equal(summary.vo2max, 53.6); // strictly Garmlink VO2max, never overwritten
+
+  assert.equal(summary.cs_used, true);
+  assert.ok(summary.d_prime_m !== null && summary.d_prime_m >= 120 && summary.d_prime_m <= 300);
+  assert.ok(summary.cs_mps !== null && summary.cs_mps >= 5000 / 1144 - 0.001);
+
+  const all = engine.predictAll();
+  const byLabel = new Map(all.map((p) => [p.distance_label, p]));
+  const p800 = byLabel.get('800m')!;
+  const p5k = byLabel.get('5K')!;
+  const p10k = byLabel.get('10K')!;
+
+  // Realistic bounds (never 0:41.7 for 800m or 47:36 for 10K)
+  assert.ok(p800.time_s >= 130 && p800.time_s <= 150, `800m was ${p800.time_fmt} (${p800.time_s}s)`);
+  assert.ok(p800.time_s >= 100);
+  assert.ok(p5k.time_s >= 18 * 60 + 30 && p5k.time_s <= 19 * 60 + 15, `5K was ${p5k.time_fmt}`);
+  assert.ok(p10k.time_s >= 38 * 60 + 30 && p10k.time_s <= 40 * 60 + 30, `10K was ${p10k.time_fmt}`);
+
+  const ratio10k5k = p10k.time_s / p5k.time_s;
+  assert.ok(ratio10k5k >= 2.05 && ratio10k5k <= 2.20, `10K/5K ratio was ${ratio10k5k.toFixed(3)}`);
+
+  // Strictly increasing pace per mile across 800m < Mile < 3200m < 5K < 10K < Half < Marathon
+  for (let i = 1; i < all.length; i++) {
+    assert.ok(
+      all[i].pace_per_mile_s > all[i - 1].pace_per_mile_s,
+      `Pace not monotonic: ${all[i - 1].distance_label}=${all[i - 1].pace_per_mile} vs ${all[i].distance_label}=${all[i].pace_per_mile}`
+    );
+  }
+});
+
+test('Dynamic Riegel exponent k scales inversely with 4-week mileage and clamps to [1.05, 1.11]', () => {
   assert.equal(computeRiegelExponent(0), 1.08);
   assert.equal(computeRiegelExponent(null), 1.08);
   assert.equal(computeRiegelExponent(NaN), 1.08);
-  assert.equal(computeRiegelExponent(5), 1.12);
-  assert.equal(computeRiegelExponent(10), 1.12);
+  assert.equal(computeRiegelExponent(5), 1.11);
+  assert.equal(computeRiegelExponent(10), 1.11);
   assert.equal(computeRiegelExponent(40), 1.08);
-  assert.equal(computeRiegelExponent(70), 1.04);
-  assert.equal(computeRiegelExponent(120), 1.04);
+  assert.equal(computeRiegelExponent(70), 1.05);
+  assert.equal(computeRiegelExponent(120), 1.05);
 
   const single5k = [
     makeActivity({
@@ -129,22 +240,26 @@ test('Effort filter excludes easy runs, WU/CD, walks, non-running sports, and GP
     makeActivity({ id: 'race', name: 'Turkey Trot 5K Race', date: '2026-11-26', distance_m: 5000, duration_s: 1140, avg_hr: 179, max_hr: 191 }),
   ];
 
-  // Recent LT pace (within 60 days) is included; stale LT pace (>60 days) is excluded
-  const fresh = extractAnchorEfforts(
+  // Slower LT (3.9 m/s < 5K 4.386 m/s) is dropped; faster fresh LT dominates slower shorter 5K via Pareto envelope; stale LT (>60d) excluded
+  const dominatedLt = extractAnchorEfforts(
     activities,
     { speed_mps: 3.9, hr_bpm: 172, date: '2026-12-01' },
     { nowMs: FIXED_NOW }
   );
-  assert.equal(fresh.ltIncluded, true);
-  assert.equal(fresh.anchors.length, 2);
-  assert.deepEqual(
-    fresh.anchors.map((a) => a.id).sort(),
-    ['garmlink_lt_60m', 'race']
+  assert.equal(dominatedLt.ltIncluded, false);
+  assert.deepEqual(dominatedLt.anchors.map((a) => a.id), ['race']);
+
+  const fresh = extractAnchorEfforts(
+    activities,
+    { speed_mps: 4.5, hr_bpm: 172, date: '2026-12-01' },
+    { nowMs: FIXED_NOW }
   );
+  assert.equal(fresh.ltIncluded, true);
+  assert.deepEqual(fresh.anchors.map((a) => a.id), ['garmlink_lt_60m']);
 
   const stale = extractAnchorEfforts(
     activities,
-    { speed_mps: 3.9, hr_bpm: 172, date: '2026-09-01' },
+    { speed_mps: 4.5, hr_bpm: 172, date: '2026-09-01' },
     { nowMs: FIXED_NOW }
   );
   assert.equal(stale.ltIncluded, false);

@@ -318,7 +318,75 @@ function sortRowsDesc(rows: Record<string, unknown>[]): Record<string, unknown>[
   });
 }
 
+/**
+ * Read running VO2max strictly from the latest Garmlink `max_metrics` snapshot:
+ * `data[0].generic.vo2MaxPreciseValue` (fallback `data[0].generic.vo2MaxValue`).
+ * Never reads cycling metrics or estimates from race predictions.
+ */
+export function extractVo2MaxFromMaxMetrics(raw: unknown): number | null {
+  const unwrapped = unwrapMcpToolResult(raw);
+  if (!unwrapped || typeof unwrapped !== 'object') return null;
+
+  const extractFromEntry = (entry: unknown): number | null => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const rec = entry as Record<string, unknown>;
+    const generic =
+      rec.generic && typeof rec.generic === 'object' && !Array.isArray(rec.generic)
+        ? (rec.generic as Record<string, unknown>)
+        : null;
+    if (!generic) return null;
+    const sport = String(generic.sport ?? 'RUNNING').toUpperCase();
+    if (/CYCL|BIK/.test(sport)) return null;
+    const precise = inRange(toFiniteNumber(generic.vo2MaxPreciseValue), 20, 90);
+    if (precise !== null) return precise;
+    return inRange(toFiniteNumber(generic.vo2MaxValue), 20, 90);
+  };
+
+  if (Array.isArray(unwrapped)) {
+    const sorted = sortRowsDesc(
+      unwrapped.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
+    );
+    for (const row of sorted) {
+      if (Array.isArray(row.data) && row.data.length > 0) {
+        const inner = extractFromEntry(row.data[0]);
+        if (inner !== null) return inner;
+      }
+      const direct = extractFromEntry(row);
+      if (direct !== null) return direct;
+    }
+    return null;
+  }
+
+  const obj = unwrapped as Record<string, unknown>;
+  if (Array.isArray(obj.data) && obj.data.length > 0) {
+    const fromFirst = extractFromEntry(obj.data[0]);
+    if (fromFirst !== null) return fromFirst;
+    const sortedData = sortRowsDesc(
+      obj.data.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
+    );
+    for (const row of sortedData) {
+      const inner = extractFromEntry(row);
+      if (inner !== null) return inner;
+    }
+  }
+  return extractFromEntry(obj);
+}
+
+/** Fallback: read `vo2max` from the newest synced running activity (`brief.vo2max`). */
+function extractVo2MaxFromActivities(activities: WatchActivity[]): number | null {
+  const runs = [...activities]
+    .filter((a) => isRunningActivityType(a.activity_type))
+    .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+  for (const act of runs) {
+    const v = inRange(toFiniteNumber((act as WatchActivity & { vo2max?: number | null }).vo2max), 20, 90);
+    if (v !== null) return v;
+  }
+  return null;
+}
+
 function extractRunningVo2Max(obj: unknown): number | null {
+  const fromMaxMetrics = extractVo2MaxFromMaxMetrics(obj);
+  if (fromMaxMetrics !== null) return fromMaxMetrics;
   if (!obj || typeof obj !== 'object') return null;
   if (Array.isArray(obj)) {
     const sorted = sortRowsDesc(
@@ -500,7 +568,13 @@ export function normalizeGarmlinkActivities(raw: unknown): WatchActivity[] {
         brief.cadence
     );
 
-    out.push({
+    const actVo2 = inRange(
+      toFiniteNumber(brief.vo2max ?? r.vo2max ?? r.vO2MaxValue ?? summary.vO2MaxValue),
+      20,
+      90
+    );
+
+    const normalizedAct: WatchActivity & { vo2max?: number | null } = {
       id: `garmin-${String(idVal).replace(/^garmin-/, '')}`,
       name: String(r.activityName ?? summary.activityName ?? r.activity_name ?? r.name ?? r.title ?? 'Garmin Activity'),
       date: dateRaw ? dateRaw.slice(0, 10) : new Date().toISOString().slice(0, 10),
@@ -513,7 +587,9 @@ export function normalizeGarmlinkActivities(raw: unknown): WatchActivity[] {
       avg_cadence: avgCadence != null ? Math.round(avgCadence) : null,
       source: 'garmlink_mcp',
       source_label: 'Garmlink MCP',
-    });
+      ...(actVo2 !== null ? { vo2max: Number(actVo2.toFixed(1)) } : {}),
+    };
+    out.push(normalizedAct);
   }
 
   return out
@@ -630,7 +706,11 @@ export function normalizeGarmlinkHealth(
   const hrvToday = pickForDate(hrvRows);
   const batteryToday = pickForDate(batteryRows);
 
+  const maxMetricsRaw =
+    payloads.maxMetricsRaw ?? payloads.max_metrics ?? payloads.vo2maxRaw ?? payloads.vo2max;
   const vo2max =
+    extractVo2MaxFromMaxMetrics(maxMetricsRaw) ??
+    extractVo2MaxFromActivities(activities) ??
     extractRunningVo2Max(trainingObj) ??
     extractRunningVo2Max(summaryToday) ??
     extractRunningVo2Max(unwrapped);
@@ -1133,10 +1213,12 @@ export function normalizeGarminExtras(
     }
   }
 
-  // Running VO2max from the dedicated history endpoint (strictly excludes cycling)
-  const vo2 = unwrapMcpToolResult(payloads.vo2maxRaw);
+  // Running VO2max strictly from max_metrics `data[0].generic.vo2MaxPreciseValue` (fallback `vo2MaxValue`)
+  const vo2 = unwrapMcpToolResult(payloads.maxMetricsRaw ?? payloads.max_metrics ?? payloads.vo2maxRaw);
   if (vo2) {
-    out.vo2max_running = r1(inRange(extractRunningVo2Max(vo2), 20, 90));
+    out.vo2max_running = r1(
+      inRange(extractVo2MaxFromMaxMetrics(vo2) ?? extractRunningVo2Max(vo2), 20, 90)
+    );
   }
 
   // SpO2 (explicitly track date when pulled from a prior night's row)

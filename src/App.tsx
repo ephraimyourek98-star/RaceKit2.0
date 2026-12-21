@@ -1134,6 +1134,11 @@ export default function App() {
     [isAthleteActive, activities]
   );
 
+  const garmlinkPersonalRecords = useMemo(
+    () => (isAthleteActive ? efforts.filter((e) => e.source === 'garmlink_pr') : []),
+    [isAthleteActive, efforts]
+  );
+
   const garmlinkHealth = useMemo(() => {
     if (!isAthleteActive || !health || health.source !== 'garmlink_mcp') return null;
     return health as HealthSnapshot & {
@@ -1170,12 +1175,20 @@ export default function App() {
     () =>
       PredictionEngine.fromGarmlink({
         activities: garmlinkActivities,
+        personalRecords: garmlinkPersonalRecords,
         lactateThreshold: garmlinkLactateThreshold,
         vo2max: garmlinkHealth?.vo2max ?? null,
         volume4w: garmlinkVolume4w,
         garminPredictions: garmlinkHealth?.garmin_race_predictions ?? null,
       }),
-    [garmlinkActivities, garmlinkLactateThreshold, garmlinkHealth?.vo2max, garmlinkHealth?.garmin_race_predictions, garmlinkVolume4w]
+    [
+      garmlinkActivities,
+      garmlinkPersonalRecords,
+      garmlinkLactateThreshold,
+      garmlinkHealth?.vo2max,
+      garmlinkHealth?.garmin_race_predictions,
+      garmlinkVolume4w,
+    ]
   );
 
   const fitness = useMemo(() => engine.getFitnessMetrics(), [engine]);
@@ -2063,10 +2076,11 @@ export default function App() {
 
             {activeTab === 'predictor' && (
               <RacePredictorView
-                connected={garmlink.connected || garmlinkActivities.length > 0}
+                connected={garmlink.connected || garmlinkActivities.length > 0 || garmlinkPersonalRecords.length > 0}
                 syncing={garmlink.syncing}
                 lastSyncedAt={garmlink.last_synced_at}
                 activities={garmlinkActivities}
+                personalRecords={garmlinkPersonalRecords}
                 health={garmlinkHealth}
                 lactateThreshold={garmlinkLactateThreshold}
                 volume4w={garmlinkVolume4w}

@@ -39,13 +39,18 @@ const DETAIL_CACHE_TTL_MS = 30 * 60 * 1000;
 const SYNC_CACHE_TTL_MS = 12 * 3600 * 1000;
 const SUPPLEMENT_CACHE_TTL_MS = 30 * 60 * 1000;
 
+export type ApiKeySource = 'cookie' | 'supabase' | 'env' | 'none';
+
 export interface GarminPersonalRouterDeps {
   baseUrl?: string;
   tokenUrl?: string;
   mcpUrl?: string;
   garmlinkTokenUrl?: string;
   encryptionSecret?: string;
+  /** Additional fallback secrets to try when decrypting cookies/DB rows sealed before a secret change. */
+  fallbackSecrets?: string[];
   envApiKey?: string;
+  ownerEmail?: string;
   originOptions?: ResolveOriginOptions;
   isOwner?: (req: Request) => boolean;
   fetchImpl?: typeof fetch;
@@ -125,12 +130,28 @@ function decryptText(blob: string, secret: string): string | null {
   }
 }
 
-function unsealGarmlinkBlob(blob: string | null | undefined, secret: string): SealedGarmlinkToken | null {
+function decryptWithKeyRing(
+  blob: string | null | undefined,
+  secrets: string[]
+): { plaintext: string; usedFallback: boolean } | null {
   if (!blob) return null;
-  const plain = decryptText(blob, secret);
-  if (!plain) return null;
+  for (let i = 0; i < secrets.length; i++) {
+    const plain = decryptText(blob, secrets[i]);
+    if (plain !== null) {
+      return { plaintext: plain, usedFallback: i > 0 };
+    }
+  }
+  return null;
+}
+
+function unsealGarmlinkBlob(
+  blob: string | null | undefined,
+  secrets: string[]
+): SealedGarmlinkToken | null {
+  const dec = decryptWithKeyRing(blob, secrets);
+  if (!dec) return null;
   try {
-    const parsed = JSON.parse(plain) as {
+    const parsed = JSON.parse(dec.plaintext) as {
       a?: string;
       r?: string | null;
       e?: number;
@@ -366,12 +387,24 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
   const logger = deps.logger ?? console;
   const mcpUrl = deps.mcpUrl ?? DEFAULT_GARMLINK_MCP_URL;
   const garmlinkTokenUrl = deps.garmlinkTokenUrl ?? `${GARMLINK_AUTH_BASE}/token`;
-  const sealingSecret =
-    deps.encryptionSecret?.trim() ||
-    process.env.GARMLINK_SESSION_SECRET?.trim() ||
-    process.env.GROQ_API_KEY?.trim() ||
-    process.env.GEMINI_API_KEY?.trim() ||
-    'racekit-local-garmin-personal-secret';
+
+  // Key ring: encrypt with primary secret; decrypt trying every candidate secret so adding
+  // GARMLINK_SESSION_SECRET or rotating GROQ_API_KEY / GEMINI_API_KEY never invalidates saved keys.
+  const secretKeyRing = Array.from(
+    new Set(
+      [
+        deps.encryptionSecret?.trim(),
+        process.env.GARMLINK_SESSION_SECRET?.trim(),
+        process.env.GROQ_API_KEY?.trim(),
+        process.env.GEMINI_API_KEY?.trim(),
+        ...(deps.fallbackSecrets ?? []).map((s) => s?.trim()),
+        'racekit-local-garmin-personal-secret',
+      ].filter((s): s is string => Boolean(s))
+    )
+  );
+  const sealingSecret = secretKeyRing[0];
+
+  const ownerEmail = (deps.ownerEmail ?? process.env.OWNER_EMAIL ?? '').trim().toLowerCase();
 
   const originOpts: ResolveOriginOptions = deps.originOptions ?? {
     envAppUrl: process.env.APP_URL,
@@ -396,6 +429,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
   const supplementCache = new Map<string, { supplement: GarmlinkHybridSupplement; cachedAt: number }>();
   const detailCache = new Map<string, { detail: NormalizedActivityDetail; cachedAt: number }>();
   const hrZonesCache = new Map<string, number[]>();
+  const supabaseBackfilledKeys = new Set<string>();
 
   const setNoStore = (res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -440,6 +474,28 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     }
   };
 
+  const getSupabaseJwt = (req: Request): string | null => {
+    const raw = req.header('x-supabase-token');
+    if (!raw) return null;
+    const t = raw.trim();
+    return t.length > 20 ? t : null;
+  };
+
+  const fetchSupabaseUser = async (jwt: string): Promise<{ id: string; email?: string } | null> => {
+    if (!supabaseUrl || !supabaseAnonKey) return null;
+    try {
+      const uRes = await fetchImpl(`${supabaseUrl}/auth/v1/user`, {
+        headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
+      });
+      if (!uRes.ok) return null;
+      const u = (await uRes.json()) as { id?: string; email?: string };
+      if (!u?.id) return null;
+      return { id: u.id, email: typeof u.email === 'string' ? u.email : undefined };
+    } catch {
+      return null;
+    }
+  };
+
   const persistRefreshedGarmlinkToken = async (
     req: Request,
     res: Response,
@@ -461,16 +517,11 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       );
     }
 
-    if (!supabaseUrl || !supabaseAnonKey) return;
     const jwt = getSupabaseJwt(req);
     if (!jwt) return;
+    const user = await fetchSupabaseUser(jwt);
+    if (!user) return;
     try {
-      const uRes = await fetchImpl(`${supabaseUrl}/auth/v1/user`, {
-        headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
-      });
-      if (!uRes.ok) return;
-      const u = (await uRes.json()) as { id?: string };
-      if (!u?.id) return;
       const encrypted = `rk_enc_v1:${encryptRawJson(compact, sealingSecret)}`;
       await fetchImpl(`${supabaseUrl}/rest/v1/user_garmlink_configs?on_conflict=user_id`, {
         method: 'POST',
@@ -481,7 +532,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
           Prefer: 'resolution=merge-duplicates,return=minimal',
         },
         body: JSON.stringify({
-          user_id: u.id,
+          user_id: user.id,
           access_token: encrypted,
           connected_at: new Date().toISOString(),
         }),
@@ -491,43 +542,51 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     }
   };
 
-  const getSupabaseJwt = (req: Request): string | null => {
-    const raw = req.header('x-supabase-token');
-    if (!raw) return null;
-    const t = raw.trim();
-    return t.length > 20 ? t : null;
-  };
-
-  const saveAccountKey = async (req: Request, apiKey: string): Promise<void> => {
-    if (!supabaseUrl || !supabaseAnonKey) return;
+  const saveAccountKey = async (
+    req: Request,
+    apiKey: string
+  ): Promise<{ saved: boolean; reason?: string }> => {
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return { saved: false, reason: 'Supabase not configured on server' };
+    }
     const jwt = getSupabaseJwt(req);
-    if (!jwt) return;
+    if (!jwt) {
+      return { saved: false, reason: 'Not signed into Supabase account' };
+    }
     try {
-      const uRes = await fetchImpl(`${supabaseUrl}/auth/v1/user`, {
-        headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${jwt}` },
-      });
-      if (!uRes.ok) return;
-      const u = (await uRes.json()) as { id?: string };
-      if (!u?.id) return;
+      const user = await fetchSupabaseUser(jwt);
+      if (!user) return { saved: false, reason: 'Supabase session expired or invalid' };
+
       const encrypted = `gd_enc_v1:${encryptText(apiKey, sealingSecret)}`;
-      await fetchImpl(`${supabaseUrl}/rest/v1/user_garmlink_configs?on_conflict=user_id`, {
-        method: 'POST',
-        headers: {
-          apikey: supabaseAnonKey,
-          Authorization: `Bearer ${jwt}`,
-          'Content-Type': 'application/json',
-          Prefer: 'resolution=merge-duplicates,return=minimal',
-        },
-        body: JSON.stringify({
-          user_id: u.id,
-          api_key: encrypted,
-          connected_at: new Date().toISOString(),
-        }),
-      });
-    } catch (err) {
-      logger.warn(
-        `[Garmin Direct] Could not save key to Supabase: ${err instanceof Error ? err.message : String(err)}`
+      const upsertRes = await fetchImpl(
+        `${supabaseUrl}/rest/v1/user_garmlink_configs?on_conflict=user_id`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: supabaseAnonKey,
+            Authorization: `Bearer ${jwt}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify({
+            user_id: user.id,
+            api_key: encrypted,
+            connected_at: new Date().toISOString(),
+          }),
+        }
       );
+      if (!upsertRes.ok) {
+        const errBody = await upsertRes.text().catch(() => '');
+        const reason = `Supabase HTTP ${upsertRes.status}${errBody ? `: ${errBody.slice(0, 120)}` : ''}`;
+        logger.warn(`[Garmin Direct] Could not save key to Supabase: ${reason}`);
+        return { saved: false, reason };
+      }
+      supabaseBackfilledKeys.add(`${user.id}:${sha256Hex(apiKey)}`);
+      return { saved: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn(`[Garmin Direct] Could not save key to Supabase: ${msg}`);
+      return { saved: false, reason: msg };
     }
   };
 
@@ -544,7 +603,13 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       const rows = (await res.json()) as Array<{ api_key?: string | null }>;
       const stored = Array.isArray(rows) ? rows[0]?.api_key : null;
       if (!stored || !stored.startsWith('gd_enc_v1:')) return null;
-      return decryptText(stored, sealingSecret);
+      const dec = decryptWithKeyRing(stored, secretKeyRing);
+      if (!dec) return null;
+      if (dec.usedFallback) {
+        // Re-encrypt in Supabase with the current primary secret
+        void saveAccountKey(req, dec.plaintext);
+      }
+      return dec.plaintext;
     } catch {
       return null;
     }
@@ -562,7 +627,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       if (!res.ok) return null;
       const rows = (await res.json()) as Array<{ access_token?: string | null }>;
       const stored = Array.isArray(rows) ? rows[0]?.access_token : null;
-      return unsealGarmlinkBlob(stored, sealingSecret);
+      return unsealGarmlinkBlob(stored, secretKeyRing);
     } catch {
       return null;
     }
@@ -570,7 +635,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
 
   const resolveGarmlinkSession = async (req: Request): Promise<SealedGarmlinkToken | null> => {
     const cookies = parseCookies(req.header('cookie'));
-    const fromCookie = unsealGarmlinkBlob(cookies[GARMLINK_SEALED_COOKIE_NAME], sealingSecret);
+    const fromCookie = unsealGarmlinkBlob(cookies[GARMLINK_SEALED_COOKIE_NAME], secretKeyRing);
     if (fromCookie) return fromCookie;
     return await loadAccountGarmlinkToken(req);
   };
@@ -837,22 +902,59 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     } catch {}
   };
 
-  const resolveApiKey = async (req: Request, res?: Response): Promise<string | null> => {
+  const resolveApiKey = async (
+    req: Request,
+    res?: Response
+  ): Promise<{ key: string; source: Exclude<ApiKeySource, 'none'> } | null> => {
+    // 1. Sealed HttpOnly browser cookie (supports key-ring decryption across secret rotations)
     const cookies = parseCookies(req.header('cookie'));
     const sealed = cookies[GARMIN_DIRECT_COOKIE_NAME];
     if (sealed) {
-      const dec = decryptText(sealed, sealingSecret);
-      if (dec) return dec;
+      const dec = decryptWithKeyRing(sealed, secretKeyRing);
+      if (dec) {
+        if (dec.usedFallback && res) {
+          setKeyCookie(req, res, dec.plaintext);
+        }
+        // Auto-backfill cookie key into Supabase if the user signed in after connecting Garmin Direct
+        const jwt = getSupabaseJwt(req);
+        if (jwt && supabaseUrl && supabaseAnonKey) {
+          const backfillMarker = `${sha256Hex(jwt)}:${sha256Hex(dec.plaintext)}`;
+          if (!supabaseBackfilledKeys.has(backfillMarker)) {
+            supabaseBackfilledKeys.add(backfillMarker);
+            void saveAccountKey(req, dec.plaintext);
+          }
+        }
+        return { key: dec.plaintext, source: 'cookie' };
+      }
     }
+
+    // 2. Supabase account-linked encrypted key (works across all devices/browsers & deploys)
     const fromAccount = await loadAccountKey(req);
     if (fromAccount) {
       if (res) setKeyCookie(req, res, fromAccount);
-      return fromAccount;
+      return { key: fromAccount, source: 'supabase' };
     }
+
+    // 3. Server environment variable (GARMIN_PERSONAL_API_KEY) — permanent across deploys & browsers.
+    // Because the owner passcode UI was removed, allow envKey whenever explicitly configured unless
+    // OWNER_EMAIL is set and a different Supabase user is signed in.
     const envKey = deps.envApiKey?.trim() || process.env.GARMIN_PERSONAL_API_KEY?.trim() || '';
-    if (envKey && (!deps.isOwner || deps.isOwner(req))) {
-      return envKey;
+    if (envKey) {
+      let envAllowed = true;
+      if (ownerEmail) {
+        const jwt = getSupabaseJwt(req);
+        if (jwt) {
+          const user = await fetchSupabaseUser(jwt);
+          if (user?.email && user.email.toLowerCase() !== ownerEmail) {
+            envAllowed = false;
+          }
+        }
+      }
+      if (envAllowed || (deps.isOwner && deps.isOwner(req))) {
+        return { key: envKey, source: 'env' };
+      }
     }
+
     return null;
   };
 
@@ -878,11 +980,18 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     try {
       const token = await exchangePersonalApiKey(rawKey, { ...clientOpts(), forceRefresh: true });
       setKeyCookie(req, res, rawKey);
-      await saveAccountKey(req, rawKey);
+      const sbSave = await saveAccountKey(req, rawKey);
       const garmlinkSess = await resolveGarmlinkSession(req);
+      const envConfigured = Boolean(
+        deps.envApiKey?.trim() || process.env.GARMIN_PERSONAL_API_KEY?.trim()
+      );
       res.json({
         connected: true,
         source: 'garmin_direct',
+        key_source: sbSave.saved ? 'supabase' : 'cookie',
+        saved_to_supabase: sbSave.saved,
+        supabase_save_note: sbSave.reason ?? null,
+        env_configured: envConfigured,
         hybrid_garmlink_linked: Boolean(garmlinkSess),
         token_expires_at: new Date(token.expiresAtMs).toISOString(),
       });
@@ -903,17 +1012,22 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
 
   router.get('/api/garmin/status', async (req: Request, res: Response) => {
     setNoStore(res);
-    const [key, garmlinkSess] = await Promise.all([
+    const [resolved, garmlinkSess] = await Promise.all([
       resolveApiKey(req, res),
       resolveGarmlinkSession(req),
     ]);
-    const keyHash = key ? sha256Hex(key) : null;
+    const keyHash = resolved ? sha256Hex(resolved.key) : null;
     const cached = keyHash ? syncCache.get(keyHash) : undefined;
+    const envConfigured = Boolean(
+      deps.envApiKey?.trim() || process.env.GARMIN_PERSONAL_API_KEY?.trim()
+    );
     res.json({
-      connected: Boolean(key),
-      has_key: Boolean(key),
+      connected: Boolean(resolved),
+      has_key: Boolean(resolved),
+      key_source: resolved?.source ?? 'none',
+      env_configured: envConfigured,
       hybrid_garmlink_linked: Boolean(garmlinkSess),
-      source: key ? 'garmin_direct' : 'none',
+      source: resolved ? 'garmin_direct' : 'none',
       cached_days: cached?.result.days_synced ?? 0,
       last_synced_at: cached?.result.synced_at ?? null,
     });
@@ -922,10 +1036,10 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
   router.post('/api/garmin/disconnect', async (req: Request, res: Response) => {
     setNoStore(res);
     if (!verifySameOrigin(req, res)) return;
-    const key = await resolveApiKey(req);
-    if (key) {
-      clearBearerTokenCache(key);
-      const h = sha256Hex(key);
+    const resolved = await resolveApiKey(req);
+    if (resolved) {
+      clearBearerTokenCache(resolved.key);
+      const h = sha256Hex(resolved.key);
       syncCache.delete(h);
       supplementCache.delete(h);
       hrZonesCache.delete(h);
@@ -941,8 +1055,8 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
   router.post('/api/garmin/sync', async (req: Request, res: Response) => {
     setNoStore(res);
     if (!verifySameOrigin(req, res)) return;
-    const key = await resolveApiKey(req, res);
-    if (!key) {
+    const resolved = await resolveApiKey(req, res);
+    if (!resolved) {
       res.status(401).json({
         error: 'Connect your Garmin Personal API key to sync directly with Garmin Connect.',
         session_expired: true,
@@ -950,6 +1064,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       return;
     }
 
+    const key = resolved.key;
     const keyHash = sha256Hex(key);
     const forceFullYear = Boolean(
       req.body && typeof req.body === 'object' && (req.body as Record<string, unknown>).full_year
@@ -1028,7 +1143,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       }
 
       logger.log(
-        `[Garmin Direct${hybridApplied ? '+Garmlink Hybrid' : ''}] Synced ${finalResult.activities.length} activities, ${finalResult.health_history.length} health days, ${finalResult.gear.length} gear, ${finalResult.prs.length} PRs (${daysBack}d fetch, ${finalResult.days_synced}d total${hybridError ? `, hybrid note: ${hybridError}` : ''}).`
+        `[Garmin Direct${hybridApplied ? '+Garmlink Hybrid' : ''}] Synced ${finalResult.activities.length} activities, ${finalResult.health_history.length} health days, ${finalResult.gear.length} gear, ${finalResult.prs.length} PRs (${daysBack}d fetch, ${finalResult.days_synced}d total, key=${resolved.source}${hybridError ? `, hybrid note: ${hybridError}` : ''}).`
       );
 
       res.json({
@@ -1041,6 +1156,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
         strength_activities: finalResult.strength_activities,
         strength_history: finalResult.strength_history,
         sync_source: 'garmin_direct',
+        key_source: resolved.source,
         hybrid_garmlink_linked: Boolean(garmlinkSess),
         hybrid_enriched: hybridApplied,
         hybrid_tools_called: hybridToolsCalled,
@@ -1054,9 +1170,13 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Garmin Connect direct sync failed';
       logger.warn(`[Garmin Direct] Sync error: ${msg}`);
-      if (err instanceof GarminPersonalAuthError) {
+      // ONLY clear the saved cookie if Garmin's token-exchange endpoint itself explicitly revoked the key.
+      // Never wipe a valid key because of a transient/scoped error on an individual endpoint!
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) {
         clearBearerTokenCache(key);
-        setKeyCookie(req, res, null);
+        if (resolved.source !== 'env') {
+          setKeyCookie(req, res, null);
+        }
         res.status(401).json({ error: msg, session_expired: true });
         return;
       }
@@ -1072,12 +1192,13 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       return;
     }
 
-    const key = await resolveApiKey(req, res);
-    if (!key) {
+    const resolved = await resolveApiKey(req, res);
+    if (!resolved) {
       res.status(401).json({ error: 'Connect your Garmin Personal API key to view run details.' });
       return;
     }
 
+    const key = resolved.key;
     const keyHash = sha256Hex(key);
     const cacheKey = `${keyHash}:${rawId}`;
     const cached = detailCache.get(cacheKey);
@@ -1096,7 +1217,8 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       detailCache.set(cacheKey, { detail, cachedAt: Date.now() });
       res.json({ ...detail, cached: false });
     } catch (err) {
-      if (err instanceof GarminPersonalAuthError) {
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) {
+        if (resolved.source !== 'env') setKeyCookie(req, res, null);
         res.status(401).json({ error: err.message, session_expired: true });
         return;
       }

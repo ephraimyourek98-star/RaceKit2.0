@@ -311,22 +311,27 @@ test('mergeHybridSupplement enriches missing Garmin Direct metrics, prioritizes 
   assert.equal(merged.vo2max_history.length, 2);
 });
 
-test('garminPersonalRouter: sealed HttpOnly cookie persists key across simulated server restart', async () => {
+test('garminPersonalRouter: sealed cookie persists across restart, secret rotation, and endpoint-level 403s; envApiKey works without passcode', async () => {
   clearBearerTokenCache();
   const jwt = makeFakeJwt(Math.floor(Date.now() / 1000) + 86400);
   const mockFetch = (async (input: string | URL | Request) => {
     const u = typeof input === 'string' ? input : input.toString();
     if (u.endsWith('/token')) return new Response(jwt, { status: 200 });
+    // Simulate a non-optional data endpoint returning 403 — must NOT wipe the saved API key cookie!
+    if (u.includes('/fitnessage-service/')) return new Response('Forbidden', { status: 403 });
     return new Response(JSON.stringify([]), { status: 200 });
   }) as typeof fetch;
 
-  const boot = async () => {
+  const boot = async (opts: { secret?: string; fallbacks?: string[]; envApiKey?: string; isOwner?: () => boolean }) => {
     const app = express();
     app.use(express.json());
     const { router } = createGarminPersonalRouter({
       baseUrl: 'https://mock.garmin',
       tokenUrl: 'https://mock.garmin/token',
-      encryptionSecret: 'shared-test-secret',
+      encryptionSecret: opts.secret,
+      fallbackSecrets: opts.fallbacks,
+      envApiKey: opts.envApiKey,
+      isOwner: opts.isOwner,
       originOptions: { allowedOrigins: [], allowLocalhost: true },
       fetchImpl: mockFetch,
       logger: { log: () => {}, warn: () => {} },
@@ -338,7 +343,8 @@ test('garminPersonalRouter: sealed HttpOnly cookie persists key across simulated
     return { server, origin };
   };
 
-  const s1 = await boot();
+  // 1. Connect on server #1 with old secret
+  const s1 = await boot({ secret: 'old-deploy-secret' });
   let cookiePair = '';
   try {
     const cRes = await fetch(`${s1.origin}/api/garmin/connect`, {
@@ -353,16 +359,49 @@ test('garminPersonalRouter: sealed HttpOnly cookie persists key across simulated
     await new Promise<void>((r) => s1.server.close(() => r()));
   }
 
-  // Fresh router #2 (simulated Render restart) recognizes the sealed cookie immediately
-  const s2 = await boot();
+  // 2. Fresh server #2 with a NEW primary secret + old secret in key ring (simulated deploy + env change)
+  const s2 = await boot({ secret: 'new-deploy-secret', fallbacks: ['old-deploy-secret'] });
   try {
-    const st = (await fetch(`${s2.origin}/api/garmin/status`, {
+    const stRes = await fetch(`${s2.origin}/api/garmin/status`, {
       headers: { Cookie: cookiePair },
-    }).then((r) => r.json())) as { connected: boolean; source: string; hybrid_garmlink_linked: boolean };
+    });
+    const st = (await stRes.json()) as { connected: boolean; source: string; key_source: string };
     assert.equal(st.connected, true);
     assert.equal(st.source, 'garmin_direct');
-    assert.equal(st.hybrid_garmlink_linked, false);
+    assert.equal(st.key_source, 'cookie');
+    // Verify cookie was re-sealed with the new primary secret
+    const resealed = stRes.headers.get('set-cookie') ?? '';
+    assert.match(resealed, /racekit_garmin_key_sealed=/);
+
+    // Sync hits a 403 on fitnessage-service — sync MUST still succeed (HTTP 200) and NOT clear cookie!
+    const syncRes = await fetch(`${s2.origin}/api/garmin/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair, Origin: s2.origin },
+      body: JSON.stringify({}),
+    });
+    assert.equal(syncRes.status, 200);
+    const setCookieHeader = syncRes.headers.get('set-cookie') ?? '';
+    assert.ok(!setCookieHeader.includes('Max-Age=0'), 'Endpoint-level 403 must never wipe saved API key cookie');
   } finally {
     await new Promise<void>((r) => s2.server.close(() => r()));
+  }
+
+  // 3. Server #3 with GARMIN_PERSONAL_API_KEY env var works even with NO cookie and isOwner() === false
+  const s3 = await boot({
+    secret: 'env-secret',
+    envApiKey: 'GCDC_render_env_permanent_key',
+    isOwner: () => false,
+  });
+  try {
+    const st = (await fetch(`${s3.origin}/api/garmin/status`).then((r) => r.json())) as {
+      connected: boolean;
+      key_source: string;
+      env_configured: boolean;
+    };
+    assert.equal(st.connected, true);
+    assert.equal(st.key_source, 'env');
+    assert.equal(st.env_configured, true);
+  } finally {
+    await new Promise<void>((r) => s3.server.close(() => r()));
   }
 });

@@ -24,10 +24,13 @@ export const GARMIN_PERSONAL_TOKEN_URL = `${GARMIN_PERSONAL_API_BASE}/personalap
 
 export class GarminPersonalAuthError extends Error {
   readonly status: number;
-  constructor(message: string, status = 401) {
+  /** True ONLY when Garmin's token-exchange endpoint itself rejected the API key (invalid/expired/revoked). */
+  readonly keyRevoked: boolean;
+  constructor(message: string, status = 401, keyRevoked = false) {
     super(message);
     this.name = 'GarminPersonalAuthError';
     this.status = status;
+    this.keyRevoked = keyRevoked;
   }
 }
 
@@ -111,7 +114,7 @@ export async function exchangePersonalApiKey(
 ): Promise<GarminBearerToken> {
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
-    throw new GarminPersonalAuthError('Missing Garmin Personal API key.', 400);
+    throw new GarminPersonalAuthError('Missing Garmin Personal API key.', 400, false);
   }
 
   const tokenUrl = options.tokenUrl ?? GARMIN_PERSONAL_TOKEN_URL;
@@ -147,7 +150,8 @@ export async function exchangePersonalApiKey(
         bearerCache.delete(cacheKey);
         throw new GarminPersonalAuthError(
           'Garmin rejected this Personal API key (invalid, expired, or revoked). Create a fresh key in Garmin Connect → Settings → Personal API Key.',
-          res.status
+          res.status,
+          true
         );
       }
       if (res.status === 500 && !rawText) {
@@ -296,6 +300,7 @@ async function garminPersonalGetJson(
 
   let retriedAuth = false;
   for (let attempt = 0; attempt < (isOptional ? 2 : 3); attempt++) {
+    // If the key itself was revoked, forceRefresh inside exchangePersonalApiKey throws GarminPersonalAuthError(..., keyRevoked=true)
     const tok = await exchangePersonalApiKey(apiKey, {
       ...options,
       forceRefresh: retriedAuth,
@@ -330,17 +335,12 @@ async function garminPersonalGetJson(
         retriedAuth = true;
         continue;
       }
-      if (res.status === 401) {
-        throw new GarminPersonalAuthError(
-          'Garmin Personal API access denied or key revoked.',
-          res.status
-        );
-      }
-      if (res.status === 403) {
-        // Optional Garmin endpoints often return 403 when outside the Personal API scope — never revoke key for them
+      // If token exchange already succeeded, a 401/403 on a specific data endpoint means that endpoint
+      // is outside Personal API scope or temporarily restricted — NEVER mark the user's API key as revoked!
+      if (res.status === 401 || res.status === 403) {
         if (isOptional) return null;
-        throw new GarminPersonalAuthError(
-          'Garmin Personal API access denied or key revoked.',
+        throw new GarminPersonalApiError(
+          `Garmin endpoint ${endpointPath.split('?')[0]} returned HTTP ${res.status} (not permitted for this key scope).`,
           res.status
         );
       }
@@ -411,9 +411,7 @@ async function garminPersonalGetBytes(
         retriedAuth = true;
         continue;
       }
-      if (res.status === 401 || res.status === 403) {
-        throw new GarminPersonalAuthError('Garmin Personal API access denied.', res.status);
-      }
+      // Endpoint-level 401/403 after valid token exchange should not wipe the saved key cookie
       if (!res.ok) return null;
       const ab = await res.arrayBuffer();
       if (!ab || ab.byteLength === 0) return null;
@@ -753,7 +751,7 @@ export async function syncGarminPersonalData(
     try {
       return await garminPersonalGetJson(apiKey, ep, options);
     } catch (err) {
-      if (err instanceof GarminPersonalAuthError) throw err;
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
       warnings.push(`${label}: ${err instanceof Error ? err.message : 'failed'}`);
       return null;
     }
@@ -770,7 +768,7 @@ export async function syncGarminPersonalData(
       if (data !== null) endpointsCalled.push(ep.split('?')[0]);
       return data;
     } catch (err) {
-      if (err instanceof GarminPersonalAuthError) throw err;
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
       return null;
     }
   };
@@ -1397,10 +1395,16 @@ export async function fetchGarminPersonalActivityDetail(
   const cleanId = activityId.replace(/^garmin-/, '').trim();
   const [actJson, fitBytes] = await Promise.all([
     garminPersonalGetJson(apiKey, `/activity-service/activity/${encodeURIComponent(cleanId)}`, options).catch(
-      () => null
+      (err) => {
+        if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
+        return null;
+      }
     ),
     garminPersonalGetBytes(apiKey, `/download-service/files/activity/${encodeURIComponent(cleanId)}`, options).catch(
-      () => null
+      (err) => {
+        if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
+        return null;
+      }
     ),
   ]);
 

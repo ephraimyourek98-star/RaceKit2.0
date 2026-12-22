@@ -988,6 +988,7 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
       res.json({
         connected: true,
         source: 'garmin_direct',
+        sealed_key: `gd_enc_v1:${encryptText(rawKey, sealingSecret)}`,
         key_source: sbSave.saved ? 'supabase' : 'cookie',
         saved_to_supabase: sbSave.saved,
         supabase_save_note: sbSave.reason ?? null,
@@ -1008,6 +1009,49 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
         error: err instanceof Error ? err.message : 'Unable to verify Garmin Personal API key.',
       });
     }
+  });
+
+  router.post('/api/garmin/restore', async (req: Request, res: Response) => {
+    setNoStore(res);
+    if (!verifySameOrigin(req, res)) return;
+    const sealedKey =
+      req.body &&
+      typeof req.body === 'object' &&
+      typeof (req.body as Record<string, unknown>).sealed_key === 'string'
+        ? ((req.body as Record<string, unknown>).sealed_key as string).trim()
+        : '';
+    if (!sealedKey) {
+      res.status(400).json({ error: 'Missing sealed_key.' });
+      return;
+    }
+    const dec = decryptWithKeyRing(sealedKey, secretKeyRing);
+    if (!dec) {
+      res.status(400).json({
+        error: 'Saved Garmin key could not be decrypted. Please reconnect your Garmin key.',
+      });
+      return;
+    }
+    setKeyCookie(req, res, dec.plaintext);
+    res.json({
+      connected: true,
+      source: 'garmin_direct',
+      resealed_key: dec.usedFallback
+        ? `gd_enc_v1:${encryptText(dec.plaintext, sealingSecret)}`
+        : null,
+    });
+  });
+
+  router.post('/api/garmin/seal', async (req: Request, res: Response) => {
+    setNoStore(res);
+    if (!verifySameOrigin(req, res)) return;
+    const resolved = await resolveApiKey(req, res);
+    if (!resolved || resolved.source !== 'cookie') {
+      res.json({ sealed_key: null });
+      return;
+    }
+    res.json({
+      sealed_key: `gd_enc_v1:${encryptText(resolved.key, sealingSecret)}`,
+    });
   });
 
   router.get('/api/garmin/status', async (req: Request, res: Response) => {

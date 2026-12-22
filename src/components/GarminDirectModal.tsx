@@ -5,6 +5,7 @@ import { getSupabaseAccessToken } from '../lib/firebaseService';
 interface GarminDirectModalProps {
   isOpen: boolean;
   connected: boolean;
+  signedIn?: boolean;
   onClose: () => void;
   onConnectKey: (apiKey: string) => Promise<{ ok: boolean; error?: string }>;
   onDisconnect: () => Promise<void>;
@@ -16,6 +17,7 @@ type KeySource = 'env' | 'supabase' | 'cookie' | 'none';
 export function GarminDirectModal({
   isOpen,
   connected,
+  signedIn = false,
   onClose,
   onConnectKey,
   onDisconnect,
@@ -91,11 +93,11 @@ export function GarminDirectModal({
 
   const persistenceLabel =
     keySource === 'env'
-      ? 'Saved in Render Env Var (permanent across deploys & devices)'
-      : keySource === 'supabase'
-        ? 'Saved in Account + 1-year HttpOnly cookie'
+      ? 'Saved in Server Env Var (shared fallback)'
+      : signedIn && (connected || keySource === 'cookie' || keySource === 'supabase')
+        ? 'Encrypted in your Firebase account + 1-year HttpOnly cookie (syncs across devices)'
         : keySource === 'cookie'
-          ? 'Saved in 1-year HttpOnly cookie (survives deploys on this browser)'
+          ? 'Saved in 1-year HttpOnly cookie (sign in to sync across devices)'
           : envConfigured
             ? 'Server env key configured'
             : null;
@@ -193,18 +195,15 @@ export function GarminDirectModal({
               <span className="font-semibold text-[#1A9FFF]">2.</span>
               <span>
                 Click <strong>Create Key</strong>, pick <strong>1 year</strong>, and copy it (Garmin
-                only shows it once — save a copy in Render’s{' '}
-                <code className="rounded bg-white/10 px-1 font-mono text-[11px]">
-                  GARMIN_PERSONAL_API_KEY
-                </code>{' '}
-                env var to make it permanent on every device).
+                only shows it once).
               </span>
             </li>
             <li className="flex items-start gap-2">
               <span className="font-semibold text-[#1A9FFF]">3.</span>
               <span>
-                Paste it below — RaceKit saves it encrypted in your browser cookie + signed-in
-                account so deploys never wipe it.
+                {signedIn
+                  ? 'Paste it below — RaceKit encrypts it with AES-256-GCM and saves it to your signed-in Firebase account so it follows you across every device and deploy.'
+                  : 'Paste it below — RaceKit encrypts it in a 1-year HttpOnly cookie on this browser. Sign in to sync your encrypted key across devices.'}
               </span>
             </li>
           </ol>

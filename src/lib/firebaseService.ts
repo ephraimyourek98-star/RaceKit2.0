@@ -111,6 +111,14 @@ async function hydrateLocalFromFirestore(uid: string): Promise<void> {
   if (Array.isArray(remote.prs)) {
     safeStorage.setItem(getUserStorageKey(uid, 'prs'), JSON.stringify(remote.prs));
   }
+  if (typeof remote.garmin_sealed_key === 'string' && remote.garmin_sealed_key.trim()) {
+    safeStorage.setItem(
+      getUserStorageKey(uid, 'garmin_sealed_key'),
+      remote.garmin_sealed_key.trim()
+    );
+  } else if (remote.garmin_sealed_key === null) {
+    safeStorage.removeItem(getUserStorageKey(uid, 'garmin_sealed_key'));
+  }
   if (remote.workouts && typeof remote.workouts === 'object') {
     for (const [focus, plan] of Object.entries(remote.workouts as Record<string, unknown>)) {
       if (plan && typeof plan === 'object') {
@@ -349,6 +357,30 @@ export function saveUserTelemetry(
   try {
     safeStorage.setItem(getUserStorageKey(userId, 'telemetry'), JSON.stringify(telemetry));
   } catch {}
+}
+
+export function loadUserGarminSealedKey(userId: string): string | null {
+  try {
+    const raw = safeStorage.getItem(getUserStorageKey(userId, 'garmin_sealed_key'));
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserGarminSealedKey(
+  userId: string,
+  sealedKey: string | null
+): Promise<void> {
+  try {
+    const key = getUserStorageKey(userId, 'garmin_sealed_key');
+    if (sealedKey) {
+      safeStorage.setItem(key, sealedKey);
+    } else {
+      safeStorage.removeItem(key);
+    }
+  } catch {}
+  await saveUserData(userId, { garmin_sealed_key: sealedKey });
 }
 
 // Legacy no-op stub so existing Garmin request headers stay clean without Supabase

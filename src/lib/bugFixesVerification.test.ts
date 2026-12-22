@@ -27,7 +27,7 @@ import {
   saveUserTargetRace,
   saveUserTelemetry,
   saveUserWorkouts,
-} from './supabaseClient';
+} from './firebaseService';
 import type {
   DailyWorkout,
   HealthSnapshot,

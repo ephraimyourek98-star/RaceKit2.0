@@ -8,13 +8,13 @@ import {
   X,
 } from 'lucide-react';
 import {
-  isSupabaseConfigured,
+  isFirebaseConfigured,
   resetUserPassword,
   signInWithEmailPassword,
   signInWithGoogle,
   signUpWithEmailPassword,
   type UserProfile,
-} from '../lib/supabaseClient';
+} from '../lib/firebaseService';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -61,11 +61,13 @@ export function AuthModal({
     setErrorMsg(null);
     setLoading(true);
     try {
-      const { error } = await signInWithGoogle();
+      const { user, error } = await signInWithGoogle();
       if (error) {
         setErrorMsg(error.message);
+      } else if (user) {
+        onUserAuthenticated(user);
+        onClose();
       }
-      // When Supabase is configured, this initiates external Google OAuth redirect to accounts.google.com
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Google sign-in failed');
     } finally {
@@ -105,7 +107,8 @@ export function AuthModal({
       setLoading(false);
     }
   };
-return (
+
+  return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-black/70 rk-fade-in"
@@ -151,9 +154,9 @@ return (
                   {currentUser.is_demo ? 'Sample account' : 'Signed-in runner'}
                 </span>
               </div>
-<div className="flex items-center justify-between gap-3">
-                <span className="text-[#CBD5E1]">Data isolation</span>
-                <span className="font-medium text-[#22C55E]">Private sandbox</span>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#CBD5E1]">Cloud sync</span>
+                <span className="font-medium text-[#22C55E]">Firebase Firestore</span>
               </div>
             </div>
 
@@ -205,16 +208,15 @@ return (
               </button>
             </div>
 
-            {!isSupabaseConfigured && (
+            {!isFirebaseConfigured && (
               <div className="rounded-xl border border-white/[0.11] bg-[#F59E0B]/10 p-3 text-xs space-y-1">
                 <div className="flex items-center gap-2 font-medium text-[#F59E0B]">
                   <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-                  <span>Supabase auth not configured</span>
+                  <span>Firebase auth not configured</span>
                 </div>
                 <p className="text-xs text-[#CBD5E1] leading-relaxed">
-                  Add <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">VITE_SUPABASE_URL</code> and{' '}
-                  <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">VITE_SUPABASE_ANON_KEY</code> to{' '}
-                  <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">.env</code> to enable Google OAuth and email accounts
+                  Add your <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">VITE_FIREBASE_*</code> keys to{' '}
+                  <code className="rounded bg-[#111621] px-1 text-[#F8FAFC] font-mono">.env</code> and restart the dev server.
                 </p>
               </div>
             )}
@@ -404,7 +406,7 @@ return (
                 </span>
               )}
             </div>
-</div>
+          </div>
         )}
       </div>
     </div>

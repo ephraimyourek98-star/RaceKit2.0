@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, KeyRound, Link2, Loader2, ShieldCheck, X } from 'lucide-react';
-import { getSupabaseAccessToken } from '../lib/supabaseClient';
+import { getSupabaseAccessToken } from '../lib/firebaseService';
 
 interface GarminDirectModalProps {
   isOpen: boolean;

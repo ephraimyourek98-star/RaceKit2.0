@@ -29,7 +29,7 @@ import {
   saveUserPRs,
   loadUserTelemetry,
   saveUserTelemetry,
-} from './lib/supabaseClient';
+} from './lib/firebaseService';
 import {
   DEFAULT_GARMLINK_ACTIVITIES,
   DEFAULT_GARMLINK_HEALTH,
@@ -196,7 +196,7 @@ export default function App() {
       }
     } catch {}
     if (true) {
-      return (persisted?.efforts ?? []).filter((e) => e.source === 'garmlink_mcp' || e.source === 'garmin_pr');
+      return (persisted?.efforts ?? []).filter((e) => e.source === 'garmlink_pr' || e.source === 'garmlink_mcp' || e.source === 'garmin_pr');
     }
     return [];
   });
@@ -737,7 +737,7 @@ export default function App() {
         if (syncedActs.length > 0) {
           setActivities(syncedActs);
         }
-        if (data.health) setHealth(data.health);
+        undefined
         const hist = Array.isArray(data.health_history) ? data.health_history : [];
         setHealthHistory(hist);
         try {
@@ -1324,7 +1324,7 @@ export default function App() {
   );
 
   const garmlinkPersonalRecords = useMemo(
-    () => (isAthleteActive ? efforts.filter((e) => e.source === 'garmlink_pr') : []),
+    () => (isAthleteActive ? efforts.filter((e) => e.source === 'garmlink_pr' || e.source === 'garmin_pr') : []),
     [isAthleteActive, efforts]
   );
 
@@ -2216,8 +2216,8 @@ export default function App() {
                 garminPredictions={garmlinkHealth?.garmin_race_predictions ?? null}
                 selectedDistance={selectedDistance}
                 onSelectDistance={setSelectedDistance}
-                onSyncGarmlink={() => void syncFromGarmlink()}
-                onConnectGarmlink={() => void handleConnectGarmlink()}
+                onSyncGarmlink={() => garminDirectConnected ? void syncFromGarminDirect() : void syncFromGarmlink(null, { triggerRefresh: true })}
+                onConnectGarmlink={() => setGarminDirectModalOpen(true)}
               />
             )}
 

@@ -1110,7 +1110,7 @@ export function WatchSyncView({
                 <span>·</span>
                 <span
                   className={`font-medium ${
-                    garmlink.sync_source === 'garmlink_live' ? 'text-sage' : 'text-amber'
+                    (garmlink.sync_source === 'garmin_direct' || garmlink.sync_source === 'garmlink_live') ? 'text-sage' : 'text-amber'
                   }`}
                 >
                   {garmlink.sync_source === 'garmin_direct' ? 'Garmin Direct' : garmlink.sync_source === 'garmlink_live' ? 'Garmlink live' : 'Local cache'}

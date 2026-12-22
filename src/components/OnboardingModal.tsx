@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { PRESET_COURSES } from '../lib/seedData';
 import type { Effort } from '../lib/types';
-import type { UserProfile } from '../lib/supabaseClient';
+import type { UserProfile } from '../lib/firebaseService';
 
 interface OnboardingModalProps {
   isOpen: boolean;

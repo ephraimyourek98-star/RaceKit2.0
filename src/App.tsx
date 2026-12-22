@@ -29,6 +29,8 @@ import {
   saveUserPRs,
   loadUserTelemetry,
   saveUserTelemetry,
+  loadUserGarminSealedKey,
+  saveUserGarminSealedKey,
 } from './lib/firebaseService';
 import {
   DEFAULT_GARMLINK_ACTIVITIES,
@@ -181,6 +183,8 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [garminDirectModalOpen, setGarminDirectModalOpen] = useState(false);
   const [garminDirectConnected, setGarminDirectConnected] = useState(false);
+  const garminDirectConnectedRef = useRef(false);
+  garminDirectConnectedRef.current = garminDirectConnected;
   const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
 
   // Core athlete state — sourced from Garmlink MCP & verified PRs
@@ -717,6 +721,7 @@ export default function App() {
         const data = (await res.json()) as {
           activities?: WatchActivity[];
           prs?: Effort[];
+          gear?: GarmlinkGearItem[];
           health?: HealthSnapshot | null;
           health_history?: GarmlinkHistoryDay[];
           strength_activities?: StrengthActivitySummary[];
@@ -730,14 +735,27 @@ export default function App() {
           error?: string;
         };
         if (!res.ok) {
-          if (res.status === 401 || data.session_expired) setGarminDirectConnected(false);
+          if (res.status === 401 || data.session_expired) {
+            setGarminDirectConnected(false);
+            garminDirectConnectedRef.current = false;
+          }
           throw new Error(data.error || `Garmin direct sync failed (HTTP ${res.status})`);
         }
         const syncedActs = data.activities ?? [];
         if (syncedActs.length > 0) {
-          setActivities(syncedActs);
+          setActivities((prev) => {
+            const importedFiles = prev.filter((a) => a.source === 'file_import');
+            const byId = new Map<string, WatchActivity>();
+            for (const a of [...syncedActs, ...importedFiles]) byId.set(a.id, a);
+            return [...byId.values()].sort((a, b) => b.date.localeCompare(a.date));
+          });
         }
-        undefined
+        if (data.health) {
+          setHealth(data.health);
+        }
+        if (Array.isArray(data.gear)) {
+          setLiveGear(data.gear);
+        }
         const hist = Array.isArray(data.health_history) ? data.health_history : [];
         setHealthHistory(hist);
         try {
@@ -748,7 +766,18 @@ export default function App() {
         if (data.prs && data.prs.length > 0) {
           setEfforts(data.prs);
         }
+        const curUser = currentUserRef.current;
+        if (curUser?.id && !curUser.is_demo && (syncedActs.length > 0 || data.health)) {
+          saveUserTelemetry(curUser.id, {
+            health: data.health ?? null,
+            activities: syncedActs.length > 0 ? syncedActs : activitiesRef.current,
+          });
+          if (data.prs && data.prs.length > 0) {
+            saveUserPRs(curUser.id, data.prs);
+          }
+        }
         setGarminDirectConnected(true);
+        garminDirectConnectedRef.current = true;
         setGarmlink({
           connected: true,
           syncing: false,
@@ -784,18 +813,26 @@ export default function App() {
           credentials: 'same-origin',
           body: JSON.stringify({ api_key: apiKey }),
         });
-        const data = (await res.json()) as { connected?: boolean; error?: string };
+        const data = (await res.json()) as {
+          connected?: boolean;
+          sealed_key?: string;
+          error?: string;
+        };
         if (!res.ok || !data.connected) {
           return { ok: false, error: data.error || `Garmin rejected key (HTTP ${res.status})` };
         }
+        if (data.sealed_key && currentUser && !currentUser.is_demo) {
+          void saveUserGarminSealedKey(currentUser.id, data.sealed_key);
+        }
         setGarminDirectConnected(true);
+        garminDirectConnectedRef.current = true;
         void syncFromGarminDirect({ fullYear: true });
         return { ok: true };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };
       }
     },
-    [syncFromGarminDirect]
+    [currentUser, syncFromGarminDirect]
   );
 
   const handleDisconnectGarminDirect = useCallback(async () => {
@@ -805,10 +842,69 @@ export default function App() {
       if (sbTok) headers['x-supabase-token'] = sbTok;
       await fetch('/api/garmin/disconnect', { method: 'POST', headers, credentials: 'same-origin' });
     } catch {}
+    if (currentUser && !currentUser.is_demo) {
+      void saveUserGarminSealedKey(currentUser.id, null);
+    }
     setGarminDirectConnected(false);
+    garminDirectConnectedRef.current = false;
     await clearGarmlinkClientState(true);
     notify('Disconnected Garmin Connect Direct', 'info');
-  }, [clearGarmlinkClientState, notify]);
+  }, [clearGarmlinkClientState, currentUser, notify]);
+
+  const restoreGarminKeyForUser = useCallback(
+    async (user: UserProfile) => {
+      if (user.is_demo) return;
+      const sealedKey = loadUserGarminSealedKey(user.id);
+      if (sealedKey) {
+        try {
+          const res = await fetch('/api/garmin/restore', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ sealed_key: sealedKey }),
+          });
+          const data = (await res.json()) as {
+            connected?: boolean;
+            resealed_key?: string | null;
+          };
+          if (res.ok && data.connected) {
+            if (data.resealed_key) {
+              void saveUserGarminSealedKey(user.id, data.resealed_key);
+            }
+            setGarminDirectConnected(true);
+            garminDirectConnectedRef.current = true;
+            void syncFromGarminDirect();
+            return;
+          }
+        } catch {}
+      } else {
+        try {
+          const res = await fetch('/api/garmin/seal', {
+            method: 'POST',
+            credentials: 'same-origin',
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { sealed_key?: string | null };
+            if (data.sealed_key) {
+              void saveUserGarminSealedKey(user.id, data.sealed_key);
+            }
+          }
+        } catch {}
+      }
+    },
+    [syncFromGarminDirect]
+  );
+
+  const restoredGarminUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!currentUser || currentUser.is_demo) {
+      restoredGarminUidRef.current = null;
+      return;
+    }
+    if (restoredGarminUidRef.current === currentUser.id) return;
+    restoredGarminUidRef.current = currentUser.id;
+    void restoreGarminKeyForUser(currentUser);
+  }, [currentUser, restoreGarminKeyForUser]);
 
   // Fetch local bridge activities only when explicitly unlocked as owner
   useEffect(() => {
@@ -931,6 +1027,10 @@ export default function App() {
         }
 
         const syncSource = data.sync_source ?? 'none';
+        if (syncSource === 'none' && garminDirectConnectedRef.current) {
+          setGarmlink((prev) => ({ ...prev, syncing: false }));
+          return;
+        }
         const isLiveSync = syncSource === 'garmlink_live';
         if (isLiveSync) {
           setLiveGear(Array.isArray(data.gear) ? data.gear : []);
@@ -1172,16 +1272,37 @@ export default function App() {
     };
   }, [handleGarmlinkAuthorized, notify, stopOAuthPolling]);
 
-  // Initial mount: pull freshest Garmlink MCP data automatically so page reloads immediately show latest date
+  // Initial mount: pull freshest Garmin Direct or Garmlink data without clobbering Direct state
   useEffect(() => {
-    void syncFromGarmlink();
-  }, [syncFromGarmlink]);
+    let active = true;
+    fetch('/api/garmin/status', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((status: { connected?: boolean } | null) => {
+        if (!active) return;
+        if (status?.connected) {
+          setGarminDirectConnected(true);
+          garminDirectConnectedRef.current = true;
+          void syncFromGarminDirect();
+        } else {
+          void syncFromGarmlink();
+        }
+      })
+      .catch(() => {
+        if (active) void syncFromGarmlink();
+      });
+    return () => {
+      active = false;
+    };
+  }, [syncFromGarminDirect, syncFromGarmlink]);
 
   // Initial mount: check authenticated user & restore isolated state
   useEffect(() => {
     void getCurrentUser().then((user) => {
       if (user) {
         setCurrentUser(user);
+        try {
+          localStorage.setItem('racekit_active_session', JSON.stringify(user));
+        } catch {}
         const userWorkouts = loadUserWorkouts(user.id, planFocus);
         if (Object.keys(userWorkouts).length > 0) {
           setAdaptedDaysByFocus((prev) => ({
@@ -1329,7 +1450,13 @@ export default function App() {
   );
 
   const garmlinkHealth = useMemo(() => {
-    if (!isAthleteActive || !health || health.source !== 'garmlink_mcp') return null;
+    if (
+      !isAthleteActive ||
+      !health ||
+      (health.source !== 'garmlink_mcp' && health.source !== 'garmin_direct')
+    ) {
+      return null;
+    }
     return health as HealthSnapshot & {
       vo2max_display?: number | null;
       vo2max_precise?: number | null;
@@ -1771,6 +1898,10 @@ export default function App() {
             .map((m) => ({ role: m.role, content: m.content })),
           context: {
             today: todayName,
+            runner_profile: {
+              ...runnerProfile,
+              name: currentUser?.name || runnerProfile.name,
+            },
             garmlink_connected: garmlink.connected,
             synced_activities_count: activities.length,
             recent_activities: formattedRecentRuns,
@@ -2122,7 +2253,7 @@ export default function App() {
               ) : garmlink.error ? (
                 <button
                   type="button"
-                  onClick={() => void syncFromGarmlink()}
+                  onClick={() => (garminDirectConnected ? void syncFromGarminDirect() : void syncFromGarmlink())}
                   className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 text-xs font-medium text-[#F8FAFC] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#F59E0B]/20 whitespace-nowrap"
                 >
                   <AlertCircle className="h-4 w-4 text-[#F59E0B]" strokeWidth={1.5} aria-hidden="true" />
@@ -2240,9 +2371,10 @@ export default function App() {
           </main>
         </div>
       </div>
-<GarminDirectModal
+      <GarminDirectModal
         isOpen={garminDirectModalOpen}
         connected={garminDirectConnected}
+        signedIn={Boolean(currentUser && !currentUser.is_demo)}
         onClose={() => setGarminDirectModalOpen(false)}
         onConnectKey={handleConnectGarminDirectKey}
         onDisconnect={handleDisconnectGarminDirect}
@@ -2255,6 +2387,9 @@ export default function App() {
         onUserAuthenticated={(user) => {
           setDemoMode(false);
           setCurrentUser(user);
+          try {
+            localStorage.setItem('racekit_active_session', JSON.stringify(user));
+          } catch {}
           const userWorkouts = loadUserWorkouts(user.id, planFocus);
           if (Object.keys(userWorkouts).length > 0) {
             setAdaptedDaysByFocus((prev) => ({ ...prev, [planFocus]: userWorkouts }));
@@ -2262,15 +2397,29 @@ export default function App() {
           const userTarget = loadUserTargetRace(user.id);
           if (userTarget) setTargetRace(userTarget);
           const userPRs = loadUserPRs(user.id);
-          if (userPRs && userPRs.length > 0) setEfforts(userPRs);
+          setEfforts(userPRs && userPRs.length > 0 ? userPRs : []);
           const userTelemetry = loadUserTelemetry(user.id);
-          if (userTelemetry?.health) setHealth(userTelemetry.health);
-          if (userTelemetry?.activities && userTelemetry.activities.length > 0) setActivities(userTelemetry.activities);
+          setHealth(userTelemetry?.health ?? null);
+          setActivities(userTelemetry?.activities && userTelemetry.activities.length > 0 ? userTelemetry.activities : []);
+          if (!userTelemetry?.health) {
+            setHealthHistory([]);
+            setLiveGear(null);
+            setStrengthActivities([]);
+            setStrengthHistory([]);
+          }
           notify(`Signed in as ${user.name}`, 'success');
-          void syncFromGarmlink();
+          if (!loadUserGarminSealedKey(user.id) && !garminDirectConnectedRef.current) {
+            void syncFromGarmlink();
+          }
         }}
         onSignOut={async () => {
           await signOutUser();
+          try {
+            await fetch('/api/garmin/disconnect', { method: 'POST', credentials: 'same-origin' });
+          } catch {}
+          setGarminDirectConnected(false);
+          garminDirectConnectedRef.current = false;
+          restoredGarminUidRef.current = null;
           await clearGarmlinkClientState(true);
           setDemoMode(false);
           setCurrentUser(null);
@@ -2281,6 +2430,7 @@ export default function App() {
             localStorage.removeItem('racekit_active_session');
             localStorage.removeItem('racekit_runner_profile');
             localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem(HEALTH_HISTORY_KEY);
           } catch {}
           setRunnerProfile({
             name: 'Guest Runner',

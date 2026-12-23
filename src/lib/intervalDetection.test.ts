@@ -182,3 +182,67 @@ test('applyWorkoutOverride classifies 6x1000 w/ 200m float so fast 200s become f
   assert.equal(outCont.intervals, null);
   assert.ok(outCont.splits.every((s) => s.split_role === 'lap'));
 });
+
+test('Dec 21 speed session (3x30m + 5x100m) keeps all 8 fast reps despite standing-start cadence lag', () => {
+  const mk = (index: number, distance_m: number, duration_s: number, paceMi: number, avg_cadence: number | null) => ({
+    index,
+    label: String(index),
+    distance_m,
+    distance_mi: Number((distance_m / 1609.344).toFixed(2)),
+    duration_s,
+    pace_s_per_mi: paceMi,
+    pace_s_per_km: Number((paceMi / 1.609344).toFixed(1)),
+    gap_s_per_mi: null,
+    gap_s_per_km: null,
+    split_role: 'lap' as const,
+    avg_hr: 155,
+    max_hr: 170,
+    elev_gain_ft: 0,
+    elev_loss_ft: 0,
+    avg_cadence,
+    avg_power_w: null,
+    start_lat: null,
+    start_lng: null,
+  });
+
+  const detail = {
+    activity_id: 'dec-21-speed',
+    summary: {} as any,
+    splits: [
+      mk(1, 30, 5, 276, null),
+      mk(2, 100, 107, 1692, 26),
+      mk(3, 30, 6, 313, null),
+      mk(4, 100, 122, 2048, 28),
+      mk(5, 30, 6, 303, null),
+      mk(6, 140, 198, 2270, 40),
+      mk(7, 100, 16, 261, 60),
+      mk(8, 170, 68, 644, 92),
+      mk(9, 100, 17, 276, 116),
+      mk(10, 180, 111, 1008, 64),
+      mk(11, 90, 16, 274, 150),
+      mk(12, 190, 80, 688, 94),
+      mk(13, 100, 17, 283, 106),
+      mk(14, 190, 88, 751, 82),
+      mk(15, 100, 17, 270, 120),
+      mk(16, 30, 61, 3285, 18),
+    ],
+    intervals: null,
+    hr_zones: [],
+    power_zones: [],
+    weather: null,
+    timeseries: [],
+    routeTrack: [],
+  };
+
+  const out = refineActivityDetailIntervals(null, detail);
+  assert.ok(out.intervals);
+  assert.equal(out.intervals.work_count, 8);
+  assert.deepEqual(
+    out.splits.filter((s) => s.split_role === 'work').map((s) => s.index),
+    [1, 3, 5, 7, 9, 11, 13, 15]
+  );
+  assert.deepEqual(
+    out.splits.filter((s) => s.split_role === 'rest').map((s) => s.index),
+    [2, 4, 6, 8, 10, 12, 14, 16]
+  );
+});

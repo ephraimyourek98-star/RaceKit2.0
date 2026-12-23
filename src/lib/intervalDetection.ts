@@ -37,7 +37,7 @@ export function isSlowOrStandingLap(
   const paceKm = pacePerKmOf(sp);
   if (paceKm === null) return true;
   if (paceKm > 390) return true; // slower than 6:30/km (~10:28/mi)
-  if (sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 120) return true;
+  if (paceKm > 280 && sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 120) return true;
   if (
     medFastPaceKm != null &&
     medFastPaceKm > 0 &&
@@ -54,7 +54,7 @@ function restOrRecoveryRole(sp: ActivitySplitRow): 'rest' | 'recovery' {
   if (
     paceKm === null ||
     paceKm > 720 ||
-    (sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 100)
+    (paceKm > 280 && sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 100)
   ) {
     return 'rest';
   }
@@ -66,7 +66,7 @@ function summarizeWorkIntervals(
   source: 'typed_splits' | 'pace_heuristic'
 ): ActivityIntervalsSummary | null {
   const workSplits = splits.filter(
-    (sp) => sp.split_role === 'work' && sp.distance_m >= 80 && sp.duration_s > 0
+    (sp) => sp.split_role === 'work' && sp.distance_m >= 20 && sp.duration_s >= 2.5
   );
   const restSplits = splits.filter((sp) => sp.split_role !== 'work');
   if (workSplits.length < 2 || restSplits.length < 1) return null;
@@ -193,14 +193,14 @@ export function refineActivityDetailIntervals(
       if (mapped) sp.split_role = mapped;
     }
     const workPaces = splits
-      .filter((s) => s.split_role === 'work' && s.distance_m >= 80 && !isSlowOrStandingLap(s))
+      .filter((s) => s.split_role === 'work' && s.distance_m >= 20 && s.duration_s >= 2.5 && !isSlowOrStandingLap(s))
       .map((s) => pacePerKmOf(s))
       .filter((v): v is number => v !== null)
       .sort((a, b) => a - b);
     const medWork = workPaces.length > 0 ? workPaces[Math.floor(workPaces.length / 2)] : null;
     for (const sp of splits) {
       if (sp.split_role !== 'work') continue;
-      if (isSlowOrStandingLap(sp, medWork) || (sp.distance_m < 80 && medWork != null && (pacePerKmOf(sp) ?? 999) > medWork * 1.25)) {
+      if (isSlowOrStandingLap(sp, medWork) || (sp.distance_m < 20 && medWork != null && (pacePerKmOf(sp) ?? 999) > medWork * 1.25)) {
         sp.split_role = restOrRecoveryRole(sp);
       }
     }
@@ -217,8 +217,8 @@ export function refineActivityDetailIntervals(
     .map((sp, idx) => ({ sp, idx, paceKm: pacePerKmOf(sp) }))
     .filter(
       ({ sp, paceKm }) =>
-        sp.distance_m >= 80 &&
-        sp.duration_s > 0 &&
+        sp.distance_m >= 20 &&
+        sp.duration_s >= 2.5 &&
         paceKm !== null &&
         paceKm <= 275 &&
         !isSlowOrStandingLap(sp)
@@ -472,10 +472,10 @@ export function applyWorkoutOverride(
     for (let i = 0; i < splits.length; i++) {
       if (restIdxSet.has(i)) continue;
       const sp = splits[i];
-      if (sp.distance_m < 80 || sp.duration_s <= 0) continue;
+      if (sp.distance_m < 20 || sp.duration_s < 2.5) continue;
       const paceKm = pacePerKmOf(sp);
       if (paceKm === null || paceKm > 420) continue;
-      if (sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 120) continue;
+      if (paceKm > 280 && sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 120) continue;
 
       let fitErr = 0;
       if (parsed.workDistM != null) {
@@ -495,8 +495,8 @@ export function applyWorkoutOverride(
         if (restIdxSet.has(i)) continue;
         const sp = splits[i];
         const paceKm = pacePerKmOf(sp);
-        if (sp.distance_m < 80 || sp.duration_s <= 0 || paceKm === null || paceKm > 390) continue;
-        if (sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 120) continue;
+        if (sp.distance_m < 20 || sp.duration_s < 2.5 || paceKm === null || paceKm > 390) continue;
+        if (paceKm > 280 && sp.avg_cadence != null && sp.avg_cadence > 0 && sp.avg_cadence < 120) continue;
         candidates.push({ idx: i, paceKm, fitErr: 0 });
       }
     }
@@ -545,7 +545,7 @@ export function applyWorkoutOverride(
     }
   }
 
-  const workSplits = splits.filter((sp) => sp.split_role === 'work' && sp.distance_m >= 80 && sp.duration_s > 0);
+  const workSplits = splits.filter((sp) => sp.split_role === 'work' && sp.distance_m >= 20 && sp.duration_s >= 2.5);
   const nonWorkSplits = splits.filter((sp) => sp.split_role !== 'work');
 
   if (workSplits.length >= 2 && nonWorkSplits.length >= 1) {

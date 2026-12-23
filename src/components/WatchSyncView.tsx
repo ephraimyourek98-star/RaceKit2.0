@@ -802,15 +802,54 @@ export function WatchSyncView({
 
   const activeGearList = liveGear !== null ? liveGear : gearList;
 
-  const baselineLow = activeRecord?.hrv_baseline_low ?? snapshotRecord?.hrv_baseline_low ?? null;
-  const baselineHigh = activeRecord?.hrv_baseline_high ?? snapshotRecord?.hrv_baseline_high ?? null;
+  const displaySleepRecord = useMemo(() => {
+    if (activeRecord?.sleep_seconds) return activeRecord;
+    const activeDate = activeRecord?.date;
+    return (
+      healthHistory.find(
+        (r) =>
+          Boolean(r.sleep_seconds && r.sleep_seconds > 0) &&
+          (!activeDate || r.date <= activeDate)
+      ) ?? null
+    );
+  }, [activeRecord, healthHistory]);
+
+  const sleepIsFallback = Boolean(
+    displaySleepRecord && activeRecord?.date && displaySleepRecord.date !== activeRecord.date
+  );
+
+  const displayHrvRecord = useMemo(() => {
+    if (activeRecord?.hrv_last_night != null) return activeRecord;
+    const activeDate = activeRecord?.date;
+    return (
+      healthHistory.find(
+        (r) => r.hrv_last_night != null && (!activeDate || r.date <= activeDate)
+      ) ?? null
+    );
+  }, [activeRecord, healthHistory]);
+
+  const hrvIsFallback = Boolean(
+    displayHrvRecord && activeRecord?.date && displayHrvRecord.date !== activeRecord.date
+  );
+  const displayHrvValue = displayHrvRecord?.hrv_last_night ?? null;
+
+  const baselineLow =
+    activeRecord?.hrv_baseline_low ??
+    displayHrvRecord?.hrv_baseline_low ??
+    snapshotRecord?.hrv_baseline_low ??
+    null;
+  const baselineHigh =
+    activeRecord?.hrv_baseline_high ??
+    displayHrvRecord?.hrv_baseline_high ??
+    snapshotRecord?.hrv_baseline_high ??
+    null;
   const hasHrvBaseline = baselineLow != null && baselineHigh != null;
   const isHrvLow = Boolean(
-    activeRecord?.hrv_last_night != null && baselineLow != null && activeRecord.hrv_last_night < baselineLow
+    displayHrvValue != null && baselineLow != null && displayHrvValue < baselineLow
   );
   const hrvDropMs =
-    activeRecord?.hrv_last_night != null && baselineLow != null && activeRecord.hrv_last_night < baselineLow
-      ? Math.round(baselineLow - activeRecord.hrv_last_night)
+    displayHrvValue != null && baselineLow != null && displayHrvValue < baselineLow
+      ? Math.round(baselineLow - displayHrvValue)
       : 0;
 
   const lowAerobic = activeRecord?.load_aerobic_low ?? null;
@@ -849,7 +888,7 @@ export function WatchSyncView({
   const heroSub = !health
     ? 'Connect Garmin or try sample data to explore run debriefs, health trends, and pace predictions'
     : isHrvLow
-      ? `Overnight HRV is ${activeRecord?.hrv_last_night} ms (${hrvDropMs} ms below your ${
+      ? `Overnight HRV is ${displayHrvValue} ms (${hrvDropMs} ms below your ${
           hasHrvBaseline ? `${baselineLow}–${baselineHigh}` : baselineLow
         } ms baseline) — favor Zone 2 or rest`
       : isAcwrHigh && (activeRecord?.acwr_ratio ?? health.acwr_ratio) != null
@@ -1333,16 +1372,18 @@ export function WatchSyncView({
                   <div className="text-xs text-ink-muted">Sleep</div>
                   <div className="mt-1 flex items-baseline gap-2">
                     <span className="font-mono text-2xl font-medium tabular-nums text-ink">
-                      {activeRecord?.sleep_seconds
-                        ? activeRecord.sleep_time_fmt ?? `${activeRecord.sleep_hours ?? ''}h`
+                      {displaySleepRecord?.sleep_seconds
+                        ? displaySleepRecord.sleep_time_fmt ?? `${displaySleepRecord.sleep_hours ?? ''}h`
                         : '—'}
                     </span>
                   </div>
                   <div className="mt-1 text-xs tabular-nums text-ink-muted">
-                    {activeRecord?.sleep_seconds
-                      ? activeRecord.sleep_score != null
-                        ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? Math.floor((activeRecord.deep_sleep_s ?? 0) / 60)}m`
-                        : 'Recorded overnight'
+                    {displaySleepRecord?.sleep_seconds
+                      ? `${
+                          displaySleepRecord.sleep_score != null
+                            ? `Score ${displaySleepRecord.sleep_score} · Deep ${displaySleepRecord.deep_min ?? Math.floor((displaySleepRecord.deep_sleep_s ?? 0) / 60)}m`
+                            : 'Recorded overnight'
+                        }${sleepIsFallback ? ` · From ${formatShortDate(displaySleepRecord.date)}` : ''}`
                       : garmlink.sync_source === 'garmlink_live' || garmlink.sync_source === 'garmin_direct'
                         ? 'No sleep recorded'
                         : 'Not synced'}
@@ -1360,20 +1401,22 @@ export function WatchSyncView({
                         isHrvLow ? 'text-amber' : 'text-ink'
                       }`}
                     >
-                      {activeRecord?.hrv_last_night != null ? activeRecord.hrv_last_night : '—'}
+                      {displayHrvValue != null ? displayHrvValue : '—'}
                     </span>
-                    {activeRecord?.hrv_last_night != null && (
+                    {displayHrvValue != null && (
                       <span className="text-xs text-ink-muted">ms</span>
                     )}
                   </div>
                   <div className="mt-1 text-xs tabular-nums text-ink-muted">
-                    {activeRecord?.resting_hr != null
+                    {`${hrvIsFallback && displayHrvRecord ? `From ${formatShortDate(displayHrvRecord.date)} · ` : ''}${
+                    activeRecord?.resting_hr != null
                       ? hasHrvBaseline
                         ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh} ms`
                         : `RHR ${activeRecord.resting_hr} bpm`
                       : hasHrvBaseline
                         ? `Baseline ${baselineLow}–${baselineHigh} ms`
-                        : 'Personal baseline pending'}
+                        : 'Personal baseline pending'
+                  }`}
                   </div>
                 </div>
               </section>
@@ -1425,16 +1468,18 @@ export function WatchSyncView({
                 <div className="text-xs text-ink-muted">Sleep</div>
                 <div className="mt-2 flex items-baseline gap-2">
                   <span className="font-mono text-4xl font-medium tabular-nums text-ink">
-                    {activeRecord?.sleep_seconds
-                      ? activeRecord.sleep_time_fmt ?? `${activeRecord.sleep_hours ?? ''}h`
+                    {displaySleepRecord?.sleep_seconds
+                      ? displaySleepRecord.sleep_time_fmt ?? `${displaySleepRecord.sleep_hours ?? ''}h`
                       : '—'}
                   </span>
                 </div>
                 <div className="mt-2 text-xs tabular-nums text-ink-muted">
-                  {activeRecord?.sleep_seconds
-                    ? activeRecord.sleep_score != null
-                      ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? Math.floor((activeRecord.deep_sleep_s ?? 0) / 60)}m`
-                      : 'Recorded overnight'
+                  {displaySleepRecord?.sleep_seconds
+                    ? `${
+                        displaySleepRecord.sleep_score != null
+                          ? `Score ${displaySleepRecord.sleep_score} · Deep ${displaySleepRecord.deep_min ?? Math.floor((displaySleepRecord.deep_sleep_s ?? 0) / 60)}m`
+                          : 'Recorded overnight'
+                      }${sleepIsFallback ? ` · From ${formatShortDate(displaySleepRecord.date)}` : ''}`
                     : garmlink.sync_source === 'garmlink_live' || garmlink.sync_source === 'garmin_direct'
                       ? 'No sleep recorded'
                       : 'Not synced'}
@@ -1452,20 +1497,22 @@ export function WatchSyncView({
                       isHrvLow ? 'text-amber' : 'text-ink'
                     }`}
                   >
-                    {activeRecord?.hrv_last_night != null ? activeRecord.hrv_last_night : '—'}
+                    {displayHrvValue != null ? displayHrvValue : '—'}
                   </span>
-                  {activeRecord?.hrv_last_night != null && (
+                  {displayHrvValue != null && (
                     <span className="text-xs text-ink-muted">ms</span>
                   )}
                 </div>
                 <div className="mt-2 text-xs tabular-nums text-ink-muted">
-                  {activeRecord?.resting_hr != null
-                    ? hasHrvBaseline
-                      ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh} ms`
-                      : `RHR ${activeRecord.resting_hr} bpm`
-                    : hasHrvBaseline
-                      ? `Baseline ${baselineLow}–${baselineHigh} ms`
-                      : 'Personal baseline pending'}
+                  {`${hrvIsFallback && displayHrvRecord ? `From ${formatShortDate(displayHrvRecord.date)} · ` : ''}${
+                    activeRecord?.resting_hr != null
+                      ? hasHrvBaseline
+                        ? `RHR ${activeRecord.resting_hr} bpm · Base ${baselineLow}–${baselineHigh} ms`
+                        : `RHR ${activeRecord.resting_hr} bpm`
+                      : hasHrvBaseline
+                        ? `Baseline ${baselineLow}–${baselineHigh} ms`
+                        : 'Personal baseline pending'
+                  }`}
                 </div>
               </div>
             </section>

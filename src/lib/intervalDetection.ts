@@ -526,13 +526,13 @@ export function applyWorkoutOverride(
       if (chosenWork.has(i)) {
         splits[i].split_role = 'work';
       } else if (restIdxSet.has(i)) {
-        splits[i].split_role = parsed.isFloat ? 'recovery' : restOrRecoveryRole(splits[i]);
+        splits[i].split_role = restOrRecoveryRole(splits[i]);
       } else if (i < firstWork) {
         splits[i].split_role = splits[i].distance_m >= 200 ? 'warmup' : restOrRecoveryRole(splits[i]);
       } else if (i > lastWork) {
         splits[i].split_role = splits[i].distance_m >= 200 ? 'cooldown' : restOrRecoveryRole(splits[i]);
       } else {
-        splits[i].split_role = parsed.isFloat ? 'recovery' : restOrRecoveryRole(splits[i]);
+        splits[i].split_role = restOrRecoveryRole(splits[i]);
       }
     }
   }

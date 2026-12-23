@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -87,6 +88,70 @@ function teBadgeClasses(raw: string | null | undefined): string {
     return 'border-[#1A9FFF]/40 bg-[#1A9FFF]/15 text-[#BAE6FD]';
   }
   return 'border-white/[0.14] bg-[#222C3D] text-[#CBD5E1]';
+}
+
+function normalizeCoachMarkdown(md: string): string {
+  // Ensure a blank line before markdown tables so GFM parses them reliably
+  return md
+    .replace(/([^\n])\n(\|[^\n]+\|\s*\n\|\s*:?-{2,})/g, '$1\n\n$2')
+    .trim();
+}
+
+function CoachMarkdown({ content }: { content: string }) {
+  return (
+    <div className="space-y-2.5 text-[12.5px] leading-relaxed text-[#CBD5E1]">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          h1: ({ children }) => (
+            <h4 className="pt-1 text-sm font-semibold tracking-tight text-[#F8FAFC]">{children}</h4>
+          ),
+          h2: ({ children }) => (
+            <h4 className="pt-1.5 text-[13px] font-semibold tracking-tight text-[#F8FAFC]">{children}</h4>
+          ),
+          h3: ({ children }) => (
+            <h5 className="pt-1 text-xs font-semibold uppercase tracking-wide text-[#94A3B8]">{children}</h5>
+          ),
+          p: ({ children }) => <p className="leading-relaxed text-[#CBD5E1]">{children}</p>,
+          strong: ({ children }) => <strong className="font-semibold text-[#F8FAFC]">{children}</strong>,
+          ul: ({ children }) => (
+            <ul className="list-disc space-y-1.5 pl-4 text-[#CBD5E1] marker:text-[#1A9FFF]">{children}</ul>
+          ),
+          ol: ({ children }) => (
+            <ol className="list-decimal space-y-1.5 pl-4 text-[#CBD5E1] marker:text-[#1A9FFF]">{children}</ol>
+          ),
+          li: ({ children }) => <li className="pl-0.5 leading-relaxed">{children}</li>,
+          blockquote: ({ children }) => (
+            <blockquote className="rounded-r-lg border-l-2 border-[#1A9FFF] bg-[#1A9FFF]/[0.07] py-1.5 pl-3 pr-2.5 text-[#E2E8F0]">
+              {children}
+            </blockquote>
+          ),
+          code: ({ children }) => (
+            <code className="rounded bg-white/[0.09] px-1.5 py-0.5 font-mono text-[11px] text-[#7DD3FC]">
+              {children}
+            </code>
+          ),
+          hr: () => <hr className="my-2 border-white/[0.1]" />,
+          table: ({ children }) => (
+            <div className="my-2 overflow-x-auto rounded-lg border border-white/[0.11] bg-[#0B0F17]/90">
+              <table className="w-full border-collapse text-left text-[11px] tabular-nums">{children}</table>
+            </div>
+          ),
+          thead: ({ children }) => (
+            <thead className="border-b border-white/[0.11] bg-[#18202E] text-[10.5px] uppercase tracking-wide text-[#94A3B8]">
+              {children}
+            </thead>
+          ),
+          tbody: ({ children }) => <tbody className="divide-y divide-white/[0.07]">{children}</tbody>,
+          tr: ({ children }) => <tr className="transition-colors hover:bg-white/[0.03]">{children}</tr>,
+          th: ({ children }) => <th className="whitespace-nowrap px-2.5 py-2 font-semibold">{children}</th>,
+          td: ({ children }) => <td className="px-2.5 py-1.5 align-top text-[#CBD5E1]">{children}</td>,
+        }}
+      >
+        {normalizeCoachMarkdown(content)}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 function StatCard({
@@ -1210,25 +1275,21 @@ export function RunDetailDrawer({
               )}
 
               {coachMsgs.length > 0 && (
-                <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
                   {coachMsgs.map((m, idx) => (
                     <div
                       key={idx}
                       className={
                         m.role === 'user'
-                          ? 'ml-auto max-w-[85%] rounded-lg bg-[#1A9FFF]/18 border border-[#1A9FFF]/35 px-3 py-2 text-xs text-[#F8FAFC]'
-                          : 'rounded-lg bg-[#111621] border border-white/[0.09] px-3 py-2.5 text-xs leading-relaxed text-[#CBD5E1]'
+                          ? 'ml-auto max-w-[85%] rounded-xl border border-[#1A9FFF]/35 bg-[#1A9FFF]/15 px-3.5 py-2 text-xs font-medium text-[#F8FAFC]'
+                          : 'rounded-xl border border-white/[0.1] bg-[#0F1520] px-4 py-3.5'
                       }
                     >
-                      {m.role === 'user' ? (
-                        m.content
-                      ) : (
-                        <ReactMarkdown>{m.content}</ReactMarkdown>
-                      )}
+                      {m.role === 'user' ? m.content : <CoachMarkdown content={m.content} />}
                     </div>
                   ))}
                   {coachSending && (
-                    <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
+                    <div className="flex items-center gap-2 px-1 text-xs text-[#94A3B8]">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1A9FFF]" />
                       Analyzing this run...
                     </div>

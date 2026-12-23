@@ -672,7 +672,7 @@ export function WatchSyncView({
       }
     : null;
 
-  const healthHistory: HealthDetailRecord[] =
+  const baseHealthHistory: HealthDetailRecord[] =
     liveHealthHistory && liveHealthHistory.length > 0
       ? liveHealthHistory.map((night) => {
           const isSnapshotDay = snapshotRecord?.date === night.date;
@@ -729,6 +729,11 @@ export function WatchSyncView({
           } as HealthDetailRecord;
         })
       : bridgeHistory;
+
+  const healthHistory: HealthDetailRecord[] =
+    snapshotRecord && snapshotRecord.date && !baseHealthHistory.some((h) => h.date === snapshotRecord.date)
+      ? [snapshotRecord, ...baseHealthHistory].sort((a, b) => b.date.localeCompare(a.date))
+      : baseHealthHistory;
 
   const activeRecord =
     healthHistory.find((h) => h.date === selectedDate) || snapshotRecord || healthHistory[0] || null;
@@ -825,15 +830,21 @@ export function WatchSyncView({
   const hasAnyData = Boolean(health || activities.length > 0);
   const hasLoadData = lowAerobic != null || highAerobic != null || anaerobic != null;
 
+  const isAcwrHigh =
+    (activeRecord?.acwr_ratio ?? health?.acwr_ratio ?? 0) >= 1.5 ||
+    /\bhigh\b/i.test(String(activeRecord?.acwr_status ?? health?.acwr_status ?? ''));
+
   const heroHeadline = !health
     ? 'Your running journal, stripped of noise'
     : isHrvLow
       ? 'Keep today easy and let recovery catch up'
-      : (health.body_battery ?? 50) >= 75 && (health.sleep_score ?? 75) >= 75
-        ? 'Recovered and ready to press'
-        : isLowShortage
-          ? 'Steady aerobic miles pay off most today'
-          : 'Balanced load — stay consistent';
+      : isAcwrHigh
+        ? 'Training load is elevated — ease back today'
+        : (health.body_battery ?? 50) >= 75 && (health.sleep_score ?? 75) >= 75
+          ? 'Recovered and ready to press'
+          : isLowShortage
+            ? 'Steady aerobic miles pay off most today'
+            : 'Balanced load — stay consistent';
 
   const heroSub = !health
     ? 'Connect Garmin or try sample data to explore run debriefs, health trends, and pace predictions'
@@ -841,9 +852,11 @@ export function WatchSyncView({
       ? `Overnight HRV is ${activeRecord?.hrv_last_night} ms (${hrvDropMs} ms below your ${
           hasHrvBaseline ? `${baselineLow}–${baselineHigh}` : baselineLow
         } ms baseline) — favor Zone 2 or rest`
-      : `Snapshot from ${formatShortDate(activeRecord?.date ?? health.date, true)}${
-          runningActivities.length > 0 ? ` · ${runningActivities.length} runs synced` : ''
-        }`;
+      : isAcwrHigh && (activeRecord?.acwr_ratio ?? health.acwr_ratio) != null
+        ? `ACWR is ${(activeRecord?.acwr_ratio ?? health.acwr_ratio)!.toFixed(2)} (sweet spot 0.8–1.3) — prioritize easy aerobic volume or recovery`
+        : `Snapshot from ${formatShortDate(activeRecord?.date ?? health.date, true)}${
+            runningActivities.length > 0 ? ` · ${runningActivities.length} runs synced` : ''
+          }`;
 
   const navTabs: Array<{ id: SubTab; label: string }> = [
     { id: 'today', label: 'Today' },
@@ -1077,8 +1090,8 @@ export function WatchSyncView({
   }, [efforts]);
 
   const calendarDates = useMemo(
-    () => get30DayCalendar(health?.date ?? new Date().toISOString().slice(0, 10)),
-    [health?.date]
+    () => get30DayCalendar(healthHistory[0]?.date ?? health?.date ?? new Date().toISOString().slice(0, 10)),
+    [healthHistory, health?.date]
   );
 
   const batteryNote =
@@ -2112,7 +2125,7 @@ export function WatchSyncView({
                 onClick={onGoToPredict ?? onGoToAiPlan}
                 className="rk-focus rounded text-xs font-medium text-ink-secondary transition-colors duration-150 ease-[var(--ease-rk)] hover:text-ink"
               >
-                Compare shoes in Predict →
+                Race predictor →
               </button>
             </div>
             {activeGearList.length > 0 ? (

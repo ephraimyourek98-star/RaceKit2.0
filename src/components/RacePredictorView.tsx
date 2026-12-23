@@ -91,18 +91,24 @@ export function RacePredictorView({
   }, [lastSyncedAt]);
 
   const readinessLine = useMemo(() => {
+    const formatEnumLabel = (raw: string) =>
+      raw
+        .replace(/[_-]+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .replace(/^\w/, (c) => c.toUpperCase());
     const parts: string[] = [];
     if (health?.readiness?.score != null) {
       parts.push(
-        `Readiness ${health.readiness.score}${health.readiness.level ? ` (${health.readiness.level})` : ''}`
+        `Readiness ${health.readiness.score}${health.readiness.level ? ` (${formatEnumLabel(health.readiness.level)})` : ''}`
       );
     }
     if (health?.acwr_ratio != null) {
       parts.push(
-        `ACWR ${health.acwr_ratio.toFixed(2)}${health.acwr_status ? ` ${health.acwr_status}` : ''}`
+        `ACWR ${health.acwr_ratio.toFixed(2)}${health.acwr_status ? ` · ${formatEnumLabel(health.acwr_status)}` : ''}`
       );
     } else if (health?.acwr_status) {
-      parts.push(`ACWR ${health.acwr_status}`);
+      parts.push(`ACWR ${formatEnumLabel(health.acwr_status)}`);
     }
     return parts.join(' · ');
   }, [health]);
@@ -210,8 +216,11 @@ export function RacePredictorView({
           {milePred && (
             <button
               type="button"
+              aria-pressed={selectedDistance === '1600m'}
               onClick={() => onSelectDistance('1600m')}
-              className="rk-focus group text-left"
+              className={`rk-focus group rounded-lg px-2 py-1 text-left transition-colors ${
+                selectedDistance === '1600m' ? 'bg-white/[0.04]' : 'hover:bg-white/[0.02]'
+              }`}
             >
               <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
                 <span
@@ -237,8 +246,11 @@ export function RacePredictorView({
           {fiveKPred && (
             <button
               type="button"
+              aria-pressed={selectedDistance === '5K'}
               onClick={() => onSelectDistance('5K')}
-              className="rk-focus group text-left sm:border-l sm:border-white/[0.11] sm:pl-12"
+              className={`rk-focus group rounded-lg px-2 py-1 text-left transition-colors sm:border-l sm:border-white/[0.11] sm:pl-12 ${
+                selectedDistance === '5K' ? 'bg-white/[0.04]' : 'hover:bg-white/[0.02]'
+              }`}
             >
               <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
                 <span

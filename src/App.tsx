@@ -2025,7 +2025,7 @@ export default function App() {
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed top-16 right-4 z-50 flex max-w-sm flex-col gap-2"
+          className="pointer-events-none fixed right-4 bottom-20 left-4 z-50 flex flex-col gap-2 sm:left-auto sm:max-w-sm lg:right-6 lg:bottom-6"
         >
           {toasts.map((t) => (
             <div
@@ -2066,7 +2066,7 @@ export default function App() {
 
       <div className="flex min-h-screen">
         {/* Desktop Sidebar */}
-        <aside className="hidden w-60 shrink-0 flex-col border-r border-white/[0.11] bg-[#0B0F17] lg:flex">
+        <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-white/[0.11] bg-[#0B0F17] lg:flex">
           <div className="flex h-14 items-center gap-2 px-4">
             <span className="h-2 w-2 rounded-full bg-[#1A9FFF]" aria-hidden="true" />
             <span className="text-base font-semibold text-[#F8FAFC] whitespace-nowrap">
@@ -2215,7 +2215,7 @@ export default function App() {
         {/* Main Workspace Column */}
         <div className="flex min-w-0 flex-1 flex-col bg-[#111621]">
           {/* Single Slim Top Bar */}
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-white/[0.11] bg-[#111621] px-4 lg:px-8">
+          <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/[0.11] bg-[#111621] px-4 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
                 type="button"
@@ -2262,7 +2262,7 @@ export default function App() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setActiveTab('watch')}
+                  onClick={() => setGarminDirectModalOpen(true)}
                   className="rk-focus inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.11] bg-[#18202E] px-3 text-xs font-medium text-[#CBD5E1] transition-colors duration-150 ease-[var(--ease-rk)] active:scale-[0.98] hover:bg-[#222C3D] hover:text-[#F8FAFC] whitespace-nowrap"
                 >
                   <Watch className="h-4 w-4 text-[#94A3B8]" strokeWidth={1.5} aria-hidden="true" />

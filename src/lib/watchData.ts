@@ -215,6 +215,7 @@ export function gramsToLbs(weight: unknown): number {
 export function humanizeExerciseName(raw: string | null | undefined): string {
   const s = String(raw ?? '').trim();
   if (!s) return 'Strength Exercise';
+  if (/^\d+$/.test(s)) return `Exercise #${s}`;
   return s
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -263,7 +264,19 @@ export function parseGarmlinkExerciseSets(raw: unknown): StrengthSetEntry[] {
       exercises[0] && typeof exercises[0] === 'object'
         ? (exercises[0] as Record<string, unknown>)
         : null;
-    const rawName = ex0?.name ?? ex0?.category ?? s.category ?? s.exerciseName ?? s.name ?? '';
+    const nameCandidates = [
+      ex0?.displayName,
+      ex0?.name,
+      ex0?.categoryName,
+      s.exerciseName,
+      s.name,
+      ex0?.category,
+      s.category,
+    ];
+    const nonNumericName = nameCandidates.find(
+      (c) => typeof c === 'string' && c.trim() !== '' && !/^\d+$/.test(c.trim())
+    );
+    const rawName = nonNumericName ?? ex0?.name ?? ex0?.category ?? s.category ?? s.exerciseName ?? s.name ?? '';
     const repsRaw = toFiniteNumber(s.repetitionCount ?? s.reps ?? s.rep_count);
     const durRaw = toFiniteNumber(s.duration ?? s.duration_s ?? s.durationSeconds);
 

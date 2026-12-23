@@ -1302,19 +1302,19 @@ export function RunDetailDrawer({
                   e.preventDefault();
                   void sendInlineCoach(coachDraft);
                 }}
-                className="flex gap-2"
+                className="flex min-w-0 gap-2"
               >
                 <input
                   type="text"
                   value={coachDraft}
                   onChange={(e) => setCoachDraft(e.target.value)}
                   placeholder="Ask about this run's splits, effort, or recovery..."
-                  className="rk-focus flex-1 rounded-lg border border-white/[0.11] bg-[#111621] px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]"
+                  className="rk-focus min-w-0 flex-1 rounded-lg border border-white/[0.11] bg-[#111621] px-3 py-2 text-xs text-[#F8FAFC] placeholder:text-[#94A3B8]"
                 />
                 <button
                   type="submit"
                   disabled={coachSending || !coachDraft.trim()}
-                  className="rk-focus inline-flex items-center gap-1.5 rounded-lg bg-[#1A9FFF] px-3 py-2 text-xs font-semibold text-[#0B0F17] hover:opacity-90 disabled:opacity-40"
+                  className="rk-focus inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1A9FFF] px-3 py-2 text-xs font-semibold text-[#0B0F17] hover:opacity-90 disabled:opacity-40"
                 >
                   <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Send

@@ -742,7 +742,9 @@ export function StrengthDayView({
                 <tbody className="divide-y divide-white/[0.08]">
                   {strengthHistory.map((h) => (
                     <tr key={h.exercise}>
-                      <td className="py-2 pr-4 font-medium text-[#F8FAFC]">{h.exercise}</td>
+                      <td className="py-2 pr-4 font-medium text-[#F8FAFC]">
+                        {/^\d+$/.test(String(h.exercise).trim()) ? `Exercise #${String(h.exercise).trim()}` : h.exercise}
+                      </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-[#CBD5E1]">
                         {h.last_weight_lbs > 0 ? `${h.last_weight_lbs} lb` : 'BW'}
                       </td>

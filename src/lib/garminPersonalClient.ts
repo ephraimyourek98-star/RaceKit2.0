@@ -1132,15 +1132,18 @@ export async function syncGarminPersonalData(
   }
 
   if (dailyHrToday) {
+    const hrDay = String(
+      dailyHrToday.calendarDate ?? dailyHrToday.day ?? dailyHrToday.date ?? todayStr
+    ).slice(0, 10);
     const rhr = toNum(dailyHrToday.restingHeartRate);
     const rhr7 = toNum(dailyHrToday.lastSevenDaysAvgRestingHeartRate);
-    const existing = summaryByDay.get(todayStr);
+    const existing = summaryByDay.get(hrDay);
     if (existing) {
-      if (existing.resting_hr == null && rhr !== null) existing.resting_hr = rhr;
-      if (existing.resting_hr_avg_7d == null && rhr7 !== null) existing.resting_hr_avg_7d = rhr7;
-    } else if (rhr !== null) {
-      summaryByDay.set(todayStr, {
-        day: todayStr,
+      if (existing.resting_hr == null && rhr !== null && rhr > 0) existing.resting_hr = rhr;
+      if (existing.resting_hr_avg_7d == null && rhr7 !== null && rhr7 > 0) existing.resting_hr_avg_7d = rhr7;
+    } else if (rhr !== null && rhr > 0) {
+      summaryByDay.set(hrDay, {
+        day: hrDay,
         resting_hr: rhr,
         resting_hr_avg_7d: rhr7,
       });
@@ -1203,11 +1206,26 @@ export async function syncGarminPersonalData(
   const gear = gearRaw ? normalizeGarmlinkGear(gearRaw) : [];
   const vo2maxHistory = extractPersonalVo2MaxHistory(vo2Rows);
 
+  const normalizedBatteryRows = [...bbByDay.entries()]
+    .filter(([, bb]) =>
+      (bb.body_battery !== null && bb.body_battery > 0) ||
+      (bb.bb_highest !== null && bb.bb_highest > 0) ||
+      (bb.bb_charged !== null && bb.bb_charged > 0) ||
+      (bb.bb_drained !== null && bb.bb_drained > 0)
+    )
+    .map(([day, bb]) => ({
+      day,
+      ...bb,
+      charged: bb.bb_charged,
+      drained: bb.bb_drained,
+    }))
+    .sort((a, b) => b.day.localeCompare(a.day));
+
   const coreHealth = normalizeGarmlinkHealth(
     {
       hrvRaw: normalizedHrvRows,
       sleepRaw: normalizedSleepRows,
-      batteryRaw: bodyBatteryRaw,
+      batteryRaw: normalizedBatteryRows,
       summaryRaw: normalizedSummaryRows,
       trainingRaw: trainingStatusRaw,
     },

@@ -412,3 +412,34 @@ test('normalizeGarmlinkActivityDetail demotes 50m standing rest & 30m walk stub 
   assert.equal(detail.intervals!.work_distance_m, 600);
   assert.ok(detail.intervals!.work_pace_s_per_km! >= 168 && detail.intervals!.work_pace_s_per_km! <= 176);
 });
+
+test('normalizeGarmlinkHealth skips hollow UTC-next-day placeholder rows so Today shows latest measured day', () => {
+  const res = normalizeGarmlinkHealth(
+    {
+      summaryRaw: [
+        { day: '2026-12-23', steps: 0, stress_avg: -1, body_battery: null, resting_hr: null },
+        { day: '2026-12-22', steps: 9200, stress_avg: 28, body_battery: 64, resting_hr: 51 },
+      ],
+      sleepRaw: [
+        { day: '2026-12-23', sleepTimeSeconds: 0, sleepScore: null },
+        { day: '2026-12-22', sleepTimeSeconds: 27000, sleepScore: 81, deep_min: 72 },
+      ],
+      hrvRaw: [
+        { day: '2026-12-23', last_night_avg: null, baseline_low: 45, baseline_high: 73 },
+        { day: '2026-12-22', last_night_avg: 52, weekly_avg: 54, baseline_low: 45, baseline_high: 73, status: 'BALANCED' },
+      ],
+      batteryRaw: [
+        { day: '2026-12-23', charged: 0, drained: 0, body_battery: null },
+        { day: '2026-12-22', charged: 58, drained: 42, body_battery: 64 },
+      ],
+    },
+    [],
+    '2026-12-23'
+  );
+  assert.ok(res);
+  assert.equal(res.date, '2026-12-22');
+  assert.equal(res.body_battery, 64);
+  assert.equal(res.sleep_seconds, 27000);
+  assert.equal(res.hrv_last_night, 52);
+  assert.equal(res.resting_hr, 51);
+});

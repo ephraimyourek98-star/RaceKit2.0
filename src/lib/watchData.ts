@@ -1834,16 +1834,60 @@ export function normalizeGarmlinkHealth(
     : [];
   const trainingObj = trainingRows.length > 0 ? trainingRows[0] : trainingRawUnwrapped;
 
-  const candidateDates = [
+  const hasPos = (r: Record<string, unknown>, keys: string[]): boolean => {
+    const v = rowNum(r, keys);
+    return v !== null && v > 0;
+  };
+  const hasSummarySignal = (r: Record<string, unknown>): boolean =>
+    hasPos(r, [
+      'bodyBatteryMostRecentValue', 'body_battery', 'bodyBattery',
+      'bodyBatteryHighestValue', 'bb_highest', 'bodyBatteryAtWakeTime', 'bb_at_wake',
+      'bodyBatteryChargedValue', 'bb_charged',
+      'restingHeartRate', 'resting_hr', 'restingHr', 'minAvgHeartRate',
+      'totalSteps', 'steps', 'activeKilocalories', 'active_calories',
+    ]) ||
+    inRange(rowNum(r, ['averageStressLevel', 'stress_avg', 'avgStressLevel']), 1, 100) !== null;
+  const hasSleepSignal = (r: Record<string, unknown>): boolean =>
+    hasPos(r, [
+      'sleepTimeSeconds', 'sleep_seconds', 'totalSleepSeconds', 'durationInSeconds',
+      'total_min', 'total_sleep_min', 'sleep_hours', 'sleepHours',
+      'sleepScore', 'sleep_score', 'overallScore', 'score', 'overnight_hrv',
+    ]);
+  const hasHrvSignal = (r: Record<string, unknown>): boolean =>
+    hasPos(r, ['lastNightAvg', 'last_night_avg', 'hrv_last_night', 'lastNight', 'overnightAvg']);
+  const hasBatterySignal = (r: Record<string, unknown>): boolean =>
+    hasPos(r, [
+      'body_battery', 'bodyBattery', 'bodyBatteryMostRecentValue',
+      'bodyBatteryHighestValue', 'bb_highest', 'bodyBatteryAtWakeTime', 'bb_at_wake',
+      'charged', 'drained', 'bb_charged', 'bb_drained', 'chargedValue', 'drainedValue',
+    ]);
+
+  const firstMeasuredDate = (
+    rows: Record<string, unknown>[],
+    pred: (r: Record<string, unknown>) => boolean
+  ): string | null => {
+    const hit = rows.find((r) => rowDate(r) !== null && pred(r));
+    return hit ? rowDate(hit) : null;
+  };
+
+  const measuredDates = [
+    firstMeasuredDate(summaryRows, hasSummarySignal),
+    firstMeasuredDate(sleepRows, hasSleepSignal),
+    firstMeasuredDate(hrvRows, hasHrvSignal),
+    firstMeasuredDate(batteryRows, hasBatterySignal),
+  ].filter((d): d is string => Boolean(d));
+  measuredDates.sort((a, b) => b.localeCompare(a));
+
+  const fallbackDates = [
     summaryRows[0] ? rowDate(summaryRows[0]) : null,
     sleepRows[0] ? rowDate(sleepRows[0]) : null,
     hrvRows[0] ? rowDate(hrvRows[0]) : null,
     batteryRows[0] ? rowDate(batteryRows[0]) : null,
   ].filter((d): d is string => Boolean(d));
-  candidateDates.sort((a, b) => b.localeCompare(a));
+  fallbackDates.sort((a, b) => b.localeCompare(a));
 
   const snapshotDate =
-    candidateDates[0] ?? anchorDate ?? new Date().toISOString().slice(0, 10);
+    measuredDates[0] ?? fallbackDates[0] ?? anchorDate ?? new Date().toISOString().slice(0, 10);
 
   const pickForDate = (rows: Record<string, unknown>[]): Record<string, unknown> | null => {
     if (rows.length === 0) return null;

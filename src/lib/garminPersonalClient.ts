@@ -4,7 +4,12 @@ import {
   isRunningActivityType,
   normalizeGarminExtras,
   normalizeGarmlinkActivities,
+  downsampleRouteTrack,
   normalizeGarmlinkActivityDetail,
+  type ActivityHrZone,
+  type ActivitySplitRow,
+  type ActivityTimeseriesPoint,
+  type RouteTrackPoint,
   normalizeGarmlinkGear,
   normalizeGarmlinkHealth,
   normalizeGarmlinkPrs,
@@ -347,8 +352,29 @@ async function garminPersonalGetJson(
       if (isOptional && (res.status === 400 || res.status === 405 || res.status === 406 || res.status === 501)) {
         return null;
       }
+      if (res.status === 429) {
+        const body = await res.text().catch(() => '');
+        let retrySec = toNum(res.headers.get('retry-after'));
+        if (retrySec === null && body) {
+          try {
+            const parsed = JSON.parse(body) as Record<string, unknown>;
+            retrySec = toNum(parsed.retryInSeconds ?? parsed.retryAfter);
+          } catch {
+            // ignore non-JSON body
+          }
+        }
+        if (!isOptional && attempt < 1 && retrySec !== null && retrySec > 0 && retrySec <= 8) {
+          await delay(Math.max(400, retrySec * 1000));
+          continue;
+        }
+        if (isOptional) return null;
+        throw new GarminPersonalApiError(
+          `Garmin API ${endpointPath} failed (HTTP 429)${body ? `: ${body.slice(0, 140)}` : ''}`,
+          429
+        );
+      }
       if (
-        (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) &&
+        (res.status === 502 || res.status === 503 || res.status === 504) &&
         attempt < (isOptional ? 1 : 2)
       ) {
         const retryAfter = toNum(res.headers.get('retry-after'));
@@ -793,9 +819,15 @@ export async function syncGarminPersonalData(
   }
 
   // 2. Chunked historical health fetches + optional extended Garmin metrics
-  const sleepWindows = splitDateRange(startDate, todayStr, 28);
-  const summaryWindows = splitDateRange(startDate, todayStr, 28);
-  const hrvWindows = splitDateRange(startDate, todayStr, 90);
+  // Cap daily sleep/summary to 35d and HRV to 60d (Health tab renders 30d) while keeping full 365d activities & VO2max
+  // so a full sync stays well under Garmin Personal API's 100 req/min rate limit.
+  const wellnessDays = Math.min(daysBack, 35);
+  const hrvDays = Math.min(daysBack, 60);
+  const wellnessStart = shiftIsoDate(todayStr, -(wellnessDays - 1));
+  const hrvStart = shiftIsoDate(todayStr, -(hrvDays - 1));
+  const sleepWindows = splitDateRange(wellnessStart, todayStr, 28);
+  const summaryWindows = splitDateRange(wellnessStart, todayStr, 28);
+  const hrvWindows = splitDateRange(hrvStart, todayStr, 90);
   const vo2Windows = splitDateRange(startDate, todayStr, 90);
 
   const tasks: Array<() => Promise<{ kind: string; data: unknown }>> = [
@@ -1404,6 +1436,195 @@ export async function syncGarminPersonalData(
  * Fetch full activity detail directly from Garmin Personal API:
  * `/activity-service/activity/{id}` + official `.FIT` download decoded via `@garmin/fitsdk`.
  */
+function mapGarminSplitRole(raw: unknown): ActivitySplitRow['split_role'] {
+  const s = String(raw ?? '').toUpperCase().trim();
+  if (s === 'INTERVAL_ACTIVE' || s === 'ACTIVE' || s === 'INTERVAL' || s === 'RWD_RUN') return 'work';
+  if (s === 'INTERVAL_REST' || s === 'REST' || s === 'RWD_STAND') return 'rest';
+  if (s === 'INTERVAL_RECOVERY' || s === 'RECOVERY' || s === 'RWD_WALK') return 'recovery';
+  if (s === 'INTERVAL_WARMUP' || s === 'WARMUP') return 'warmup';
+  if (s === 'INTERVAL_COOLDOWN' || s === 'COOLDOWN') return 'cooldown';
+  return 'lap';
+}
+
+function parseGarminSplitsJson(raw: unknown): ActivitySplitRow[] {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  const arr = Array.isArray(raw)
+    ? raw
+    : Array.isArray(obj?.lapDTOs)
+      ? obj.lapDTOs
+      : Array.isArray(obj?.splits)
+        ? obj.splits
+        : [];
+  const mToFt = (m: number | null) => (m !== null ? Math.round(m * 3.28084) : null);
+
+  return arr
+    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')
+    .map((l, idx) => {
+      const distM = toNum(l.distance ?? l.totalDistance) ?? 0;
+      const durS = toNum(l.duration ?? l.movingDuration ?? l.elapsedDuration ?? l.totalTimerTime) ?? 0;
+      const distMi = distM / 1609.344;
+      const distKm = distM / 1000;
+      const rawSpd = toNum(l.averageSpeed ?? l.averageMovingSpeed);
+      const calcSpd = distM > 0 && durS > 0 ? distM / durS : null;
+      const avgSpd =
+        rawSpd !== null && rawSpd > 0.2 && (calcSpd === null || Math.abs(rawSpd - calcSpd) / Math.max(calcSpd, 0.05) <= 0.25)
+          ? rawSpd
+          : calcSpd;
+      const paceMi = avgSpd !== null && avgSpd > 0.15 ? 1609.344 / avgSpd : distMi > 0 && durS > 0 ? durS / distMi : null;
+      const paceKm = avgSpd !== null && avgSpd > 0.15 ? 1000 / avgSpd : distKm > 0 && durS > 0 ? durS / distKm : null;
+      const gapSpd = toNum(l.avgGradeAdjustedSpeed ?? l.averageGradeAdjustedSpeed);
+      const gapMi = gapSpd !== null && gapSpd > 0.15 ? 1609.344 / gapSpd : null;
+      const gapKm = gapSpd !== null && gapSpd > 0.15 ? 1000 / gapSpd : null;
+      const rawCad = toNum(l.averageRunCadence ?? l.averageRunningCadenceInStepsPerMinute ?? l.averageCadence);
+      const avgCad = rawCad !== null && rawCad > 0 ? Math.round(rawCad < 120 ? rawCad * 2 : rawCad) : null;
+      const startLat = toNum(l.startLatitude ?? l.startLat);
+      const startLng = toNum(l.startLongitude ?? l.startLng ?? l.startLon);
+
+      return {
+        index: toNum(l.lapIndex) ?? idx + 1,
+        label: String(toNum(l.lapIndex) ?? idx + 1),
+        distance_m: Math.round(distM),
+        distance_mi: Number(distMi.toFixed(2)),
+        duration_s: Number(durS.toFixed(1)),
+        pace_s_per_mi: paceMi !== null ? Number(paceMi.toFixed(1)) : null,
+        pace_s_per_km: paceKm !== null ? Number(paceKm.toFixed(1)) : null,
+        gap_s_per_mi: gapMi !== null ? Number(gapMi.toFixed(1)) : null,
+        gap_s_per_km: gapKm !== null ? Number(gapKm.toFixed(1)) : null,
+        split_role: mapGarminSplitRole(l.intensityType ?? l.type ?? l.intensity),
+        avg_hr: toNum(l.averageHR ?? l.avgHr),
+        max_hr: toNum(l.maxHR ?? l.maxHr),
+        elev_gain_ft: mToFt(toNum(l.elevationGain ?? l.totalAscent)),
+        elev_loss_ft: mToFt(toNum(l.elevationLoss ?? l.totalDescent)),
+        avg_cadence: avgCad,
+        avg_power_w: toNum(l.averagePower ?? l.avgPower),
+        start_lat: startLat !== null && Math.abs(startLat) <= 90 && Math.abs(startLat) > 1e-6 ? startLat : null,
+        start_lng: startLng !== null && Math.abs(startLng) <= 180 && Math.abs(startLng) > 1e-6 ? startLng : null,
+      };
+    });
+}
+
+function parseGarminDetailsJson(raw: unknown): {
+  routeTrack: RouteTrackPoint[];
+  timeseries: ActivityTimeseriesPoint[];
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { routeTrack: [], timeseries: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawTrack: RouteTrackPoint[] = [];
+
+  const geo =
+    obj.geoPolylineDTO && typeof obj.geoPolylineDTO === 'object'
+      ? (obj.geoPolylineDTO as Record<string, unknown>)
+      : null;
+  const poly = Array.isArray(geo?.polyline)
+    ? geo.polyline
+    : Array.isArray(obj.polyline)
+      ? obj.polyline
+      : [];
+  for (const pt of poly) {
+    if (!pt || typeof pt !== 'object') continue;
+    const p = pt as Record<string, unknown>;
+    const lat = toNum(p.lat ?? p.latitude);
+    const lon = toNum(p.lon ?? p.lng ?? p.longitude);
+    if (lat !== null && lon !== null && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (Math.abs(lat) > 1e-6 || Math.abs(lon) > 1e-6)) {
+      const last = rawTrack[rawTrack.length - 1];
+      if (!last || last.lat !== lat || last.lon !== lon) {
+        rawTrack.push({ lat, lon });
+      }
+    }
+  }
+
+  const descriptors = Array.isArray(obj.metricDescriptors) ? obj.metricDescriptors : [];
+  const keyToIdx = new Map<string, number>();
+  for (const d of descriptors) {
+    if (!d || typeof d !== 'object') continue;
+    const rec = d as Record<string, unknown>;
+    const key = String(rec.key ?? '').trim();
+    const idx = toNum(rec.metricsIndex);
+    if (key && idx !== null) keyToIdx.set(key, idx);
+  }
+
+  const pickMetric = (arr: unknown[], keys: string[]): number | null => {
+    for (const k of keys) {
+      const idx = keyToIdx.get(k);
+      if (idx !== undefined && idx >= 0 && idx < arr.length) {
+        const n = toNum(arr[idx]);
+        if (n !== null) return n;
+      }
+    }
+    return null;
+  };
+
+  const metricsRows = Array.isArray(obj.activityDetailMetrics) ? obj.activityDetailMetrics : [];
+  const targetPts = 250;
+  const step = metricsRows.length > targetPts ? metricsRows.length / targetPts : 1;
+  const totalOut = Math.min(metricsRows.length, targetPts);
+  const timeseries: ActivityTimeseriesPoint[] = [];
+  const trackFromMetrics: RouteTrackPoint[] = [];
+
+  for (let i = 0; i < totalOut; i++) {
+    const row = metricsRows[Math.min(metricsRows.length - 1, Math.round(i * step))];
+    if (!row || typeof row !== 'object') continue;
+    const arr = Array.isArray((row as Record<string, unknown>).metrics)
+      ? ((row as Record<string, unknown>).metrics as unknown[])
+      : [];
+    const lat = pickMetric(arr, ['directLatitude', 'latitude']);
+    const lng = pickMetric(arr, ['directLongitude', 'longitude']);
+    const validLat = lat !== null && Math.abs(lat) <= 90 && Math.abs(lat) > 1e-6 ? lat : null;
+    const validLng = lng !== null && Math.abs(lng) <= 180 && Math.abs(lng) > 1e-6 ? lng : null;
+    if (validLat !== null && validLng !== null) {
+      trackFromMetrics.push({ lat: validLat, lon: validLng });
+    }
+    const altM = pickMetric(arr, ['directElevation', 'directCorrectedElevation', 'directAltitude', 'altitude']);
+    const hrRaw = pickMetric(arr, ['directHeartRate', 'heartRate']);
+    const spdRaw = pickMetric(arr, ['directSpeed', 'speed']);
+    const speedMps = spdRaw !== null && spdRaw > 0 && spdRaw < 15 ? spdRaw : null;
+    const paceS = speedMps !== null && speedMps >= 1.2 ? 1609.344 / speedMps : null;
+    const cadRaw = pickMetric(arr, ['directRunCadence', 'directDoubleCadence', 'directCadence', 'cadence']);
+    const cadSpm = cadRaw !== null && cadRaw >= 45 && cadRaw <= 260 ? Math.round(cadRaw < 120 ? cadRaw * 2 : cadRaw) : null;
+    const pwrRaw = pickMetric(arr, ['directPower', 'power']);
+    const powerW = pwrRaw !== null && pwrRaw > 0 && pwrRaw <= 1500 ? Math.round(pwrRaw) : null;
+
+    timeseries.push({
+      idx: i,
+      frac: totalOut > 1 ? i / (totalOut - 1) : 0,
+      lat: validLat,
+      lng: validLng,
+      altitude_ft: altM !== null && altM > -500 && altM < 9000 ? Number((altM * 3.28084).toFixed(1)) : null,
+      hr: hrRaw !== null && hrRaw >= 35 && hrRaw <= 240 ? Math.round(hrRaw) : null,
+      speed_mps: speedMps !== null ? Number(speedMps.toFixed(3)) : null,
+      pace_s_per_mi: paceS !== null ? Number(paceS.toFixed(1)) : null,
+      cadence: cadSpm,
+      power_w: powerW,
+    });
+  }
+
+  const chosenTrack = rawTrack.length >= 2 ? rawTrack : trackFromMetrics;
+  const routeTrack = chosenTrack.length >= 2 ? downsampleRouteTrack(chosenTrack, 450) : [];
+  return { routeTrack, timeseries };
+}
+
+function parseGarminHrZonesJson(raw: unknown): ActivityHrZone[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  const out: ActivityHrZone[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const z = item as Record<string, unknown>;
+    const zoneNum = toNum(z.zoneNumber ?? z.zone_number);
+    const secs = toNum(z.secsInZone ?? z.secs_in_zone);
+    const low = toNum(z.zoneLowBoundary ?? z.low_bpm) ?? 0;
+    if (zoneNum !== null && secs !== null && secs >= 0) {
+      out.push({
+        zone_number: Math.round(zoneNum),
+        low_bpm: Math.round(low),
+        secs_in_zone: Math.round(secs),
+      });
+    }
+  }
+  return out.sort((a, b) => a.zone_number - b.zone_number);
+}
+
 export async function fetchGarminPersonalActivityDetail(
   apiKey: string,
   activityId: string,
@@ -1411,46 +1632,112 @@ export async function fetchGarminPersonalActivityDetail(
   options: Pick<GarminPersonalOptions, 'baseUrl' | 'tokenUrl' | 'fetchImpl' | 'timeoutMs'> = {}
 ): Promise<NormalizedActivityDetail> {
   const cleanId = activityId.replace(/^garmin-/, '').trim();
-  const [actJson, fitBytes] = await Promise.all([
-    garminPersonalGetJson(apiKey, `/activity-service/activity/${encodeURIComponent(cleanId)}`, options).catch(
-      (err) => {
-        if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
-        return null;
-      }
-    ),
-    garminPersonalGetBytes(apiKey, `/download-service/files/activity/${encodeURIComponent(cleanId)}`, options).catch(
-      (err) => {
-        if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
-        return null;
-      }
-    ),
+  const encId = encodeURIComponent(cleanId);
+  let rateLimited = false;
+
+  const optJson = (ep: string) =>
+    garminPersonalGetJson(apiKey, ep, { ...options, optional: true }).catch((err) => {
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
+      if (err instanceof GarminPersonalApiError && err.status === 429) rateLimited = true;
+      return null;
+    });
+
+  const [actJson, fitBytes, typedSplitsRaw] = await Promise.all([
+    garminPersonalGetJson(apiKey, `/activity-service/activity/${encId}`, options).catch((err) => {
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
+      if (err instanceof GarminPersonalApiError && err.status === 429) rateLimited = true;
+      return null;
+    }),
+    garminPersonalGetBytes(apiKey, `/download-service/files/activity/${encId}`, options).catch((err) => {
+      if (err instanceof GarminPersonalAuthError && err.keyRevoked) throw err;
+      return null;
+    }),
+    optJson(`/activity-service/activity/${encId}/typedsplits`),
   ]);
 
-  if (!actJson && !fitBytes) {
+  const decoded = fitBytes ? decodeFitActivity(fitBytes, hrZoneFloors) : null;
+  const needSplits = !decoded || decoded.splits.length === 0;
+  const needDetails = !decoded || (decoded.routeTrack.length < 2 && decoded.timeseries.length === 0);
+  const needHrZones = !decoded || decoded.hr_zones.length === 0;
+
+  const [splitsRaw, detailsRaw, hrZonesRaw] = await Promise.all([
+    needSplits ? optJson(`/activity-service/activity/${encId}/splits`) : Promise.resolve(null),
+    needDetails
+      ? optJson(`/activity-service/activity/${encId}/details?maxChartSize=250&maxPolySize=450`)
+      : Promise.resolve(null),
+    needHrZones ? optJson(`/activity-service/activity/${encId}/hrTimeInZones`) : Promise.resolve(null),
+  ]);
+
+  if (!actJson && !fitBytes && !splitsRaw && !typedSplitsRaw && !detailsRaw) {
+    if (rateLimited) {
+      throw new GarminPersonalApiError(
+        'Garmin Connect rate limit reached — wait ~40 seconds and tap Retry.',
+        429
+      );
+    }
     throw new GarminPersonalApiError('No activity detail or FIT file returned from Garmin Connect.', 404);
   }
 
-  const baseDetail = normalizeGarmlinkActivityDetail(actJson ?? {}, null, cleanId);
-  const decoded = fitBytes ? decodeFitActivity(fitBytes, hrZoneFloors) : null;
+  const typedSplitsArr =
+    typedSplitsRaw && typeof typedSplitsRaw === 'object' && !Array.isArray(typedSplitsRaw)
+      ? ((typedSplitsRaw as Record<string, unknown>).splits ?? typedSplitsRaw)
+      : typedSplitsRaw;
 
+  const enrichedActRaw: Record<string, unknown> = {
+    ...(actJson && typeof actJson === 'object' && !Array.isArray(actJson)
+      ? (actJson as Record<string, unknown>)
+      : {}),
+    ...(typedSplitsArr ? { typed_splits: typedSplitsArr } : {}),
+  };
+
+  const baseDetail = normalizeGarmlinkActivityDetail(enrichedActRaw, null, cleanId);
+  const jsonSplits = splitsRaw
+    ? parseGarminSplitsJson(splitsRaw)
+    : typedSplitsArr
+      ? parseGarminSplitsJson(typedSplitsArr)
+      : [];
+  const jsonDetails = detailsRaw ? parseGarminDetailsJson(detailsRaw) : { routeTrack: [], timeseries: [] };
+  const jsonHrZones = hrZonesRaw ? parseGarminHrZonesJson(hrZonesRaw) : [];
+
+  const mergedSummary = { ...baseDetail.summary };
   if (decoded) {
-    const mergedSummary = { ...baseDetail.summary };
     for (const [k, v] of Object.entries(decoded.summary_patch)) {
       if (v !== null && v !== undefined && mergedSummary[k as keyof typeof mergedSummary] == null) {
         (mergedSummary as Record<string, unknown>)[k] = v;
       }
     }
-    const combined: NormalizedActivityDetail = {
-      ...baseDetail,
-      summary: mergedSummary,
-      splits: decoded.splits.length > 0 ? decoded.splits : baseDetail.splits,
-      timeseries: decoded.timeseries.length > 0 ? decoded.timeseries : baseDetail.timeseries,
-      routeTrack: decoded.routeTrack.length >= 2 ? decoded.routeTrack : baseDetail.routeTrack,
-      hr_zones: decoded.hr_zones.length > 0 ? decoded.hr_zones : baseDetail.hr_zones,
-      power_zones: decoded.power_zones.length > 0 ? decoded.power_zones : baseDetail.power_zones,
-    };
-    return refineActivityDetailIntervals(actJson, combined);
   }
 
-  return refineActivityDetailIntervals(actJson, baseDetail);
+  const combined: NormalizedActivityDetail = {
+    ...baseDetail,
+    summary: mergedSummary,
+    splits:
+      decoded && decoded.splits.length > 0
+        ? decoded.splits
+        : jsonSplits.length > 0
+          ? jsonSplits
+          : baseDetail.splits,
+    timeseries:
+      decoded && decoded.timeseries.length > 0
+        ? decoded.timeseries
+        : jsonDetails.timeseries.length > 0
+          ? jsonDetails.timeseries
+          : baseDetail.timeseries,
+    routeTrack:
+      decoded && decoded.routeTrack.length >= 2
+        ? decoded.routeTrack
+        : jsonDetails.routeTrack.length >= 2
+          ? jsonDetails.routeTrack
+          : baseDetail.routeTrack,
+    hr_zones:
+      decoded && decoded.hr_zones.length > 0
+        ? decoded.hr_zones
+        : jsonHrZones.length > 0
+          ? jsonHrZones
+          : baseDetail.hr_zones,
+    power_zones:
+      decoded && decoded.power_zones.length > 0 ? decoded.power_zones : baseDetail.power_zones,
+  };
+
+  return refineActivityDetailIntervals(enrichedActRaw, combined);
 }

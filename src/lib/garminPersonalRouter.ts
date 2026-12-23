@@ -1254,11 +1254,15 @@ export function createGarminPersonalRouter(deps: GarminPersonalRouterDeps = {}):
     try {
       const floors = hrZonesCache.get(keyHash) ?? null;
       const detail = await fetchGarminPersonalActivityDetail(key, rawId, floors, clientOpts());
-      if (detailCache.size >= 100) {
-        const oldest = detailCache.keys().next().value;
-        if (oldest) detailCache.delete(oldest);
+      const hasRichDetail =
+        detail.splits.length > 0 || (detail.routeTrack?.length ?? 0) >= 2 || detail.timeseries.length > 0;
+      if (hasRichDetail) {
+        if (detailCache.size >= 100) {
+          const oldest = detailCache.keys().next().value;
+          if (oldest) detailCache.delete(oldest);
+        }
+        detailCache.set(cacheKey, { detail, cachedAt: Date.now() });
       }
-      detailCache.set(cacheKey, { detail, cachedAt: Date.now() });
       res.json({ ...detail, cached: false });
     } catch (err) {
       if (err instanceof GarminPersonalAuthError && err.keyRevoked) {

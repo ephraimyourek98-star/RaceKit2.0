@@ -7,6 +7,7 @@ import {
   clearBearerTokenCache,
   derivePrsFromRawActivities,
   exchangePersonalApiKey,
+  fetchGarminPersonalActivityDetail,
   extractBodyBatteryByDay,
   extractPersonalVo2MaxHistory,
   parseJwtExpiryMs,
@@ -404,4 +405,93 @@ test('garminPersonalRouter: sealed cookie persists across restart, secret rotati
   } finally {
     await new Promise<void>((r) => s3.server.close(() => r()));
   }
+});
+
+test('fetchGarminPersonalActivityDetail falls back to Garmin JSON splits/typedsplits/details/hrTimeInZones when FIT is unavailable', async () => {
+  clearBearerTokenCache();
+  const jwt = makeFakeJwt(Math.floor(Date.now() / 1000) + 86400);
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const u = typeof input === 'string' ? input : input.toString();
+    if (u.endsWith('/token')) {
+      return new Response(jwt, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    }
+    if (u.includes('/download-service/files/activity/')) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (u.endsWith('/activity-service/activity/77777')) {
+      return new Response(
+        JSON.stringify({ activityId: 77777, activityName: 'Smyrna Track Intervals', summaryDTO: { distance: 2000, duration: 480 } }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/activity-service/activity/77777/splits')) {
+      return new Response(
+        JSON.stringify({
+          lapDTOs: [
+            { lapIndex: 1, distance: 400, duration: 75, averageSpeed: 5.33, averageHR: 175, maxHR: 185, intensityType: 'ACTIVE' },
+            { lapIndex: 2, distance: 100, duration: 60, averageSpeed: 1.66, averageHR: 140, maxHR: 160, intensityType: 'REST' },
+            { lapIndex: 3, distance: 400, duration: 74, averageSpeed: 5.4, averageHR: 180, maxHR: 190, intensityType: 'ACTIVE' },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/activity-service/activity/77777/typedsplits')) {
+      return new Response(
+        JSON.stringify({
+          splits: [
+            { type: 'INTERVAL_ACTIVE', distance: 400, duration: 75 },
+            { type: 'INTERVAL_REST', distance: 100, duration: 60 },
+            { type: 'INTERVAL_ACTIVE', distance: 400, duration: 74 },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/activity-service/activity/77777/details')) {
+      return new Response(
+        JSON.stringify({
+          geoPolylineDTO: {
+            polyline: [
+              { lat: 39.2991, lon: -75.6041 },
+              { lat: 39.2998, lon: -75.6035 },
+              { lat: 39.3005, lon: -75.6041 },
+            ],
+          },
+          metricDescriptors: [
+            { metricsIndex: 0, key: 'directHeartRate' },
+            { metricsIndex: 1, key: 'directSpeed' },
+            { metricsIndex: 2, key: 'directElevation' },
+          ],
+          activityDetailMetrics: [
+            { metrics: [165, 5.2, 12] },
+            { metrics: [182, 5.4, 13] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/activity-service/activity/77777/hrTimeInZones')) {
+      return new Response(
+        JSON.stringify([
+          { zoneNumber: 4, zoneLowBoundary: 173, secsInZone: 140 },
+          { zoneNumber: 5, zoneLowBoundary: 186, secsInZone: 60 },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response(null, { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const detail = await fetchGarminPersonalActivityDetail('test-key', 'garmin-77777', null, {
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(detail.splits.length, 3);
+  assert.equal(detail.routeTrack?.length, 3);
+  assert.equal(detail.timeseries.length, 2);
+  assert.equal(detail.hr_zones.length, 2);
+  assert.ok(detail.intervals, 'expected work interval summary from typedsplits');
+  assert.equal(detail.intervals.work_count, 2);
 });

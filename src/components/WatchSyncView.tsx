@@ -1183,7 +1183,7 @@ export function WatchSyncView({
           <div className="flex min-w-0 items-start gap-3">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" strokeWidth={1.5} />
             <div className="min-w-0">
-              <div className="text-xs font-medium text-ink">Garmlink sync issue</div>
+              <div className="text-xs font-medium text-ink">{garmlink.sync_source === 'garmin_direct' ? 'Garmin Direct sync issue' : 'Garmin sync issue'}</div>
               <p className="mt-1 break-words text-xs leading-relaxed text-ink-secondary">
                 {garmlink.error}
               </p>
@@ -1217,7 +1217,7 @@ export function WatchSyncView({
 
       {/* Non-blocking Partial Sync Warnings Banner */}
       {!garmlink.error &&
-        garmlink.sync_source === 'garmlink_live' &&
+        (garmlink.sync_source === 'garmlink_live' || garmlink.sync_source === 'garmin_direct') &&
         (garmlink.warnings?.length ?? 0) > 0 && (
           <section
             data-testid="garmlink-warnings-banner"
@@ -1227,7 +1227,7 @@ export function WatchSyncView({
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 text-amber" strokeWidth={1.5} />
                 <span>
-                  {garmlink.warnings!.length} Garmlink notice{garmlink.warnings!.length === 1 ? '' : 's'} during the last sync
+                  {garmlink.warnings!.length} {garmlink.sync_source === 'garmin_direct' ? 'Garmin Direct' : 'Garmlink'} notice{garmlink.warnings!.length === 1 ? '' : 's'} during the last sync
                 </span>
               </div>
               <button
@@ -1328,9 +1328,9 @@ export function WatchSyncView({
                   <div className="mt-1 text-xs tabular-nums text-ink-muted">
                     {activeRecord?.sleep_seconds
                       ? activeRecord.sleep_score != null
-                        ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? 0}m`
+                        ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? Math.floor((activeRecord.deep_sleep_s ?? 0) / 60)}m`
                         : 'Recorded overnight'
-                      : garmlink.sync_source === 'garmlink_live'
+                      : garmlink.sync_source === 'garmlink_live' || garmlink.sync_source === 'garmin_direct'
                         ? 'No sleep recorded'
                         : 'Not synced'}
                   </div>
@@ -1420,9 +1420,9 @@ export function WatchSyncView({
                 <div className="mt-2 text-xs tabular-nums text-ink-muted">
                   {activeRecord?.sleep_seconds
                     ? activeRecord.sleep_score != null
-                      ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? 0}m`
+                      ? `Score ${activeRecord.sleep_score} · Deep ${activeRecord.deep_min ?? Math.floor((activeRecord.deep_sleep_s ?? 0) / 60)}m`
                       : 'Recorded overnight'
-                    : garmlink.sync_source === 'garmlink_live'
+                    : garmlink.sync_source === 'garmlink_live' || garmlink.sync_source === 'garmin_direct'
                       ? 'No sleep recorded'
                       : 'Not synced'}
                 </div>

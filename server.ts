@@ -2208,27 +2208,18 @@ app.post('/api/ai/coach', async (req: Request, res: Response) => {
     let sleepHoursStr = 'Not recorded';
     let verifiedHealth: any = null;
 
-    if (isOwn) {
-      const localSync = getLocalGarminBridgeData('sync') || {};
-      const verifiedActivities: any[] = localSync.activities || DEFAULT_GARMLINK_ACTIVITIES;
-      const verifiedPrs: any[] = localSync.prs || VERIFIED_PR_EFFORTS;
-      verifiedHealth = localSync.health || DEFAULT_GARMLINK_HEALTH;
+    const fmtCoachDur = (sec: number): string => {
+      const s = Math.round(Math.max(0, sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      return h > 0
+        ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+        : `${m}:${String(r).padStart(2, '0')}`;
+    };
 
-      const sleepTotalMin = verifiedHealth.sleep_seconds
-        ? Math.round(verifiedHealth.sleep_seconds / 60)
-        : (verifiedHealth.sleep_hours ? Math.round(verifiedHealth.sleep_hours * 60) : 306);
-      sleepHoursStr = `${Math.floor(sleepTotalMin / 60)}h ${(sleepTotalMin % 60).toString().padStart(2, '0')}m (${sleepTotalMin} min)`;
-
-      const fmtCoachDur = (sec: number): string => {
-        const s = Math.round(Math.max(0, sec));
-        const h = Math.floor(s / 3600);
-        const m = Math.floor((s % 3600) / 60);
-        const r = s % 60;
-        return h > 0
-          ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
-          : `${m}:${String(r).padStart(2, '0')}`;
-      };
-      completedRunsSummary = verifiedActivities
+    const formatCoachActivities = (acts: any[]): string =>
+      acts
         .slice(0, 15)
         .map((a: any) => {
           const distM = Number(a.distance_m ?? 0);
@@ -2258,13 +2249,68 @@ app.post('/api/ai/coach', async (req: Request, res: Response) => {
         })
         .join('\n');
 
-      prSummary = verifiedPrs.map((p: any) =>
-        `- ${p.label}: ${Math.floor(p.time_s / 60)}:${(p.time_s % 60).toFixed(1).padStart(4, '0')} (${p.date})`
-      ).join('\n');
-    } else if (context?.health) {
-      verifiedHealth = context.health;
-      if (verifiedHealth.sleep_hours) {
-        sleepHoursStr = `${verifiedHealth.sleep_hours}h (Sleep Score: ${verifiedHealth.sleep_score ?? '—'}/100)`;
+    const formatCoachPrs = (prs: any[]): string =>
+      prs
+        .filter((p: any) => p && (p.label || p.name) && (typeof p.time_s === 'number' || p.time_fmt))
+        .map((p: any) => {
+          const label = p.label || p.name;
+          const timeStr =
+            typeof p.time_s === 'number'
+              ? `${Math.floor(p.time_s / 60)}:${(p.time_s % 60).toFixed(1).padStart(4, '0')}`
+              : String(p.time_fmt);
+          return `- ${label}: ${timeStr}${p.date ? ` (${p.date})` : ''}`;
+        })
+        .join('\n');
+
+    const formatCoachSleep = (h: any, fallbackMin?: number): string => {
+      const sleepTotalMin = h?.sleep_seconds
+        ? Math.round(Number(h.sleep_seconds) / 60)
+        : h?.sleep_hours
+          ? Math.round(Number(h.sleep_hours) * 60)
+          : fallbackMin ?? null;
+      if (sleepTotalMin == null || !Number.isFinite(sleepTotalMin) || sleepTotalMin <= 0) {
+        return 'Not recorded';
+      }
+      const base = `${Math.floor(sleepTotalMin / 60)}h ${(sleepTotalMin % 60).toString().padStart(2, '0')}m (${sleepTotalMin} min)`;
+      return h?.sleep_score != null ? `${base} (Sleep Score: ${h.sleep_score}/100)` : base;
+    };
+
+    const ctxActivities = Array.isArray(context?.recent_activities)
+      ? (context.recent_activities as any[])
+      : [];
+    const ctxHealth =
+      context?.health && typeof context.health === 'object' ? (context.health as any) : null;
+    const ctxPrs = Array.isArray(context?.prs)
+      ? (context.prs as any[])
+      : Array.isArray(context?.efforts)
+        ? (context.efforts as any[])
+        : [];
+
+    if (isOwn) {
+      const localSync = getLocalGarminBridgeData('sync') || {};
+      const verifiedActivities: any[] =
+        ctxActivities.length > 0
+          ? ctxActivities
+          : (localSync.activities || DEFAULT_GARMLINK_ACTIVITIES);
+      const verifiedPrs: any[] =
+        ctxPrs.length > 0 ? ctxPrs : (localSync.prs || VERIFIED_PR_EFFORTS);
+      verifiedHealth = ctxHealth || localSync.health || DEFAULT_GARMLINK_HEALTH;
+
+      sleepHoursStr = formatCoachSleep(verifiedHealth, 306);
+      completedRunsSummary = formatCoachActivities(verifiedActivities);
+      const formattedPrs = formatCoachPrs(verifiedPrs);
+      if (formattedPrs) prSummary = formattedPrs;
+    } else {
+      if (ctxActivities.length > 0) {
+        completedRunsSummary = formatCoachActivities(ctxActivities);
+      }
+      if (ctxPrs.length > 0) {
+        const formattedPrs = formatCoachPrs(ctxPrs);
+        if (formattedPrs) prSummary = formattedPrs;
+      }
+      if (ctxHealth) {
+        verifiedHealth = ctxHealth;
+        sleepHoursStr = formatCoachSleep(verifiedHealth);
       }
     }
 

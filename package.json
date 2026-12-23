@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch server.ts",
     "start": "tsx server.ts",
-    "test": "node --import tsx --test src/lib/garmlinkSync.test.ts src/lib/garminPersonal.test.ts src/lib/watchData.test.ts src/lib/intervalDetection.test.ts src/lib/runAnalysis.test.ts src/lib/predictionEngine.test.ts src/lib/physiologyEngine.test.ts src/lib/strength.test.ts src/lib/customizationVerification.test.ts",
+    "test": "node --import tsx --test src/lib/garmlinkSync.test.ts src/lib/garminPersonal.test.ts src/lib/watchData.test.ts src/lib/intervalDetection.test.ts src/lib/runAnalysis.test.ts src/lib/predictionEngine.test.ts src/lib/physiologyEngine.test.ts src/lib/strength.test.ts src/lib/customizationVerification.test.ts src/lib/coachPatternEngine.test.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

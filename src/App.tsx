@@ -6,6 +6,7 @@ import {
   Gauge,
   Menu,
   RefreshCw,
+  ClipboardList,
   Watch,
   X,
 } from 'lucide-react';
@@ -13,6 +14,7 @@ import { AiCoachView } from './components/AiCoachView';
 import { AuthModal } from './components/AuthModal';
 import { GarminDirectModal } from './components/GarminDirectModal';
 import { RacePredictorView } from './components/RacePredictorView';
+import { SoloPracticeView } from './components/SoloPracticeView';
 import { StrengthDayView } from './components/StrengthDayView';
 import { WatchSyncView } from './components/WatchSyncView';
 import { PredictionEngine } from './lib/predictionEngine';
@@ -69,7 +71,7 @@ import type {
 } from './lib/types';
 import type { GarmlinkGearItem, GarmlinkHistoryDay } from './lib/watchData';
 
-type ActiveTab = 'watch' | 'strength' | 'predictor' | 'coach';
+type ActiveTab = 'watch' | 'practice' | 'strength' | 'predictor' | 'coach';
 
 interface ToastItem {
   id: string;
@@ -2008,6 +2010,7 @@ export default function App() {
 
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Watch }> = [
     { id: 'watch', label: 'Today', icon: Watch },
+    { id: 'practice', label: 'Practice', icon: ClipboardList },
     { id: 'strength', label: 'Strength', icon: Dumbbell },
     { id: 'predictor', label: 'Predict', icon: Gauge },
     // Coach tab paused until summer — run-level coach lives inside each run drawer
@@ -2317,6 +2320,18 @@ export default function App() {
                   setCoachDraft(prompt);
                   setActiveTab('coach');
                 }}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === 'practice' && (
+              <SoloPracticeView
+                activities={displayActivities}
+                health={health}
+                healthHistory={healthHistory}
+                fitness={fitness}
+                zones={zones}
+                userKey={currentUser?.id ?? (isOwnerUnlocked ? 'owner' : 'guest')}
                 onNotify={notify}
               />
             )}

@@ -14,6 +14,12 @@ import {
   unwrapMcpToolResult,
 } from './src/lib/watchData';
 import {
+  buildDeterministicSoloWorkout,
+  buildSoloWorkoutPrompt,
+  type SoloWorkoutPlan,
+  type SoloWorkoutRequest,
+} from './src/lib/coachPatternEngine';
+import {
   DEFAULT_GARMLINK_MCP_URL,
   GarmlinkAuthError,
   callGarmlinkMcpTool,
@@ -2689,6 +2695,128 @@ export {
   type TodayPracticeSummary,
   type WeeklySplitCounts,
 };
+
+app.post('/api/coach/solo-workout', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<SoloWorkoutRequest>;
+    if (!body.profile || !body.decision || !body.todayDate) {
+      res.status(400).json({ error: 'Missing required coach profile, readiness decision, or todayDate.' });
+      return;
+    }
+
+    const cleanReq: SoloWorkoutRequest = {
+      todayDate: String(body.todayDate).slice(0, 10),
+      seasonOverride: body.seasonOverride ?? 'auto',
+      focusOverride: body.focusOverride ?? 'auto',
+      facility: body.facility ?? body.profile.season?.defaultSurface ?? 'track',
+      legsFeel: body.legsFeel ?? 'normal',
+      daysToMeet: typeof body.daysToMeet === 'number' ? body.daysToMeet : null,
+      coachNotes: typeof body.coachNotes === 'string' ? body.coachNotes.slice(0, 800) : '',
+      extraRequest: typeof body.extraRequest === 'string' ? body.extraRequest.slice(0, 400) : '',
+      profile: body.profile,
+      decision: body.decision,
+      zones: body.zones ?? null,
+      fitness: body.fitness ?? null,
+      health: body.health ?? null,
+    };
+
+    const fallbackWorkout = buildDeterministicSoloWorkout(cleanReq);
+    const { systemPrompt, userPrompt } = buildSoloWorkoutPrompt(cleanReq);
+
+    try {
+      const llmResult = await callMultiProviderLlm(
+        [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        { jsonMode: true, timeoutMs: 18_000, temperature: 0.45, maxTokens: 2200 }
+      );
+
+      const parsed = JSON.parse(extractJsonFromText(llmResult.text)) as Partial<SoloWorkoutPlan>;
+      const rawMainSet: unknown[] = Array.isArray(parsed.main_set) ? parsed.main_set : [];
+      const mainSet = rawMainSet
+        .filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === 'object')
+        .slice(0, 6)
+        .map((b) => ({
+          label: String(b.label ?? 'Main Set').trim() || 'Main Set',
+          prescription: String(b.prescription ?? '').trim(),
+          target_pace: String(b.target_pace ?? '').trim() || 'Controlled effort',
+          recovery: String(b.recovery ?? 'Continuous').trim() || 'Continuous',
+          ...(typeof b.notes === 'string' && b.notes.trim() ? { notes: b.notes.trim() } : {}),
+        }))
+        .filter((b) => b.prescription.length > 0);
+
+      if (mainSet.length === 0) {
+        res.json({ workout: { ...fallbackWorkout, generated_at: new Date().toISOString() } });
+        return;
+      }
+
+      const validEfforts = new Set(['Recovery', 'Easy', 'Moderate', 'Hard', 'Speed']);
+      const effortLevel = validEfforts.has(String(parsed.effort_level ?? ''))
+        ? (parsed.effort_level as SoloWorkoutPlan['effort_level'])
+        : fallbackWorkout.effort_level;
+
+      const totalMiNum = Number(parsed.total_miles_est);
+      const estMinNum = Number(parsed.estimated_minutes);
+      const whyList = Array.isArray(parsed.why_coach_would_give_this)
+        ? parsed.why_coach_would_give_this.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 5)
+        : [];
+
+      const workout: SoloWorkoutPlan = {
+        title: String(parsed.title ?? fallbackWorkout.title).trim() || fallbackWorkout.title,
+        workout_type: parsed.workout_type ?? fallbackWorkout.workout_type,
+        season_phase:
+          String(parsed.season_phase ?? cleanReq.profile.season.phase).trim() ||
+          cleanReq.profile.season.phase,
+        coach_match_label:
+          String(parsed.coach_match_label ?? fallbackWorkout.coach_match_label).trim() ||
+          fallbackWorkout.coach_match_label,
+        effort_level: effortLevel,
+        total_miles_est:
+          Number.isFinite(totalMiNum) && totalMiNum > 0 && totalMiNum <= 20
+            ? Number(totalMiNum.toFixed(1))
+            : fallbackWorkout.total_miles_est,
+        estimated_minutes:
+          Number.isFinite(estMinNum) && estMinNum >= 10 && estMinNum <= 180
+            ? Math.round(estMinNum)
+            : fallbackWorkout.estimated_minutes,
+        hr_guardrail:
+          String(parsed.hr_guardrail ?? fallbackWorkout.hr_guardrail).trim() ||
+          fallbackWorkout.hr_guardrail,
+        warmup: String(parsed.warmup ?? fallbackWorkout.warmup).trim() || fallbackWorkout.warmup,
+        main_set: mainSet,
+        cooldown: String(parsed.cooldown ?? fallbackWorkout.cooldown).trim() || fallbackWorkout.cooldown,
+        why_coach_would_give_this: whyList.length > 0 ? whyList : fallbackWorkout.why_coach_would_give_this,
+        adjustments: {
+          if_heavy:
+            String(parsed.adjustments?.if_heavy ?? fallbackWorkout.adjustments.if_heavy).trim() ||
+            fallbackWorkout.adjustments.if_heavy,
+          if_feeling_great:
+            String(parsed.adjustments?.if_feeling_great ?? fallbackWorkout.adjustments.if_feeling_great).trim() ||
+            fallbackWorkout.adjustments.if_feeling_great,
+        },
+        post_run_notes:
+          String(parsed.post_run_notes ?? fallbackWorkout.post_run_notes).trim() ||
+          fallbackWorkout.post_run_notes,
+        source: 'ai_coach_twin',
+        model_used: `${llmResult.provider}/${llmResult.model}`,
+        generated_at: new Date().toISOString(),
+      };
+
+      res.json({ workout });
+    } catch (llmErr) {
+      console.warn('[Coach Twin] LLM unavailable, serving pattern_engine_fallback:', llmErr instanceof Error ? llmErr.message : llmErr);
+      res.json({
+        workout: {
+          ...fallbackWorkout,
+          generated_at: new Date().toISOString(),
+        },
+      });
+    }
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Solo workout generation failed' });
+  }
+});
 
 app.post('/api/strength/generate', async (req: Request, res: Response) => {
   try {

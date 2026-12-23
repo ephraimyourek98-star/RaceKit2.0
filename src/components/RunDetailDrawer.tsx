@@ -21,7 +21,7 @@ import {
   formatTrainingEffectLabel,
   isTrackWorkoutActivity,
 } from '../lib/runAnalysis';
-import { refineActivityDetailIntervals } from '../lib/intervalDetection';
+import { applyWorkoutOverride, refineActivityDetailIntervals, type SplitRole } from '../lib/intervalDetection';
 import type { NormalizedActivityDetail } from '../lib/watchData';
 import type { HealthSnapshot, TrainingZones, WatchActivity } from '../lib/types';
 import { ActivityRouteMap, ActivityTelemetryCharts } from './TelemetryCharts';
@@ -118,6 +118,40 @@ function StatCard({
   );
 }
 
+const WORKOUT_OVERRIDES_STORAGE_KEY = 'racekit_workout_overrides_v1';
+
+interface SavedWorkoutOverride {
+  note?: string;
+  roles?: Record<number, SplitRole>;
+}
+
+function loadWorkoutOverrides(): Record<string, SavedWorkoutOverride> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(WORKOUT_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, SavedWorkoutOverride>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveWorkoutOverrideForActivity(activityId: string, entry: SavedWorkoutOverride | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = loadWorkoutOverrides();
+    if (!entry || (!entry.note?.trim() && (!entry.roles || Object.keys(entry.roles).length === 0))) {
+      delete map[activityId];
+    } else {
+      map[activityId] = entry;
+    }
+    window.localStorage.setItem(WORKOUT_OVERRIDES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 interface InlineMsg {
   role: 'user' | 'assistant';
   content: string;
@@ -137,6 +171,9 @@ export function RunDetailDrawer({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [splitFilter, setSplitFilter] = useState<'work' | 'all'>('work');
+  const [workoutNote, setWorkoutNote] = useState('');
+  const [workoutDraft, setWorkoutDraft] = useState('');
+  const [manualRoles, setManualRoles] = useState<Record<number, SplitRole>>({});
 
   // Inline Run Coach state
   const [coachOpen, setCoachOpen] = useState(false);
@@ -153,6 +190,17 @@ export function RunDetailDrawer({
     setCoachOpen(false);
     setCoachMsgs([]);
     setCoachDraft('');
+    if (activity?.id) {
+      const saved = loadWorkoutOverrides()[activity.id];
+      const note = saved?.note ?? '';
+      setWorkoutNote(note);
+      setWorkoutDraft(note);
+      setManualRoles(saved?.roles ?? {});
+    } else {
+      setWorkoutNote('');
+      setWorkoutDraft('');
+      setManualRoles({});
+    }
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
@@ -219,27 +267,63 @@ export function RunDetailDrawer({
 
   if (!activity) return null;
 
-  const ds = detail?.summary ?? null;
-  const splits = detail?.splits ?? [];
-  const intervals = detail?.intervals ?? null;
-  const hrZones = detail?.hr_zones ?? [];
-  const powerZones = detail?.power_zones ?? [];
-  const weather = detail?.weather ?? null;
-  const timeseries = detail?.timeseries ?? [];
+  const hasWorkoutOverride = Boolean(workoutNote.trim() || Object.keys(manualRoles).length > 0);
+  const isFloatWorkout = /\bfloat/i.test(workoutNote);
+  const effectiveDetail = detail
+    ? hasWorkoutOverride
+      ? applyWorkoutOverride(detail, workoutNote, manualRoles)
+      : detail
+    : null;
+
+  const handleApplyWorkoutNote = (nextNoteRaw: string) => {
+    const cleaned = nextNoteRaw.trim();
+    setWorkoutNote(cleaned);
+    setWorkoutDraft(cleaned);
+    setManualRoles({});
+    saveWorkoutOverrideForActivity(activity.id, cleaned ? { note: cleaned } : null);
+  };
+
+  const handleResetWorkoutOverride = () => {
+    setWorkoutNote('');
+    setWorkoutDraft('');
+    setManualRoles({});
+    saveWorkoutOverrideForActivity(activity.id, null);
+  };
+
+  const handleToggleLapRole = (splitIndex: number, currentRole: SplitRole | undefined) => {
+    const nextRole: SplitRole = currentRole === 'work' ? 'recovery' : 'work';
+    const nextRoles: Record<number, SplitRole> = { ...manualRoles, [splitIndex]: nextRole };
+    setManualRoles(nextRoles);
+    saveWorkoutOverrideForActivity(activity.id, {
+      ...(workoutNote.trim() ? { note: workoutNote.trim() } : {}),
+      roles: nextRoles,
+    });
+  };
+
+  const ds = effectiveDetail?.summary ?? null;
+  const splits = effectiveDetail?.splits ?? [];
+  const intervals = effectiveDetail?.intervals ?? null;
+  const hrZones = effectiveDetail?.hr_zones ?? [];
+  const powerZones = effectiveDetail?.power_zones ?? [];
+  const weather = effectiveDetail?.weather ?? null;
+  const timeseries = effectiveDetail?.timeseries ?? [];
 
   // Track workouts: distances strictly in meters (m). Non-track runs: miles (mi).
   // ALL paces everywhere: strictly min/mile (/mi).
   const isTrack = isTrackWorkoutActivity(activity);
 
   const workSplits = splits.filter((s) => s.split_role === 'work');
-  const hasIntervalSplits = Boolean(intervals && intervals.work_count >= 2 && workSplits.length >= 2);
+  const floatSplits = splits.filter((s) => s.split_role === 'recovery' || s.split_role === 'rest');
+  const hasIntervalSplits = Boolean(
+    intervals && ((intervals.work_count >= 2 && workSplits.length >= 2) || (hasWorkoutOverride && workSplits.length >= 1))
+  );
   const visibleSplits = hasIntervalSplits && splitFilter === 'work' ? workSplits : splits;
 
   const debrief = analyzeRun(activity, {
     health,
     zones,
     allActivities,
-    intervals: detail ? intervals : undefined,
+    intervals: effectiveDetail ? intervals : undefined,
     teLabel: ds?.te_label,
   });
 
@@ -521,12 +605,20 @@ export function RunDetailDrawer({
     setCoachSending(true);
     try {
       const repLines = hasIntervalSplits
-        ? workSplits.map((r, i) => ({
-            rep: i + 1,
-            distance: isTrack ? formatTrackMeters(r.distance_m) : `${r.distance_mi.toFixed(2)} mi`,
-            time: fmtDurShort(r.duration_s),
-            pace: fmtPaceMi(r.pace_s_per_mi),
-            avg_hr: r.avg_hr,
+        ? splits.slice(0, 28).map((s) => ({
+            lap: s.label,
+            role:
+              s.split_role === 'work'
+                ? 'work'
+                : s.split_role === 'recovery'
+                  ? isFloatWorkout
+                    ? 'float'
+                    : 'recovery'
+                  : s.split_role ?? 'lap',
+            distance: isTrack ? formatTrackMeters(s.distance_m) : `${s.distance_mi.toFixed(2)} mi`,
+            time: fmtDurShort(s.duration_s),
+            pace: fmtPaceMi(s.pace_s_per_mi),
+            avg_hr: s.avg_hr,
           }))
         : splits.slice(0, 12).map((s) => ({
             split: s.label,
@@ -546,7 +638,10 @@ export function RunDetailDrawer({
             focused_run: {
               date: activity.date,
               name: activity.name,
-              category: debrief.categoryLabel,
+              category: workoutNote.trim()
+                ? `${debrief.categoryLabel} — Athlete workout: ${workoutNote.trim()}`
+                : debrief.categoryLabel,
+              workoutDescription: workoutNote.trim() || null,
               distanceFormatted: isTrack
                 ? formatTrackMeters(activity.distance_m)
                 : `${debrief.distMi.toFixed(2)} mi`,
@@ -558,6 +653,7 @@ export function RunDetailDrawer({
               maxHr: activity.max_hr,
               trainingEffectLabel: formattedTeLabel !== '—' ? formattedTeLabel : null,
               workReps: hasIntervalSplits && intervals ? intervals.work_count : null,
+              floatOrRestCount: hasIntervalSplits ? floatSplits.length : null,
               splits: repLines,
             },
             health,
@@ -758,6 +854,51 @@ export function RunDetailDrawer({
           {/* Per-Split Table — Track distances strictly in meters, ALL paces in /mi */}
           {splits.length > 0 && (
             <section className="space-y-3 border-t border-white/[0.11] pt-6">
+              {/* Athlete Workout Structure Override */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleApplyWorkoutNote(workoutDraft);
+                }}
+                className="rounded-xl border border-white/[0.11] bg-[#18202E] p-3"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={workoutDraft}
+                    onChange={(e) => setWorkoutDraft(e.target.value)}
+                    placeholder="Describe workout (e.g. 6x1000 w/ 200m float, 8x400 w/ 90s rest, or continuous)"
+                    className="rk-focus min-w-[220px] flex-1 rounded-lg border border-white/[0.12] bg-[#0B0F17] px-3 py-1.5 text-xs text-[#F8FAFC] placeholder:text-[#64748B]"
+                  />
+                  <button
+                    type="submit"
+                    className="rk-focus rounded-lg bg-[#1A9FFF] px-3 py-1.5 text-xs font-semibold text-[#0B0F17] transition-opacity hover:opacity-90"
+                  >
+                    Apply
+                  </button>
+                  {hasWorkoutOverride && (
+                    <button
+                      type="button"
+                      onClick={handleResetWorkoutOverride}
+                      className="rk-focus rounded-lg border border-white/[0.12] px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:bg-white/[0.06] hover:text-[#F8FAFC]"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#94A3B8]">
+                  Tells RaceKit &amp; AI Coach which laps are work vs. float/rest — or switch to{' '}
+                  <button
+                    type="button"
+                    onClick={() => setSplitFilter('all')}
+                    className="text-[#CBD5E1] underline decoration-white/30 underline-offset-2 hover:text-[#F8FAFC]"
+                  >
+                    All laps
+                  </button>{' '}
+                  and click any lap tag to flip it.
+                </p>
+              </form>
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3">
                   <h3 className="text-xs font-semibold text-[#F8FAFC]">
@@ -828,16 +969,25 @@ export function RunDetailDrawer({
                               {hasIntervalSplits && splitFilter === 'work' ? rowIdx + 1 : s.label}
                             </span>
                             <span className="ml-2 text-[#CBD5E1]">{distText}</span>
-                            {hasIntervalSplits && splitFilter === 'all' && s.split_role && s.split_role !== 'lap' && (
-                              <span
-                                className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                            {(!hasIntervalSplits || splitFilter === 'all') && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLapRole(s.index, s.split_role)}
+                                title="Click to toggle Work vs. Float/Rec"
+                                className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase transition-colors ${
                                   s.split_role === 'work'
-                                    ? 'bg-[#1A9FFF]/20 text-[#1A9FFF]'
-                                    : 'bg-white/[0.08] text-[#94A3B8]'
+                                    ? 'bg-[#1A9FFF]/20 text-[#1A9FFF] hover:bg-[#1A9FFF]/30'
+                                    : 'bg-white/[0.08] text-[#94A3B8] hover:bg-white/[0.15] hover:text-[#F8FAFC]'
                                 }`}
                               >
-                                {s.split_role === 'recovery' ? 'Rec' : s.split_role}
-                              </span>
+                                {s.split_role === 'recovery'
+                                  ? isFloatWorkout
+                                    ? 'Float'
+                                    : 'Rec'
+                                  : s.split_role && s.split_role !== 'lap'
+                                    ? s.split_role
+                                    : 'Lap'}
+                              </button>
                             )}
                           </td>
                           <td className="py-2.5 px-2 text-right text-[#CBD5E1] whitespace-nowrap">

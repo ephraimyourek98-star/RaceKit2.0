@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeGarmlinkActivityDetail } from './watchData';
-import { refineActivityDetailIntervals } from './intervalDetection';
+import { applyWorkoutOverride, refineActivityDetailIntervals } from './intervalDetection';
 import { analyzeRun } from './runAnalysis';
 import type { WatchActivity } from './types';
 
@@ -131,4 +131,54 @@ test('Dec 14 continuous run with slow walk cooldown at end stays continuous (no 
   const refined = refineActivityDetailIntervals(actRaw, rawNorm);
   assert.equal(refined.intervals, null);
   assert.ok(refined.splits.every((s) => s.split_role === 'lap'));
+});
+
+test('applyWorkoutOverride classifies 6x1000 w/ 200m float so fast 200s become float instead of work', () => {
+  const splits = [
+    { index: 1, label: '1', distance_m: 1000, distance_mi: 0.62, duration_s: 215, pace_s_per_mi: 346, pace_s_per_km: 215, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 180, max_hr: 188, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 184, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 2, label: '2', distance_m: 200, distance_mi: 0.12, duration_s: 52, pace_s_per_mi: 418, pace_s_per_km: 260, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 168, max_hr: 185, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 170, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 3, label: '3', distance_m: 1000, distance_mi: 0.62, duration_s: 214, pace_s_per_mi: 344, pace_s_per_km: 214, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 184, max_hr: 191, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 185, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 4, label: '4', distance_m: 200, distance_mi: 0.12, duration_s: 53, pace_s_per_mi: 426, pace_s_per_km: 265, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 170, max_hr: 188, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 168, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 5, label: '5', distance_m: 1000, distance_mi: 0.62, duration_s: 212, pace_s_per_mi: 341, pace_s_per_km: 212, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 186, max_hr: 193, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 186, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 6, label: '6', distance_m: 200, distance_mi: 0.12, duration_s: 51, pace_s_per_mi: 410, pace_s_per_km: 255, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 172, max_hr: 190, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 170, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 7, label: '7', distance_m: 1000, distance_mi: 0.62, duration_s: 213, pace_s_per_mi: 343, pace_s_per_km: 213, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 187, max_hr: 194, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 186, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 8, label: '8', distance_m: 200, distance_mi: 0.12, duration_s: 52, pace_s_per_mi: 418, pace_s_per_km: 260, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 173, max_hr: 191, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 169, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 9, label: '9', distance_m: 1000, distance_mi: 0.62, duration_s: 211, pace_s_per_mi: 340, pace_s_per_km: 211, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 189, max_hr: 196, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 187, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 10, label: '10', distance_m: 200, distance_mi: 0.12, duration_s: 52, pace_s_per_mi: 418, pace_s_per_km: 260, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 174, max_hr: 192, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 169, avg_power_w: null, start_lat: null, start_lng: null },
+    { index: 11, label: '11', distance_m: 1000, distance_mi: 0.62, duration_s: 209, pace_s_per_mi: 336, pace_s_per_km: 209, gap_s_per_mi: null, gap_s_per_km: null, split_role: 'work' as const, avg_hr: 191, max_hr: 198, elev_gain_ft: 0, elev_loss_ft: 0, avg_cadence: 188, avg_power_w: null, start_lat: null, start_lng: null },
+  ];
+
+  const base = {
+    activity_id: 'test-6x1000',
+    summary: {} as any,
+    splits,
+    intervals: null,
+    hr_zones: [],
+    power_zones: [],
+    weather: null,
+    timeseries: [],
+    routeTrack: [],
+  };
+
+  const out = applyWorkoutOverride(base, '6x1000 w/ 200m float');
+  assert.ok(out.intervals);
+  assert.equal(out.intervals.work_count, 6);
+  assert.equal(out.intervals.work_distance_m, 6000);
+  assert.equal(out.intervals.rest_count, 5);
+  assert.equal(out.splits.filter((s) => s.split_role === 'recovery').length, 5);
+
+  // Also test shorthand "6x10 200 float"
+  const outShort = applyWorkoutOverride(base, '6x10 200 float');
+  assert.ok(outShort.intervals);
+  assert.equal(outShort.intervals.work_count, 6);
+  assert.equal(outShort.intervals.rest_count, 5);
+
+  // Also test manual flip of lap 11 from work -> recovery
+  const outManual = applyWorkoutOverride(base, '6x1000 w/ 200m float', { 11: 'recovery' });
+  assert.equal(outManual.intervals?.work_count, 5);
+
+  // Also test continuous override clears intervals
+  const outCont = applyWorkoutOverride(base, 'continuous');
+  assert.equal(outCont.intervals, null);
+  assert.ok(outCont.splits.every((s) => s.split_role === 'lap'));
 });

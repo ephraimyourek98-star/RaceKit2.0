@@ -436,7 +436,9 @@ export function groupActivitiesIntoPracticeDays(
       hasTempoNote ||
       (!isTrack &&
         totalDistanceMi >= 2.5 &&
-        ((avgPaceSecPerMi != null && avgPaceSecPerMi <= thresholdPace + 22) || maxAerobicTe >= 3.5))
+        avgPaceSecPerMi != null &&
+        (avgPaceSecPerMi <= thresholdPace + 22 ||
+          (maxAerobicTe >= 3.5 && avgPaceSecPerMi <= easyPace - 25)))
     ) {
       archetype = 'threshold';
     } else if (

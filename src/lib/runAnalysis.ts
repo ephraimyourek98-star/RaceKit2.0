@@ -40,6 +40,45 @@ export interface RunIntervalSummary {
   rest_duration_s?: number;
 }
 
+export interface RunSplitLike {
+  index: number;
+  label: string;
+  distance_m: number;
+  distance_mi: number;
+  duration_s: number;
+  pace_s_per_mi: number | null;
+  pace_s_per_km?: number | null;
+  split_role?: string;
+  avg_hr?: number | null;
+  max_hr?: number | null;
+  avg_cadence?: number | null;
+}
+
+export type DetectedRunStructureKind =
+  | 'easy_with_fast_finish'
+  | 'easy_with_surge'
+  | 'easy_with_strides'
+  | 'progression';
+
+export interface RunStructureInsight {
+  kind: DetectedRunStructureKind;
+  bulkDistMi: number;
+  bulkDistM: number;
+  bulkPaceSPerMi: number;
+  bulkAvgHr: number | null;
+  bulkSharePct: number;
+  fastDistMi: number;
+  fastDistM: number;
+  fastPaceSPerMi: number;
+  fastAvgHr: number | null;
+  fastMaxHr: number | null;
+  fastDistLabel: string;
+  fastSplitLabels: string[];
+  adjustedBenefitLabel: string;
+  garminBenefitMisread: boolean;
+  garminCorrectionNote: string | null;
+}
+
 export interface RunDebrief {
   category: RunCategory;
   categoryLabel: string;
@@ -65,6 +104,7 @@ export interface RunDebrief {
   fixes: RunFix[];
   helped: RunAdaptation[];
   coachPrompt: string;
+  structureInsight?: RunStructureInsight | null;
 }
 
 const TRAINING_EFFECT_LABELS: Record<string, string> = {
@@ -162,7 +202,219 @@ export interface RunAnalysisContext {
   zones?: TrainingZones | null;
   allActivities?: WatchActivity[];
   intervals?: RunIntervalSummary | null;
+  splits?: RunSplitLike[] | null;
   teLabel?: string | null;
+}
+
+function formatEmbeddedFastDist(meters: number): string {
+  const mi = meters / 1609.344;
+  if (meters >= 720 && meters <= 880) return `${mi.toFixed(2)} mi (~800m)`;
+  if (meters >= 360 && meters <= 440) return `${mi.toFixed(2)} mi (~400m)`;
+  if (meters >= 930 && meters <= 1070) return `${mi.toFixed(2)} mi (~1000m)`;
+  if (meters >= 1520 && meters <= 1690) return `${mi.toFixed(2)} mi (~1 mi)`;
+  if (meters < 600) return `${Math.round(meters)}m (${mi.toFixed(2)} mi)`;
+  return `${mi.toFixed(2)} mi`;
+}
+
+/**
+ * Detect mixed/embedded efforts inside a continuous run (e.g. a low-aerobic easy run
+ * with a fast 0.5 mi / 800m finish or mid-run surge that tricks Garmin into calling it "Tempo").
+ */
+export function detectRunStructure(
+  activity: WatchActivity,
+  splits: RunSplitLike[] | null | undefined,
+  opts: {
+    maxHrRef: number;
+    marathonPace: number;
+    thresholdPace: number;
+    teLabel?: string | null;
+    isTrack: boolean;
+  }
+): RunStructureInsight | null {
+  if (!splits || splits.length < 2) return null;
+
+  const valid = splits.filter(
+    (s) =>
+      s.distance_m >= 120 &&
+      s.duration_s >= 20 &&
+      s.pace_s_per_mi != null &&
+      Number.isFinite(s.pace_s_per_mi) &&
+      s.pace_s_per_mi > 180 &&
+      s.pace_s_per_mi <= 900
+  );
+  if (valid.length < 2) return null;
+
+  const totalDistM = valid.reduce((acc, s) => acc + s.distance_m, 0);
+  if (totalDistM < 2200) return null; // ignore < ~1.35 mi shakeouts
+
+  // Distance-weighted median pace represents the bulk of the run
+  const byPace = [...valid].sort((a, b) => a.pace_s_per_mi! - b.pace_s_per_mi!);
+  let cumM = 0;
+  let medianPace = byPace[Math.floor(byPace.length / 2)].pace_s_per_mi!;
+  for (const s of byPace) {
+    cumM += s.distance_m;
+    if (cumM >= totalDistM * 0.5) {
+      medianPace = s.pace_s_per_mi!;
+      break;
+    }
+  }
+
+  const easyBulkFloor = Math.max(440, opts.marathonPace + 15);
+  const isEasyBulk = medianPace >= easyBulkFloor;
+
+  if (isEasyBulk) {
+    const fastEntries = valid
+      .map((sp, idx) => ({ sp, idx, paceDrop: medianPace - sp.pace_s_per_mi! }))
+      .filter(
+        ({ sp, paceDrop }) =>
+          paceDrop >= 45 &&
+          (sp.pace_s_per_mi! <= opts.thresholdPace + 55 ||
+            paceDrop >= 75 ||
+            (sp.max_hr != null && sp.max_hr >= opts.maxHrRef - 16))
+      );
+
+    if (fastEntries.length > 0) {
+      const fastSet = new Set(fastEntries.map((e) => e.idx));
+      const bulkSplits = valid.filter((_, idx) => !fastSet.has(idx));
+      const fastSplits = fastEntries.map((e) => e.sp);
+
+      const fastDistM = fastSplits.reduce((acc, s) => acc + s.distance_m, 0);
+      const bulkDistM = bulkSplits.reduce((acc, s) => acc + s.distance_m, 0);
+      const fastShare = fastDistM / totalDistM;
+
+      if (bulkSplits.length >= 1 && fastDistM >= 180 && fastShare <= 0.45) {
+        const bulkDurS = bulkSplits.reduce((acc, s) => acc + s.duration_s, 0);
+        const fastDurS = fastSplits.reduce((acc, s) => acc + s.duration_s, 0);
+        const bulkDistMi = bulkDistM / 1609.344;
+        const fastDistMi = fastDistM / 1609.344;
+        const bulkPaceSPerMi = Math.round(bulkDurS / bulkDistMi);
+        const fastPaceSPerMi = Math.round(fastDurS / fastDistMi);
+
+        const weightedHr = (arr: RunSplitLike[]): number | null => {
+          let sum = 0;
+          let dur = 0;
+          for (const s of arr) {
+            if (s.avg_hr != null && s.avg_hr > 0) {
+              sum += s.avg_hr * s.duration_s;
+              dur += s.duration_s;
+            }
+          }
+          return dur > 0 ? Math.round(sum / dur) : null;
+        };
+
+        const bulkAvgHr = weightedHr(bulkSplits);
+        const fastAvgHr = weightedHr(fastSplits);
+        const fastMaxCandidates = fastSplits
+          .map((s) => s.max_hr ?? s.avg_hr ?? null)
+          .filter((v): v is number => v != null && v > 0);
+        const fastMaxHr =
+          fastMaxCandidates.length > 0
+            ? Math.round(Math.max(...fastMaxCandidates))
+            : activity.max_hr ?? null;
+
+        const bulkSharePct = Math.round((bulkDistM / totalDistM) * 100);
+        const fastDistLabel = formatEmbeddedFastDist(fastDistM);
+        const lastIdx = valid.length - 1;
+        const allStrides = fastSplits.length >= 2 && fastSplits.every((s) => s.distance_m <= 320);
+        const isFastFinish =
+          fastEntries.some((e) => e.idx === lastIdx) &&
+          fastEntries.every((e) => e.idx >= Math.max(1, valid.length - 2));
+
+        const kind: DetectedRunStructureKind = allStrides
+          ? 'easy_with_strides'
+          : isFastFinish
+            ? 'easy_with_fast_finish'
+            : 'easy_with_surge';
+
+        const isNear800 = fastDistM >= 720 && fastDistM <= 880;
+        const adjustedBenefitLabel =
+          kind === 'easy_with_strides'
+            ? 'Low Aerobic + Strides'
+            : kind === 'easy_with_fast_finish'
+              ? isNear800
+                ? 'Low Aerobic + Fast 800m'
+                : 'Low Aerobic + Fast Finish'
+              : isNear800
+                ? 'Low Aerobic + 800m Surge'
+                : 'Low Aerobic + Fast Surge';
+
+        const garminRaw = String(opts.teLabel ?? '');
+        const garminCalledHard = /TEMPO|THRESHOLD|HIGH_AEROBIC|VO2|ANAEROBIC/i.test(garminRaw);
+        const garminPretty = formatTrainingEffectLabel(opts.teLabel);
+
+        const garminCorrectionNote = garminCalledHard
+          ? `Garmin tagged this ${garminPretty} because HR spiked${
+              fastMaxHr ? ` to ${fastMaxHr} bpm` : ''
+            } during your fast ${fastDistLabel} (${fmtMinSec(fastPaceSPerMi)}/mi), but ${bulkSharePct}% of the run (${bulkDistMi.toFixed(
+              2
+            )} mi at ${fmtMinSec(bulkPaceSPerMi)}/mi${
+              bulkAvgHr ? `, ${bulkAvgHr} bpm avg` : ''
+            }) was low aerobic base.`
+          : null;
+
+        return {
+          kind,
+          bulkDistMi: Number(bulkDistMi.toFixed(2)),
+          bulkDistM: Math.round(bulkDistM),
+          bulkPaceSPerMi,
+          bulkAvgHr,
+          bulkSharePct,
+          fastDistMi: Number(fastDistMi.toFixed(2)),
+          fastDistM: Math.round(fastDistM),
+          fastPaceSPerMi,
+          fastAvgHr,
+          fastMaxHr,
+          fastDistLabel,
+          fastSplitLabels: fastSplits.map((s) => s.label),
+          adjustedBenefitLabel,
+          garminBenefitMisread: garminCalledHard,
+          garminCorrectionNote,
+        };
+      }
+    }
+  }
+
+  // Detect smooth Easy-to-Fast Progression across >= 3 full-ish splits
+  const fullSplits = valid.filter((s) => s.distance_m >= 1000);
+  if (fullSplits.length >= 3 && !opts.isTrack) {
+    const firstPace = fullSplits[0].pace_s_per_mi!;
+    const lastPace = fullSplits[fullSplits.length - 1].pace_s_per_mi!;
+    let fasterSteps = 0;
+    for (let i = 1; i < fullSplits.length; i++) {
+      if (fullSplits[i].pace_s_per_mi! <= fullSplits[i - 1].pace_s_per_mi! + 5) fasterSteps += 1;
+    }
+    if (
+      firstPace >= opts.marathonPace + 25 &&
+      lastPace <= opts.marathonPace + 15 &&
+      firstPace - lastPace >= 40 &&
+      fasterSteps >= fullSplits.length - 1
+    ) {
+      const bulkSplits = fullSplits.slice(0, -1);
+      const fastSplit = fullSplits[fullSplits.length - 1];
+      const bulkDistM = bulkSplits.reduce((a, s) => a + s.distance_m, 0);
+      const bulkDurS = bulkSplits.reduce((a, s) => a + s.duration_s, 0);
+      return {
+        kind: 'progression',
+        bulkDistMi: Number((bulkDistM / 1609.344).toFixed(2)),
+        bulkDistM: Math.round(bulkDistM),
+        bulkPaceSPerMi: Math.round(bulkDurS / (bulkDistM / 1609.344)),
+        bulkAvgHr: null,
+        bulkSharePct: Math.round((bulkDistM / totalDistM) * 100),
+        fastDistMi: Number((fastSplit.distance_m / 1609.344).toFixed(2)),
+        fastDistM: Math.round(fastSplit.distance_m),
+        fastPaceSPerMi: Math.round(fastSplit.pace_s_per_mi!),
+        fastAvgHr: fastSplit.avg_hr ?? null,
+        fastMaxHr: fastSplit.max_hr ?? null,
+        fastDistLabel: formatEmbeddedFastDist(fastSplit.distance_m),
+        fastSplitLabels: [fastSplit.label],
+        adjustedBenefitLabel: 'Aerobic Progression',
+        garminBenefitMisread: false,
+        garminCorrectionNote: null,
+      };
+    }
+  }
+
+  return null;
 }
 
 export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}): RunDebrief {
@@ -240,6 +492,16 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     paceSPerMi != null &&
     paceSPerMi > 660;
 
+  const structureInsight = !intervals
+    ? detectRunStructure(activity, ctx.splits ?? null, {
+        maxHrRef,
+        marathonPace,
+        thresholdPace,
+        teLabel: ctx.teLabel,
+        isTrack,
+      })
+    : null;
+
   let category: RunCategory = 'easy';
   let categoryLabel = 'Easy Aerobic';
   let filterGroup: 'hard' | 'easy' | 'short' = 'easy';
@@ -268,6 +530,14 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     category = 'speed';
     categoryLabel = isTrack ? 'Track Intervals' : 'Intervals / Speed Work';
     filterGroup = 'hard';
+  } else if (structureInsight && structureInsight.kind !== 'progression') {
+    category = 'easy';
+    categoryLabel = structureInsight.adjustedBenefitLabel;
+    filterGroup = 'easy';
+  } else if (structureInsight && structureInsight.kind === 'progression') {
+    category = 'steady';
+    categoryLabel = structureInsight.adjustedBenefitLabel;
+    filterGroup = 'easy';
   } else if (distMi >= 7.0) {
     category = 'long';
     categoryLabel = 'Long Run';
@@ -351,22 +621,73 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     }
   } else if (activity.avg_hr != null && paceSPerMi != null) {
     if (category === 'easy' || category === 'recovery') {
-      if (zoneInfo && zoneInfo.index <= 2 && !isLowCadenceWalk) {
+      if (structureInsight && structureInsight.kind !== 'progression') {
+        const bulkPctMax =
+          structureInsight.bulkAvgHr != null
+            ? Math.round((structureInsight.bulkAvgHr / maxHrRef) * 100)
+            : null;
+        score += 8;
+        well.push({
+          title: `${structureInsight.bulkSharePct}% low-aerobic bulk + fast ${structureInsight.fastDistLabel}`,
+          detail: `Ran ${structureInsight.bulkDistMi.toFixed(2)} mi easy at ${fmtMinSec(
+            structureInsight.bulkPaceSPerMi
+          )}/mi${
+            structureInsight.bulkAvgHr ? ` (${structureInsight.bulkAvgHr} bpm avg)` : ''
+          }, then kicked to ${fmtMinSec(structureInsight.fastPaceSPerMi)}/mi for ${
+            structureInsight.fastDistLabel
+          }${structureInsight.fastMaxHr ? ` (peak ${structureInsight.fastMaxHr} bpm)` : ''}.`,
+        });
+        if (structureInsight.garminBenefitMisread && structureInsight.garminCorrectionNote) {
+          well.push({
+            title: `Corrected Garmin "${formatTrainingEffectLabel(ctx.teLabel)}" label`,
+            detail: structureInsight.garminCorrectionNote,
+          });
+          fixes.push({
+            action: 'Log fast 800m pickups as a separate activity (or keep strides <= 100m on pure Zone 2 days)',
+            target: 'Keeps Garmin Low Aerobic credit clean without inflating Tempo load',
+          });
+        }
+        if (bulkPctMax != null && bulkPctMax >= 84) {
+          score -= 5;
+          bad.push({
+            title: 'Easy portion HR still ran slightly warm',
+            detail: `Even excluding the fast ${structureInsight.fastDistLabel}, your easy bulk averaged ${structureInsight.bulkAvgHr} bpm (${bulkPctMax}% of max).`,
+          });
+          fixes.push({
+            action: 'Ease off 15–20s/mi on the aerobic bulk before your pickup',
+            target: `Keep easy bulk under ${Math.round(maxHrRef * 0.77)} bpm (Z2)`,
+          });
+        }
+      } else if (zoneInfo && zoneInfo.index <= 2 && !isLowCadenceWalk) {
         score += 9;
         well.push({
           title: 'Controlled aerobic effort',
           detail: `Averaged ${activity.avg_hr} bpm (${pctMaxHr}% of max) at ${paceFmt} — right in the sustainable aerobic zone.`,
         });
       } else if (pctMaxHr != null && pctMaxHr >= 84 && !isLowCadenceWalk) {
-        score -= 11;
-        bad.push({
-          title: 'Heart rate drifted high for this pace',
-          detail: `You averaged ${activity.avg_hr} bpm (${pctMaxHr}% of max) while running ${paceFmt}. That adds fatigue without the speed benefit of a true workout.`,
-        });
-        fixes.push({
-          action: 'Cap your easy-day pace or add short walk resets on climbs',
-          target: `Keep avg HR under ${Math.round(maxHrRef * 0.77)} bpm (Z2 · ${zones?.easy?.label ?? 'easy effort'})`,
-        });
+        const hasSharpFinishSpike =
+          activity.max_hr != null && activity.max_hr - activity.avg_hr >= 28;
+        if (hasSharpFinishSpike) {
+          score -= 3;
+          bad.push({
+            title: 'Late surge spiked heart rate above easy zone',
+            detail: `Avg HR reached ${activity.avg_hr} bpm with a ${activity.max_hr} bpm peak at ${paceFmt} overall — likely pulled up by a fast surge or finish rather than steady tempo.`,
+          });
+          fixes.push({
+            action: 'Keep the bulk of easy runs strictly in Zone 2 and save surges for short strides or separate reps',
+            target: `Easy bulk under ${Math.round(maxHrRef * 0.77)} bpm (Z2 · ${zones?.easy?.label ?? 'easy effort'})`,
+          });
+        } else {
+          score -= 11;
+          bad.push({
+            title: 'Heart rate drifted high for this pace',
+            detail: `You averaged ${activity.avg_hr} bpm (${pctMaxHr}% of max) while running ${paceFmt}. That adds fatigue without the speed benefit of a true workout.`,
+          });
+          fixes.push({
+            action: 'Cap your easy-day pace or add short walk resets on climbs',
+            target: `Keep avg HR under ${Math.round(maxHrRef * 0.77)} bpm (Z2 · ${zones?.easy?.label ?? 'easy effort'})`,
+          });
+        }
       }
     } else if (category === 'race') {
       score += 10;
@@ -702,6 +1023,40 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
         avgCadence ?? 'N/A'
       } spm. Tell me specifically what went well, what hurt my efficiency, and how to execute the next similar workout better.`;
 
+  if (structureInsight && structureInsight.kind !== 'progression') {
+    helped.splice(
+      0,
+      helped.length,
+      {
+        system: 'Aerobic Base (Low Aerobic)',
+        impact: `${structureInsight.bulkSharePct}% of the run (${structureInsight.bulkDistMi.toFixed(
+          2
+        )} mi at ${fmtMinSec(structureInsight.bulkPaceSPerMi)}/mi${
+          structureInsight.bulkAvgHr ? `, ${structureInsight.bulkAvgHr} bpm` : ''
+        }) built aerobic efficiency and capillary density.`,
+        level: 'Primary',
+      },
+      {
+        system: 'Closing Speed / VO2 Stimulus',
+        impact: `The fast ${structureInsight.fastDistLabel} at ${fmtMinSec(
+          structureInsight.fastPaceSPerMi
+        )}/mi added sharp neuromuscular & aerobic power without making the whole session a tempo.`,
+        level: 'Secondary',
+      }
+    );
+  }
+
+  const finalCoachPrompt =
+    structureInsight && structureInsight.kind !== 'progression'
+      ? `${coachPrompt} Detected embedded structure: ${structureInsight.bulkDistMi.toFixed(2)} mi easy (${fmtMinSec(
+          structureInsight.bulkPaceSPerMi
+        )}/mi${structureInsight.bulkAvgHr ? `, ${structureInsight.bulkAvgHr} bpm` : ''}) + fast ${
+          structureInsight.fastDistLabel
+        } at ${fmtMinSec(structureInsight.fastPaceSPerMi)}/mi${
+          structureInsight.fastMaxHr ? ` (peak ${structureInsight.fastMaxHr} bpm)` : ''
+        }.${structureInsight.garminCorrectionNote ? ` ${structureInsight.garminCorrectionNote}` : ''}`
+      : coachPrompt;
+
   return {
     category,
     categoryLabel,
@@ -726,6 +1081,7 @@ export function analyzeRun(activity: WatchActivity, ctx: RunAnalysisContext = {}
     bad: bad.slice(0, 3),
     fixes: fixes.slice(0, 3),
     helped: helped.slice(0, 3),
-    coachPrompt,
+    coachPrompt: finalCoachPrompt,
+    structureInsight,
   };
 }

@@ -389,6 +389,7 @@ export function RunDetailDrawer({
     zones,
     allActivities,
     intervals: effectiveDetail ? intervals : undefined,
+    splits: effectiveDetail ? splits : undefined,
     teLabel: ds?.te_label,
   });
 
@@ -454,7 +455,7 @@ export function RunDetailDrawer({
         detail: `${validReps.length} active reps ranged from ${fastFmt} (${fastDist}) to ${slowFmt} (${slowDist}).`,
       });
     }
-  } else if (splits.length > 0) {
+  } else if (splits.length > 0 && !debrief.structureInsight) {
     const fullSplits = splits.filter(
       (s) =>
         (s.distance_mi >= 0.8 || s.distance_m >= 1280) &&
@@ -535,7 +536,14 @@ export function RunDetailDrawer({
 
   const teLoadRows = [
     { label: 'Aerobic / Anaerobic TE', value: teStr },
-    { label: 'Primary benefit', value: formattedTeLabel !== '—' ? formattedTeLabel : null },
+    {
+      label: 'Primary benefit',
+      value: debrief.structureInsight?.garminBenefitMisread
+        ? `${debrief.structureInsight.adjustedBenefitLabel} (Garmin: ${formattedTeLabel})`
+        : formattedTeLabel !== '—'
+          ? formattedTeLabel
+          : debrief.structureInsight?.adjustedBenefitLabel ?? null,
+    },
     {
       label: 'Training load',
       value: ds?.activity_training_load != null ? String(Math.round(ds.activity_training_load)) : null,

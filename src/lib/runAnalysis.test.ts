@@ -128,3 +128,97 @@ test('analyzeRun labels slow short track jogs as Warmup / Cooldown instead of Sp
   assert.equal(analyzeRun(warmupClip).categoryLabel, 'Warmup / Cooldown');
   assert.equal(analyzeRun(fastRep).categoryLabel, 'Speed Rep / Strides');
 });
+
+test('detects low-aerobic bulk + fast 800m finish and corrects Garmin TEMPO mislabel', () => {
+  const act = {
+    id: 'garmin-25487911733',
+    name: 'New Castle County Running',
+    date: '2026-12-23',
+    activity_type: 'running',
+    distance_m: 6133,
+    duration_s: 2015,
+    avg_hr: 159,
+    max_hr: 198,
+    elevation_gain_ft: 36,
+    avg_cadence: 159,
+    aerobic_te: 3.6,
+    anaerobic_te: 1.4,
+    source: 'garmin_direct' as const,
+    source_label: 'Garmin Direct',
+  };
+
+  const splits = [
+    { index: 1, label: '1', distance_m: 1609, distance_mi: 1.0, duration_s: 555, pace_s_per_mi: 555, avg_hr: 148, max_hr: 155 },
+    { index: 2, label: '2', distance_m: 1609, distance_mi: 1.0, duration_s: 550, pace_s_per_mi: 550, avg_hr: 151, max_hr: 158 },
+    { index: 3, label: '3', distance_m: 1609, distance_mi: 1.0, duration_s: 545, pace_s_per_mi: 545, avg_hr: 154, max_hr: 162 },
+    { index: 4, label: '4', distance_m: 501, distance_mi: 0.31, duration_s: 168, pace_s_per_mi: 540, avg_hr: 156, max_hr: 164 },
+    { index: 5, label: '5', distance_m: 805, distance_mi: 0.5, duration_s: 197, pace_s_per_mi: 394, avg_hr: 186, max_hr: 198 },
+  ];
+
+  const debrief = analyzeRun(act, { splits, teLabel: 'TEMPO' });
+  assert.equal(debrief.category, 'easy');
+  assert.equal(debrief.categoryLabel, 'Low Aerobic + Fast 800m');
+  assert.ok(debrief.structureInsight);
+  assert.equal(debrief.structureInsight.kind, 'easy_with_fast_finish');
+  assert.equal(debrief.structureInsight.garminBenefitMisread, true);
+  assert.equal(debrief.structureInsight.bulkSharePct, 87);
+  assert.ok(!debrief.bad.some((b) => /drifted high/i.test(b.title)));
+});
+
+test('detects blended auto-lap fast finish (0.81 mi @ 7:15/mi after 3 mi easy)', () => {
+  const act = {
+    id: 'garmin-blended-finish',
+    name: 'New Castle County Running',
+    date: '2026-12-23',
+    activity_type: 'running',
+    distance_m: 6133,
+    duration_s: 2015,
+    avg_hr: 159,
+    max_hr: 198,
+    elevation_gain_ft: 36,
+    avg_cadence: 159,
+    source: 'garmin_direct' as const,
+    source_label: 'Garmin Direct',
+  };
+
+  const splits = [
+    { index: 1, label: '1', distance_m: 1609, distance_mi: 1.0, duration_s: 555, pace_s_per_mi: 555, avg_hr: 149, max_hr: 156 },
+    { index: 2, label: '2', distance_m: 1609, distance_mi: 1.0, duration_s: 550, pace_s_per_mi: 550, avg_hr: 152, max_hr: 158 },
+    { index: 3, label: '3', distance_m: 1609, distance_mi: 1.0, duration_s: 555, pace_s_per_mi: 555, avg_hr: 154, max_hr: 161 },
+    { index: 4, label: '4', distance_m: 1306, distance_mi: 0.81, duration_s: 355, pace_s_per_mi: 437, avg_hr: 179, max_hr: 198 },
+  ];
+
+  const debrief = analyzeRun(act, { splits, teLabel: 'TEMPO' });
+  assert.equal(debrief.category, 'easy');
+  assert.equal(debrief.categoryLabel, 'Low Aerobic + Fast Finish');
+  assert.ok(debrief.structureInsight);
+  assert.equal(debrief.structureInsight.garminBenefitMisread, true);
+});
+
+test('does not falsely downgrade a true steady 4-mile tempo run', () => {
+  const act = {
+    id: 'garmin-true-tempo',
+    name: 'Tempo Run',
+    date: '2026-12-20',
+    activity_type: 'running',
+    distance_m: 6437,
+    duration_s: 1520,
+    avg_hr: 178,
+    max_hr: 186,
+    elevation_gain_ft: 40,
+    avg_cadence: 180,
+    source: 'garmin_direct' as const,
+    source_label: 'Garmin Direct',
+  };
+
+  const splits = [
+    { index: 1, label: '1', distance_m: 1609, distance_mi: 1.0, duration_s: 382, pace_s_per_mi: 382, avg_hr: 174, max_hr: 180 },
+    { index: 2, label: '2', distance_m: 1609, distance_mi: 1.0, duration_s: 380, pace_s_per_mi: 380, avg_hr: 179, max_hr: 183 },
+    { index: 3, label: '3', distance_m: 1609, distance_mi: 1.0, duration_s: 378, pace_s_per_mi: 378, avg_hr: 181, max_hr: 186 },
+    { index: 4, label: '4', distance_m: 1609, distance_mi: 1.0, duration_s: 380, pace_s_per_mi: 380, avg_hr: 183, max_hr: 187 },
+  ];
+
+  const debrief = analyzeRun(act, { splits, teLabel: 'TEMPO' });
+  assert.equal(debrief.category, 'threshold');
+  assert.equal(debrief.structureInsight, null);
+});
